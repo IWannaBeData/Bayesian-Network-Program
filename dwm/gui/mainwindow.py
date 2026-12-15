@@ -102,9 +102,10 @@ class RenameEdit(QLineEdit):
     """The name of a box, typed in place: it sits exactly where the box writes its name, in the same font, with no
     frame of its own, so it reads as part of the box. A thin accent line under the text shows it can be typed in."""
 
-    def __init__(self, parent, text, on_done, font=None, centered=False):
+    def __init__(self, parent, text, on_done, font=None, centered=False, on_delete=None):
         super().__init__(text, parent)
         self.on_done = on_done
+        self.on_delete = on_delete      # set for a box that was just made: Delete before any typing removes the box
         self._finished = False
         if font is not None:
             self.setFont(font)
@@ -135,6 +136,14 @@ class RenameEdit(QLineEdit):
             return
         if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self._finish(True)          # handled here so Enter does not travel on to the canvas
+            ev.accept()
+            return
+        if (k == Qt.Key.Key_Delete and self.on_delete is not None and not self.isModified()
+                and self.selectedText() == self.text()):
+            # The box was just made and nothing is typed yet: Delete means "remove this box", not "erase its name".
+            on_delete = self.on_delete
+            self._finish(False)
+            on_delete()
             ev.accept()
             return
         super().keyPressEvent(ev)
@@ -211,7 +220,7 @@ class MainWindow(QMainWindow):
         # canvas
         self.scene = CanvasScene(self.doc)
         self.view = CanvasView(self.scene)
-        self.view.hint = "Double-click to add a node.   Drag from a node’s edge to draw an arrow.   Press F1 for the guide."
+        self.view.hint = "Double-click to add a node.   Drag from a node’s edge to draw an arrow.   Drag the background to move around."
         self.crumb = Breadcrumb(self)
         central = QWidget()
         cl = QVBoxLayout(central)
@@ -390,6 +399,8 @@ class MainWindow(QMainWindow):
         self.a_paste = A_("Paste", self.paste, "Ctrl+V", "paste", menu_path="Edit", canvas_only=True)
         self.a_dup = A_("Duplicate", self.duplicate, "Ctrl+D", menu_path="Edit", canvas_only=True)
         self.a_delete = A_("Delete", self.delete_selection, None, "trash", menu_path="Edit")
+        self.a_delete.setText("Delete\tDel")      # the canvas handles the key itself, so typing in a field is never caught
+        self.a_delete.setIconText("Delete")
         self.a_select_all = A_("Select all", self.select_all, "Ctrl+A", menu_path="Edit", canvas_only=True)
         self.a_find = A_("Search nodes and commands…", self.palette.open_at, "Ctrl+K", "search", menu_path="Edit")
         self.a_rename = A_("Rename", lambda: self.key_action("rename"), None, "edit", menu_path="Edit")
@@ -545,6 +556,7 @@ class MainWindow(QMainWindow):
         h = exp.addAction("Which format for which program?", lambda: self.show_guide("formats"))
         m.addSeparator()
         m.addAction("Close window", self.close, QKeySequence("Ctrl+W"))
+        m.addAction("Exit", QApplication.closeAllWindows)     # every open window, each asking about unsaved changes
 
         m = mb.addMenu("&Edit")
         m.addActions([self.a_undo, self.a_redo])
@@ -732,6 +744,8 @@ class MainWindow(QMainWindow):
     def _doc_changed(self, kind, origin):
         if origin == "canvas-move":
             return
+        if self._rename_target_gone():
+            self._cancel_rename()
         if kind in ("structure", "all"):
             self.scene.rebuild()
             self.crumb.refresh()
@@ -1074,7 +1088,7 @@ class MainWindow(QMainWindow):
                 it.setSelected(True)
             if not keep:
                 self.set_tool("select")
-            QTimer.singleShot(0, lambda: self.rename_inline(n.id))
+            QTimer.singleShot(0, lambda: self.rename_inline(n.id, fresh=True))
         elif tool == "submodel":
             s = net.add_submodel("Section", view, x=pos.x(), y=pos.y())
             self.doc.commit("Add section")
@@ -1083,7 +1097,7 @@ class MainWindow(QMainWindow):
                 self.scene.clearSelection()
                 it.setSelected(True)
             self.set_tool("select")
-            QTimer.singleShot(0, lambda: self.rename_inline("@" + s.id))
+            QTimer.singleShot(0, lambda: self.rename_inline("@" + s.id, fresh=True))
         elif tool == "note":
             net.textboxes.append(TextBox(text="Note: double-click to edit", x=pos.x(), y=pos.y(), submodel=view))
             self.doc.commit("Add note")
@@ -1100,7 +1114,7 @@ class MainWindow(QMainWindow):
             if it is not None:
                 self.scene.clearSelection()
                 it.setSelected(True)
-            QTimer.singleShot(0, lambda: self.rename_inline(n.id))
+            QTimer.singleShot(0, lambda: self.rename_inline(n.id, fresh=True))
             return
         if (src, target) in net.arcs:
             self.say("These two nodes are already connected in that direction.")
@@ -1122,7 +1136,7 @@ class MainWindow(QMainWindow):
             self.say(f"{child.name} now has a table of {size // child.n:,} rows. With this many parents, “Independent causes” or "
                      "“Risk factors” in the Inspector needs only one number per parent.")
 
-    def rename_inline(self, key: str):
+    def rename_inline(self, key: str, fresh: bool = False):
         self._cancel_rename()
         it = self.scene.ctx.items.get(key)
         if it is None:
@@ -1142,7 +1156,8 @@ class MainWindow(QMainWindow):
         f.setPointSizeF(size)
         line_h = QFontMetrics(f).height() + 4
         centered = (not is_sub) and obj.kind == UTILITY
-        ed = RenameEdit(self.view.viewport(), obj.name, lambda text, key=key: self._rename_done(key, text), f, centered)
+        ed = RenameEdit(self.view.viewport(), obj.name, lambda text, key=key: self._rename_done(key, text), f, centered,
+                        on_delete=(lambda key=key: self._delete_fresh(key)) if fresh else None)
         h = max(line_h, min(r.height(), line_h + 6))
         w = max(r.width(), 90)
         ed.setGeometry(int(r.left()), int(r.center().y() - h / 2), int(w), int(h))
@@ -1151,6 +1166,22 @@ class MainWindow(QMainWindow):
         ed.show()
         ed.setFocus()
         self._rename_edit = ed
+
+    def _delete_fresh(self, key: str):
+        """Delete pressed in the name box of a box that was just made: remove it (one undo step brings it back)."""
+        net = self.doc.net
+        if key.startswith("@"):
+            if key[1:] in net.submodels:
+                self.doc.delete([], [], [key[1:]], [])
+        elif key in net.nodes:
+            self.doc.delete([key], [], [], [])
+
+    def _rename_target_gone(self) -> bool:
+        key = self.scene.ctx.renaming
+        if not key:
+            return False
+        net = self.doc.net
+        return (key[1:] not in net.submodels) if key.startswith("@") else (key not in net.nodes)
 
     def _commit_rename(self):
         ed = getattr(self, "_rename_edit", None)
@@ -1546,7 +1577,7 @@ class MainWindow(QMainWindow):
         w = MainWindow(part)
         w.doc.dirty = True
         w._title()
-        w.show()
+        self._show_beside(w)
         text = f"A copy of {len(ids):,} node{'s' if len(ids) != 1 else ''}, as a network of its own. Save or export it from this window."
         if dropped:
             text += (" Parents that were not selected are no longer in the tables (the numbers were averaged over them): "
@@ -1888,9 +1919,18 @@ class MainWindow(QMainWindow):
             self.inspector.show_tab("Figures")
 
     # ------------------------------------------------------------------ files
+    def _show_beside(self, w):
+        """A new window opens the way this one is: full screen if this one is, else the same size, a little offset."""
+        if self.isMaximized() or self.isFullScreen():
+            w.showMaximized()
+            return
+        w.resize(self.size())
+        w.move(self.pos() + QPoint(32, 32))
+        w.show()
+
     def new_window(self):
         w = MainWindow()
-        w.show()
+        self._show_beside(w)
         return w
 
     def _reuse(self) -> bool:
@@ -1902,7 +1942,7 @@ class MainWindow(QMainWindow):
             self.doc.load(net, path)
             return self
         w = MainWindow(net, path)
-        w.show()
+        self._show_beside(w)
         return w
 
     def open_dialog(self):
@@ -2296,7 +2336,7 @@ def run_demo(key: str, origin: MainWindow):
         # the window may be closed before the step is due
         QTimer.singleShot(ms, lambda: None if w._closing or w not in WINDOWS else fn())
     if key == "delivery":
-        later(lambda: w.say("A made-up example. Click a state bar to say what you observed; double-click a section to open it; "
+        later(lambda: w.say("A made-up example. Double-click a state bar to say what you observed; double-click a section to open it; "
                             "click a node or an arrow to see what it holds."))
     elif key == "backward":
         d.set_evidence("late_delivery", "hard", "yes")

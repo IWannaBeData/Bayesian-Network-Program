@@ -83,7 +83,7 @@ else: in a spreadsheet, a folder of PDFs, or someone's memory. This program keep
 
 ### Asking questions
 
-- Click a state to observe it. Every other node updates, **forward** (what follows) and **backward** (what probably
+- Double-click a state to observe it. Every other node updates, **forward** (what follows) and **backward** (what probably
   caused it). Answers are exact, from a junction tree. When a network is too dense for that, the nodes marked as
   targets are still calculated exactly, the rest are estimated by sampling (likelihood weighting), and the status bar
   says which is which.
@@ -165,11 +165,12 @@ python -m venv .venv
 1. Choose **Three-minute tour** on the start screen, or press **F1** for the Guide.
 2. Open **File > Examples > Late delivery**. It is a made-up example with everything in it: sections, an equation node,
    risk factors with intervals, independent causes, and arrows that hold several studies.
-3. Click **yes** on *Late delivery*. *Heavy traffic* rises from 32.4% to 57.1%: the network reasons backward from what
+3. Double-click **yes** on *Late delivery*. *Heavy traffic* rises from 32.4% to 57.1%: the network reasons backward from what
    you observed.
 4. Click the arrow from *Heavy traffic* to *Late delivery* to see its studies and what the model gives for the pair.
 5. Double-click empty canvas to add a node (its name is typed straight into the node), drag from one node to another
-   to draw an arrow, and fill in the numbers in the Inspector on the right.
+   to draw an arrow, and fill in the numbers in the Inspector on the right. Drag the empty background to move around;
+   scroll to zoom.
 
 ![The equation node Customer complaint: its formula, the table it works out to, and a chart of how the chance of a complaint changes with whether the delivery was late](docs/images/equation.png)
 
@@ -264,7 +265,7 @@ pip install pytest
 QT_QPA_PLATFORM=offscreen python -m pytest tests     # on Windows the variable is not needed
 ```
 
-There are 143 tests. The engine is checked against hand-worked textbook results and brute-force enumeration; every file
+There are 150 tests. The engine is checked against hand-worked textbook results and brute-force enumeration; every file
 format, the Excel workbook included, makes a round trip; every Guide example runs; every command in the window is
 triggered without an error; and the numbers quoted in the Guide are recomputed. The window tests run without a screen.
 

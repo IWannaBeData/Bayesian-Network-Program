@@ -16,8 +16,8 @@ BEGIN
         BEGIN
             VALUE "FileDescription", "Open Source Bayesian Network"
             VALUE "ProductName", "Open Source Bayesian Network"
-            VALUE "FileVersion", "1.1.0"
-            VALUE "ProductVersion", "1.1.0"
+            VALUE "FileVersion", "1.1.1"
+            VALUE "ProductVersion", "1.1.1"
             VALUE "InternalName", "OpenSourceBayesianNetwork"
             VALUE "OriginalFilename", "Open Source Bayesian Network.exe"
             VALUE "Comments", "Starts the bundled Python with the dwm package. Source is in the app folder."

@@ -7,7 +7,7 @@
 """
 from .core.model import (Arc, Attachment, Case, ModelError, Network, Node, Source, State, Submodel)  # noqa: F401
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 APP_NAME = "Open Source Bayesian Network"
 # Earlier name of the program. Settings, shortcuts and files made under it are carried over on first start.
 OLD_APP_NAME = "Diagnostic Web Modeler"

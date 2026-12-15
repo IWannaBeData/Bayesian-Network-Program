@@ -497,19 +497,19 @@ class NodeItem(BoxItem):
 
     def mouseReleaseEvent(self, ev):
         super().mouseReleaseEvent(ev)
-        if ev.button() == Qt.MouseButton.LeftButton and self._press is not None:
-            moved = QLineF(self._press, ev.scenePos()).length() > 3
+        if ev.button() == Qt.MouseButton.LeftButton:
             self._press = None
-            if not moved and not (ev.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)):
-                row = self.state_row_at(ev.pos())
-                n = self.node
-                if row >= 0 and n.kind != UTILITY:
-                    self.ctx.doc.toggle_evidence(self.nid, row)
 
     def mouseDoubleClickEvent(self, ev):
+        # A single click only selects (so picking a node up never enters a finding by accident); a double-click
+        # on a state observes it, and a double-click on the same state again clears it. The name: double-click it.
         b = self.box()
         if ev.pos().y() <= b.top() + self.header_h or self.mode != "bars":
             self.scene().request_rename.emit(self.nid)
+        elif ev.button() == Qt.MouseButton.LeftButton:
+            row = self.state_row_at(ev.pos())
+            if row >= 0 and self.node.kind != UTILITY:
+                self.ctx.doc.toggle_evidence(self.nid, row)
         ev.accept()
 
     def contextMenuEvent(self, ev):
@@ -540,7 +540,7 @@ class NodeItem(BoxItem):
                 tip += f"\n95% band: {pct(float(band['lo'][row]))} to {pct(float(band['hi'][row]))}"
             if s.description:
                 tip += "\n" + s.description
-            tip += "\nClick to observe this state (click again to clear)"
+            tip += "\nDouble-click to observe this state (again to clear)"
             self.setToolTip(tip)
         else:
             self.unsetCursor()
@@ -750,7 +750,7 @@ class ArcItem(QGraphicsItem):
         path.lineTo(self.p2)
         self._path = path
         st = QPainterPathStroker()
-        st.setWidth(12)
+        st.setWidth(18)          # generous, so an arrow is easy to click
         self._shape = st.createStroke(path)
         lab = self.label()
         if lab:
@@ -1161,6 +1161,8 @@ class CanvasView(QGraphicsView):
         self.setAcceptDrops(True)
         self.setMouseTracking(True)
         self._pan = None
+        self._pan_from = QPointF()
+        self._pan_moved = False
         self._space = False
         self.hint = ""
         self.show_grid = True
@@ -1211,9 +1213,20 @@ class CanvasView(QGraphicsView):
             self.zoom_changed.emit(self.zoom())
             ev.accept()
 
+    def _on_background(self, ev) -> bool:
+        """A press on empty canvas with the select tool: no node, section, arrow or note under the pointer."""
+        if self.dragMode() != QGraphicsView.DragMode.RubberBandDrag:
+            return False
+        return not any(isinstance(i, (BoxItem, ArcItem, NoteItem)) for i in self.items(ev.position().toPoint()))
+
     def mousePressEvent(self, ev):
-        if ev.button() == Qt.MouseButton.MiddleButton or (ev.button() == Qt.MouseButton.LeftButton and self._space):
+        left = ev.button() == Qt.MouseButton.LeftButton
+        boxing = ev.modifiers() & (Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.ControlModifier)
+        if ev.button() == Qt.MouseButton.MiddleButton or (left and self._space) or (left and not boxing and self._on_background(ev)):
+            # Dragging the background moves the view; Shift- or Ctrl-drag draws a box to select several nodes.
             self._pan = ev.position()
+            self._pan_from = ev.position()
+            self._pan_moved = False
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
             ev.accept()
             return
@@ -1223,6 +1236,8 @@ class CanvasView(QGraphicsView):
         if self._pan is not None:
             d = ev.position() - self._pan
             self._pan = ev.position()
+            if (ev.position() - self._pan_from).manhattanLength() > 3:
+                self._pan_moved = True
             self.horizontalScrollBar().setValue(int(self.horizontalScrollBar().value() - d.x()))
             self.verticalScrollBar().setValue(int(self.verticalScrollBar().value() - d.y()))
             ev.accept()
@@ -1233,6 +1248,8 @@ class CanvasView(QGraphicsView):
         if self._pan is not None:
             self._pan = None
             self.setCursor(Qt.CursorShape.OpenHandCursor if self._space else Qt.CursorShape.ArrowCursor)
+            if not self._pan_moved and ev.button() == Qt.MouseButton.LeftButton and not self._space:
+                self.scene().clearSelection()       # a plain click on the background still clears the selection
             ev.accept()
             return
         super().mouseReleaseEvent(ev)

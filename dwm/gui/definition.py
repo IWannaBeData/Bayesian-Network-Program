@@ -687,6 +687,8 @@ class StatesEditor(QWidget):
         self.ordered.setChecked(n.ordered)
         self.ordered.blockSignals(False)
         self._loading = False
+        if StatesEditor._type_name_of is not None and StatesEditor._type_name_of[0] == self.nid:
+            QTimer.singleShot(0, self._open_new_name)
 
     def _item_changed(self, item):
         if self._loading:
@@ -722,14 +724,36 @@ class StatesEditor(QWidget):
         r = self.tw.currentRow()
         return r if r >= 0 else None
 
+    _type_name_of = None      # (node id, state index): the state just added, whose name opens for typing
+
     def _add(self):
         try:
             n = self.node
-            idx = max(0, n.n - 1) if n.kind == CHANCE and n.n >= 2 else None
-            self.doc.net.add_state(self.nid, None, idx)
+            self.doc.net.add_state(self.nid, None, None)        # at the end, where people look for it
+            StatesEditor._type_name_of = (self.nid, n.n - 1)
             self.doc.commit("Add state", "structure", origin=None)
         except ModelError as e:
+            StatesEditor._type_name_of = None
             self.doc.message.emit(str(e))
+
+    def _open_new_name(self):
+        """The panel may have been rebuilt by the change; whichever editor shows this node opens the new name."""
+        want = StatesEditor._type_name_of
+        if want is None or want[0] != self.nid:
+            return
+        row = want[1]
+        try:
+            if not self.isVisible() or not (0 <= row < self.tw.rowCount()):
+                return
+        except RuntimeError:            # this editor was replaced by a newer one
+            return
+        StatesEditor._type_name_of = None
+        item = self.tw.item(row, 0)
+        if item is None:
+            return
+        self.tw.setCurrentItem(item)
+        self.tw.scrollToItem(item)
+        self.tw.editItem(item)
 
     def _remove(self):
         r = self._row()

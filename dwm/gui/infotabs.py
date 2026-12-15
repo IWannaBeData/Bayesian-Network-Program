@@ -28,6 +28,23 @@ GRADES = ["", "High", "Moderate", "Low", "Very low"]
 EMBED_LIMIT = 25 * 1024 * 1024
 
 
+MEASURE_NAMES = {"OR": "OR: odds ratio", "RR": "RR: relative risk (risk ratio)", "HR": "HR: hazard ratio",
+                 "LR+": "LR+: positive likelihood ratio", "LR-": "LR-: negative likelihood ratio",
+                 "PPV": "PPV: positive predictive value", "NPV": "NPV: negative predictive value"}
+
+
+def _measure_code(combo) -> str:
+    """The stored name of the measure: the short form for a listed one, the typed text otherwise."""
+    text = combo.currentText().strip()
+    i = combo.currentIndex()
+    if i >= 0 and text == combo.itemText(i).strip():
+        return str(combo.itemData(i) or "")
+    for k, v in MEASURE_NAMES.items():          # typed out in full by hand
+        if text == v:
+            return k
+    return text
+
+
 class TextBox(QPlainTextEdit):
     """A multi-line field that reports its text when you leave it."""
     committed = Signal(str)
@@ -340,8 +357,14 @@ class SourceDialog(QDialog):
         g2.setVerticalSpacing(6)
         self.measure = QComboBox()
         self.measure.setEditable(True)
-        self.measure.addItems(MEASURES)
-        self.measure.setCurrentText(self.src.measure)
+        for m in MEASURES:                      # the list spells each one out; the short name is what is stored
+            self.measure.addItem(MEASURE_NAMES.get(m, m), m)
+        i = self.measure.findData(self.src.measure)
+        if i >= 0:
+            self.measure.setCurrentIndex(i)
+        else:
+            self.measure.setCurrentText(self.src.measure)
+        self.measure.setToolTip("Pick the kind of number the study reports, or type your own.")
         g2.addWidget(QLabel("Measure"), 0, 0)
         g2.addWidget(self.measure, 0, 1, 1, 3)
         for i, (key, label) in enumerate((("value", "Value"), ("ci_low", "95% low"), ("ci_high", "95% high"), ("p_value", "p"))):
@@ -529,7 +552,7 @@ class SourceDialog(QDialog):
         s.citation = " ".join(self.citation.toPlainText().split())
         for k, e in self.f.items():
             setattr(s, k, e.text().strip())
-        s.measure = self.measure.currentText().strip()
+        s.measure = _measure_code(self.measure)
         s.quote = self.quote.toPlainText().strip()
         s.notes = self.notes.toPlainText().strip()
         s.used = self.used.isChecked()
@@ -582,7 +605,7 @@ class SourceCard(Card):
             chip.setToolTip("The measure exactly as reported")
             top.addWidget(chip)
         self.lay.addLayout(top)
-        if src.citation:
+        if src.citation and src.citation.strip() != src.label().strip():     # no need to say the same words twice
             c = QLabel(src.citation)
             c.setWordWrap(True)
             c.setStyleSheet(f"color: {T.TEXT_2};")

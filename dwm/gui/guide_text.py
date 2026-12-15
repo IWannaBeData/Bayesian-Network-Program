@@ -35,10 +35,10 @@ TOPICS = [
      "<li><b>Draw an arrow:</b> point at a node, grab one of the small blue dots on its edge, and drag to another node.</li>"
      "<li><b>Fill in the numbers:</b> click a node. The panel on the right shows its table. Type probabilities "
      "(0.28 and 28% both work).</li>"
-     "<li><b>Ask a question:</b> click a state bar on any node to say “this is what I observed”. Every other node "
-     "updates immediately. Click it again to clear.</li></ol>"
-     + ex("Open the Late delivery example (made-up numbers). Click <i>yes</i> on <i>Heavy traffic</i>: the chance of a late "
-          "delivery rises from 6.9% to 12.2%. Now also click <i>yes</i> on <i>Customer complaint</i>: it rises to 49.2%, because "
+     "<li><b>Ask a question:</b> double-click a state bar on any node to say “this is what I observed”. Every other node "
+     "updates immediately. Double-click it again to clear.</li></ol>"
+     + ex("Open the Late delivery example (made-up numbers). Double-click <i>yes</i> on <i>Heavy traffic</i>: the chance of a late "
+          "delivery rises from 6.9% to 12.2%. Now also double-click <i>yes</i> on <i>Customer complaint</i>: it rises to 49.2%, because "
           "a complaint is a sign that the delivery was late.")
      + here("Everything can be undone with Ctrl+Z. Every panel has a small “?” that opens the matching page of this guide. "
             "A whole network can also come from an Excel workbook: see <i>Excel workbooks</i> under Files and code."),
@@ -60,7 +60,7 @@ TOPICS = [
      + ex("In the Late delivery example, <i>Heavy traffic</i> and <i>Late delivery</i> are <b>nodes</b>, each with the <b>states</b> <i>yes</i> and "
           "<i>no</i>. The <b>arrow</b> from Heavy traffic to Late delivery makes Heavy traffic a parent. The <b>table</b> of Heavy traffic has one "
           "column for each combination of its own two parents, bad weather and rush hour. Before anything is known, the <b>prior</b> of a "
-          "late delivery is 6.9%. Click <i>yes</i> on Heavy traffic (<b>evidence</b>) and the <b>posterior</b> of a late delivery becomes 12.2%."),
+          "late delivery is 6.9%. Double-click <i>yes</i> on Heavy traffic (<b>evidence</b>) and the <b>posterior</b> of a late delivery becomes 12.2%."),
      "delivery", "Open the Late delivery example"),
 
     # ------------------------------------------------------------------ building
@@ -130,7 +130,7 @@ TOPICS = [
           "the section <i>Road conditions</i>, which nothing points into, goes to the top, <i>Refund requested</i> goes to the "
           "bottom, and every arrow points downward. Sections are placed along with the nodes. Ctrl+Z puts the boxes back where "
           "you had them.")
-     + here("Hold the space bar and drag to pan. Scroll to zoom. Press F to fit everything in view. Turn on "
+     + here("Drag the empty background to move around (Shift-drag draws a box that selects several nodes). Scroll to zoom. Press F to fit everything in view. Turn on "
             "<b>View → Snap to grid</b> to keep things aligned as you drag."), "delivery", "Open the Late delivery example"),
 
     ("arrange", "Building a network", "Lining up and spacing boxes",
@@ -288,7 +288,7 @@ TOPICS = [
 
     # ------------------------------------------------------------------ asking questions
     ("evidence", "Asking questions", "Observing: forward and backward",
-     "Click a state to say what you know. Everything else updates.",
+     "Double-click a state to say what you know. Everything else updates.",
      "<p>Setting evidence means telling the network a fact about the case in front of you. The network then recalculates every "
      "other node.</p>"
      "<p><b>Forward</b> (prediction): you know a cause and ask about its effects. <b>Backward</b> (explanation): you know an effect and ask "
@@ -296,7 +296,8 @@ TOPICS = [
      + ex("Late delivery example. Forward: set <i>Heavy traffic = yes</i>; <i>Late delivery</i> rises from 6.9% to 12.2%. Backward: clear "
           "that and set <i>Late delivery = yes</i>; <i>Heavy traffic</i> rises from 32.4% to 57.1%, because heavy traffic makes "
           "lateness more likely. Inside <i>Driver and vehicle</i>, <i>Vehicle breakdown</i> rises from 2% to 11.8% for the same reason.")
-     + here("Click a state bar on a node (or use the Inspector). Observed nodes get an amber outline. Click the same state again to clear; "
+     + here("Double-click a state bar on a node, or click it in the Inspector. Observed nodes get an amber outline. Double-click the same "
+            "state again to clear; "
             "<b>Clear all evidence</b> is on the toolbar. The thin gray tick on each bar shows where the value was before any evidence."),
      "backward", "Show me backward reasoning"),
 
@@ -327,7 +328,7 @@ TOPICS = [
      "and analysis tools such as <i>What to ask next</i> and <i>Sensitivity</i> use the target you pick.</p>"
      "<p>You can also <b>watch</b> any other node to keep its result in the panel without making it a target.</p>"
      + ex("In the Late delivery example <i>Late delivery</i> is a target, so the Watch panel shows it with large bars: 6.9%. "
-          "Select <i>Customer complaint</i> and press W to keep an eye on it too (6.8%). Click <i>yes</i> on <i>Heavy traffic</i>: without "
+          "Select <i>Customer complaint</i> and press W to keep an eye on it too (6.8%). Double-click <i>yes</i> on <i>Heavy traffic</i>: without "
           "leaving the panel you see late delivery rise to 12.2% and complaints to 8.3%.")
      + here("Select a node and press T (target) or W (watch), or use the right-click menu. Targets carry a small bullseye."),
      "delivery", "Open the Late delivery example"),
@@ -475,7 +476,7 @@ TOPICS = [
      "tinted by the probability of the first state, which is best for large webs.</p>"
      + ex("In the Late delivery example, <i>Heavy traffic</i> as <b>Bars</b> shows two bars, yes 32.4% and no 67.6%. As <b>Pies</b> it "
           "shows a ring split the same way. As <b>Names only</b> it is a small box with just the title, tinted lightly; "
-          "click <i>yes</i> on <i>Late delivery</i> and the tint deepens as heavy traffic rises to 57.1%.")
+          "double-click <i>yes</i> on <i>Late delivery</i> and the tint deepens as heavy traffic rises to 57.1%.")
      + here("Switch for the whole network on the toolbar or under <b>View → Show nodes as</b>, or for one node in the Inspector under "
             "<b>Look</b>. When you zoom far out, nodes simplify automatically."), "delivery", "Open the Late delivery example"),
 
@@ -788,10 +789,11 @@ TOPICS = [
      "<table cellpadding='4' cellspacing='0'>"
      "<tr><td><b>Double-click empty canvas</b></td><td>New node</td></tr>"
      "<tr><td><b>Drag from a blue edge dot</b></td><td>Draw an arrow</td></tr>"
-     "<tr><td><b>Click a state bar</b></td><td>Observe that state (again to clear)</td></tr>"
+     "<tr><td><b>Double-click a state bar</b></td><td>Observe that state (again to clear)</td></tr>"
      "<tr><td><b>Double-click a title</b> or F2</td><td>Rename</td></tr>"
      "<tr><td><b>Scroll</b></td><td>Zoom</td></tr>"
-     "<tr><td><b>Space + drag</b>, or middle button</td><td>Pan</td></tr>"
+     "<tr><td><b>Drag the empty background</b>, or middle button</td><td>Move around</td></tr>"
+     "<tr><td><b>Shift + drag</b> on the background</td><td>Select several nodes with a box</td></tr>"
      "<tr><td><b>F</b></td><td>Fit everything in view</td></tr>"
      "<tr><td><b>Ctrl+K</b></td><td>Search nodes and commands</td></tr>"
      "<tr><td><b>N</b>, <b>A</b>, <b>V</b></td><td>Node tool, arrow tool, back to select</td></tr>"

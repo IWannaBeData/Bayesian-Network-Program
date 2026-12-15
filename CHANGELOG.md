@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.1.1 (15 December 2026)
+
+Fixes from using the program by hand on Windows:
+
+- Deleting a node while its name was being typed left the name floating on the canvas. The name box now goes with the
+  node, and Delete pressed in a new node's name box (before typing anything) removes the node.
+- Dragging the empty background moves the view. Shift-drag (or Ctrl-drag) draws a box to select several nodes.
+- A single click on a node only selects it. Observing a state is a double-click on it (again to clear), so picking a
+  node up never enters a finding by accident.
+- Arrows are easier to click.
+- A new state is added at the end of the list with its name open for typing.
+- The measure list in a source spells out its abbreviations (OR: odds ratio, RR: relative risk, and so on).
+- A source card no longer repeats its citation when the citation is its title.
+- Edit > Delete shows its key (Del), and File has Exit.
+- A network opened from the examples or a file opens in a window the same size as the current one.
+
 ## 1.1.0 (15 December 2026)
 
 - New name: Open Source Bayesian Network (formerly Diagnostic Web Modeler). Settings, saved nodes and shortcuts made
