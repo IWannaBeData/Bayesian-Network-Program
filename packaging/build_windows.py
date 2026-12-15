@@ -39,8 +39,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 NAME = "OSBayN"
 
-# Qt modules the program imports, plus a few small ones kept for later use
-QT_MODULES = ["Core", "Gui", "Widgets", "Svg", "SvgWidgets", "PrintSupport", "Xml", "Network", "Concurrent"]
+# Qt modules the program imports, plus a few small ones kept for later use. Test is there for the tests in app\tests,
+# so that they run with the program's own Python (pytest itself comes separately).
+QT_MODULES = ["Core", "Gui", "Widgets", "Svg", "SvgWidgets", "PrintSupport", "Xml", "Network", "Concurrent", "Test"]
 QT_PLUGIN_DIRS = ["platforms", "styles", "imageformats", "iconengines", "generic"]
 PY_LIB_DROP = ["test", "idlelib", "tkinter", "turtledemo", "turtle.py", "__phello__"]
 SYSTEM_DLL_PREFIXES = ("api-ms-win-", "ext-ms-")
