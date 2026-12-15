@@ -1,0 +1,2362 @@
+"""The main window: canvas in the middle, outline on the left, inspector on the right, analysis below."""
+from __future__ import annotations
+
+import json
+import math
+import os
+import time
+
+from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFontMetrics, QGuiApplication, QKeySequence
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDockWidget, QDoubleSpinBox,
+                               QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
+                               QSizePolicy, QSpinBox, QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget)
+
+from .. import APP_NAME, __version__, examples
+from .. import io as IO
+from ..core import analysis as A
+from ..core import layout as LY
+from ..core.model import CHANCE, DECISION, UTILITY, ModelError, Network, TextBox
+from ..io import code as CODE
+from ..io import misc as MISC
+from ..io import excel as XL
+from . import theme as T
+from .canvas import ArcItem, BoxItem, CanvasScene, CanvasView, NodeItem, NoteItem, SubmodelItem
+from .datatools import BatchDialog, GenerateDialog, MpeDialog, TestDialog, UpdateDialog
+from .document import CLIP_MIME, Document, app_data_dir, recent_files, settings
+from .evlib import EvidenceLibraryWindow
+from .extras import ReportDialog, add_test_dialog
+from ..core.merge import extract_network, merge_network
+from .guide import GuidePanel
+from .infotabs import SOURCE_MIME
+from .inspector import Inspector, soft_evidence_dialog
+from .outline import CommandPalette, LibraryPanel, MiniMap, OutlinePanel, Welcome
+from .panels import AskNextPanel, ConsolePanel, ImpactPanel, ScenariosPanel, SensitivityPanel, WatchPanel
+from .charts import pct
+from .widgets import HelpButton, natural_key, ask_text, bus, button, confirm, fmt, hint, info, link, row, tool
+from ..core.model import Source
+
+WINDOWS: list = []
+ARRANGE = (
+    ("left", "Line up left edges", "Move the selected boxes so their left edges are in one line"),
+    ("hcenter", "Line up in a column", "Put the selected boxes one above the other, centered"),
+    ("right", "Line up right edges", "Move the selected boxes so their right edges are in one line"),
+    ("top", "Line up top edges", "Move the selected boxes so their top edges are in one line"),
+    ("vcenter", "Line up in a row", "Put the selected boxes side by side at the same height"),
+    ("bottom", "Line up bottom edges", "Move the selected boxes so their bottom edges are in one line"),
+    ("hspace", "Space evenly across", "Keep the leftmost and rightmost boxes where they are and make the gaps between equal"),
+    ("vspace", "Space evenly down", "Keep the top and bottom boxes where they are and make the gaps between equal"),
+)
+NETWORK_EXTS = (".dwm", ".json", ".xdsl", ".net", ".bif", ".xml", ".xmlbif", ".dne", ".dnet")
+TABLE_EXTS = (".xlsx", ".xlsm", ".csv", ".tsv")          # opened as a network when they hold one
+
+
+def current_main():
+    """The network window the user is working in (the active one, or the one a dialog belongs to)."""
+    w = QApplication.activeWindow() or QApplication.activeModalWidget()
+    seen = 0
+    while w is not None and seen < 12:
+        if w in WINDOWS:
+            return w
+        w = w.parentWidget().window() if w.parentWidget() is not None else None
+        seen += 1
+    return WINDOWS[0] if WINDOWS else None
+
+
+class Toast(QWidget):
+    """A message strip above the canvas. It never covers the network, and goes away by itself."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setObjectName("toast")
+        self.setStyleSheet(f"#toast {{ background: {T.ACCENT_SOFT}; border-bottom: 1px solid #C9D8F7; }}"
+                           f"#toast QLabel {{ color: {T.TEXT}; background: transparent; }}")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(12, 7, 6, 7)
+        lay.setSpacing(8)
+        ic = QLabel()
+        ic.setPixmap(T.icon("info", T.ACCENT_DARK, 16).pixmap(16, 16))
+        lay.addWidget(ic, 0, Qt.AlignmentFlag.AlignTop)
+        self.label = QLabel()
+        self.label.setWordWrap(True)
+        self.label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        lay.addWidget(self.label, 1)
+        close = tool("x", "Dismiss", self.hide, size=14)
+        lay.addWidget(close, 0, Qt.AlignmentFlag.AlignTop)
+        self.hide()
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self.hide)
+
+    def text(self) -> str:
+        return self.label.text()
+
+    def show_message(self, text: str, ms: int | None = None):
+        self.label.setText(text)
+        self.show()
+        self._timer.start(ms or min(30000, 5000 + 70 * len(text)))
+
+
+class RenameEdit(QLineEdit):
+    """The name of a box, typed in place: it sits exactly where the box writes its name, in the same font, with no
+    frame of its own, so it reads as part of the box. A thin accent line under the text shows it can be typed in."""
+
+    def __init__(self, parent, text, on_done, font=None, centered=False):
+        super().__init__(text, parent)
+        self.on_done = on_done
+        self._finished = False
+        if font is not None:
+            self.setFont(font)
+        self.setFrame(False)
+        self.setTextMargins(0, 0, 0, 0)
+        self.setAlignment((Qt.AlignmentFlag.AlignHCenter if centered else Qt.AlignmentFlag.AlignLeft) | Qt.AlignmentFlag.AlignVCenter)
+        size = f"font-size: {font.pointSizeF():.2f}pt; font-weight: 600; " if font is not None else ""
+        self.setStyleSheet(f"QLineEdit {{ {size}border: none; border-bottom: 1.5px solid {T.ACCENT}; border-radius: 0; padding: 0; "
+                           f"margin: 0; background: transparent; color: {T.TEXT}; selection-background-color: {T.ACCENT}; "
+                           "selection-color: white; }")
+        self.selectAll()
+        self.editingFinished.connect(self._finish)
+
+    def _finish(self, accept=True):
+        if self._finished:
+            return
+        self._finished = True
+        text = self.text()
+        self.hide()
+        self.deleteLater()
+        self.on_done(text if accept else None)
+
+    def keyPressEvent(self, ev):
+        k = ev.key()
+        if k == Qt.Key.Key_Escape:
+            self._finish(False)
+            ev.accept()
+            return
+        if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self._finish(True)          # handled here so Enter does not travel on to the canvas
+            ev.accept()
+            return
+        super().keyPressEvent(ev)
+
+
+class Breadcrumb(QWidget):
+    def __init__(self, main):
+        super().__init__()
+        self.main = main
+        self.setStyleSheet(f"Breadcrumb {{ background: {T.PANEL}; border-bottom: 1px solid {T.BORDER}; }}")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.lay = QHBoxLayout(self)
+        self.lay.setContentsMargins(10, 3, 10, 3)
+        self.lay.setSpacing(2)
+        self.setFixedHeight(30)
+
+    def refresh(self):
+        from .widgets import clear_layout
+        clear_layout(self.lay)
+        main = self.main
+        net = main.doc.net
+        cur = main.scene.ctx.submodel
+        b = link("Home", lambda: main.enter_submodel(""), "The top level of the network")
+        b.setIcon(T.icon("home", T.ACCENT_DARK, 14))
+        self.lay.addWidget(b)
+        if cur:
+            for sid in net.submodel_path(cur):
+                sep = QLabel("›")
+                sep.setStyleSheet(f"color: {T.TEXT_3};")
+                self.lay.addWidget(sep)
+                s = net.submodels[sid]
+                bb = link(s.name, lambda _=False, sid=sid: main.enter_submodel(sid))
+                if sid == cur:
+                    bb.setStyleSheet(f"QPushButton {{ border: 0; color: {T.TEXT}; font-weight: 600; background: transparent; padding: 2px 4px; }}")
+                self.lay.addWidget(bb)
+        self.lay.addStretch(1)
+        ev = net.evidence
+        if ev:
+            n_obs = sum(1 for e in ev.values() if e.get("kind") != "do")
+            n_do = len(ev) - n_obs
+            parts = []
+            if n_obs:
+                parts.append(f"{n_obs} finding{'s' if n_obs != 1 else ''}")
+            if n_do:
+                parts.append(f"{n_do} set by intervention")
+            lab = QLabel(" · ".join(parts))
+            lab.setStyleSheet(f"color: {T.EVIDENCE}; font-weight: 600;")
+            names = []
+            for nid, e in list(ev.items())[:14]:
+                n = net.nodes.get(nid)
+                if n is not None:
+                    names.append(f"{n.name} = {e.get('state', 'uncertain')}" + (" (set)" if e.get("kind") == "do" else ""))
+            lab.setToolTip("\n".join(names))
+            self.lay.addWidget(lab)
+            self.lay.addWidget(link("Clear", main.doc.clear_all_evidence, "Remove all evidence"))
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, net: Network | None = None, path: str | None = None):
+        super().__init__()
+        WINDOWS.append(self)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self.doc = Document(net or Network("Untitled"), path)
+        self._commands: list = []
+        self._rename_edit = None
+        self._evlib = None
+        self._closing = False
+        self.resize(1480, 920)
+        self.setWindowIcon(T.app_icon())
+        self.setDockNestingEnabled(True)
+        self.setCorner(Qt.Corner.BottomLeftCorner, Qt.DockWidgetArea.LeftDockWidgetArea)
+        self.setCorner(Qt.Corner.BottomRightCorner, Qt.DockWidgetArea.RightDockWidgetArea)
+
+        # canvas
+        self.scene = CanvasScene(self.doc)
+        self.view = CanvasView(self.scene)
+        self.view.hint = "Double-click to add a node.   Drag from a node’s edge to draw an arrow.   Press F1 for the guide."
+        self.crumb = Breadcrumb(self)
+        central = QWidget()
+        cl = QVBoxLayout(central)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(0)
+        self.toast = Toast()
+        cl.addWidget(self.crumb)
+        cl.addWidget(self.toast)
+        cl.addWidget(self.view, 1)
+        self.setCentralWidget(central)
+        self.minimap = MiniMap(self.view)
+        self.palette = CommandPalette(self)
+
+        # docks
+        self.outline = OutlinePanel(self.doc)
+        self.library = LibraryPanel()
+        left_tabs = QTabWidget()
+        left_tabs.setDocumentMode(True)
+        left_tabs.addTab(self.outline, "Outline")
+        left_tabs.addTab(self.library, "Saved nodes")
+        left_tabs.setMinimumWidth(236)
+        self.dock_left = self._dock("Outline", left_tabs, Qt.DockWidgetArea.LeftDockWidgetArea)
+        self.inspector = Inspector(self.doc)
+        self.inspector.setMinimumWidth(404)
+        self.dock_insp = self._dock("Inspector", self.inspector, Qt.DockWidgetArea.RightDockWidgetArea)
+        self.guide = GuidePanel()
+        self.dock_guide = self._dock("Guide", self.guide, Qt.DockWidgetArea.RightDockWidgetArea)
+        self.tabifyDockWidget(self.dock_insp, self.dock_guide)
+        self.dock_insp.raise_()
+        self.watch = WatchPanel(self.doc)
+        self.asknext = AskNextPanel(self.doc)
+        self.sens = SensitivityPanel(self.doc)
+        self.impact = ImpactPanel(self.doc)
+        self.scenarios = ScenariosPanel(self.doc)
+        self.console = ConsolePanel(self.doc)
+        self.bottom = QTabWidget()
+        self.bottom.setDocumentMode(True)
+        for w, title, tip in ((self.watch, "Watch", "Your targets and watched nodes"),
+                              (self.asknext, "What to ask next", "Which finding would tell you most"),
+                              (self.sens, "Sensitivity", "Which numbers matter most"),
+                              (self.impact, "Evidence impact", "What each finding did"),
+                              (self.scenarios, "Scenarios", "Save and compare sets of findings"),
+                              (self.console, "Console", "Use the network from Python by node name")):
+            i = self.bottom.addTab(w, title)
+            self.bottom.setTabToolTip(i, tip)
+            w.select_node.connect(self.go_to_node)
+        self.dock_bottom = self._dock("Analysis", self.bottom, Qt.DockWidgetArea.BottomDockWidgetArea)
+        self.resizeDocks([self.dock_left, self.dock_insp], [250, 420], Qt.Orientation.Horizontal)
+        self.resizeDocks([self.dock_bottom], [310], Qt.Orientation.Vertical)
+
+        self._build_actions()
+        self._build_menus()
+        self._build_toolbar()
+        self._build_status()
+
+        # wiring
+        d = self.doc
+        d.changed.connect(self._doc_changed)
+        d.resultsChanged.connect(self._results_changed)
+        d.message.connect(self.say)
+        d.titleChanged.connect(self._title)
+        d.loaded.connect(self._loaded)
+        sc = self.scene
+        sc.selectionChanged.connect(self._selection_changed)
+        sc.request_rename.connect(self.rename_inline)
+        sc.open_submodel.connect(self.enter_submodel)
+        sc.node_menu.connect(self.node_menu)
+        sc.arc_menu.connect(self.arc_menu)
+        sc.submodel_menu.connect(self.submodel_menu)
+        sc.canvas_menu.connect(self.canvas_menu)
+        sc.bundle_menu.connect(self.bundle_menu)
+        sc.add_requested.connect(self.add_at)
+        sc.link_dropped.connect(self.link_dropped)
+        self.view.files_dropped.connect(self.dropped)
+        self.view.key_action.connect(self.key_action)
+        self.view.zoom_changed.connect(lambda z: self.zoom_label.setText(f"{round(z * 100)}%"))
+        # a name being typed in place belongs to one spot on screen: keep what was typed when the view moves
+        self.view.zoom_changed.connect(lambda _z: self._commit_rename())
+        self.view.horizontalScrollBar().valueChanged.connect(lambda _v: self._commit_rename())
+        self.view.verticalScrollBar().valueChanged.connect(lambda _v: self._commit_rename())
+        self.outline.node_chosen.connect(self.go_to_node)
+        self.outline.submodel_chosen.connect(self.enter_submodel)
+        self.outline.node_menu.connect(self.node_menu)
+        self.library.insert_requested.connect(self.insert_payload)
+        self.inspector.select_node.connect(self.go_to_node)
+        self.inspector.select_arc.connect(self.go_to_arc)
+        self.inspector.open_submodel.connect(self.enter_submodel)
+        self.inspector.command.connect(self._inspector_command)
+        bus.guide.connect(self._guide_from_bus)
+        bus.demo.connect(self._demo_from_bus)
+        bus.goto.connect(self._goto_from_bus)
+
+        self._restore_layout()
+        self._autosave = QTimer(self)
+        self._autosave.setInterval(120_000)
+        self._autosave.timeout.connect(self.autosave)
+        self._autosave.start()
+        self._loaded()
+        self._title()
+        if os.name == "nt":
+            QTimer.singleShot(0, self._taskbar_identity)
+
+    # ------------------------------------------------------------------ window layout between sessions
+    LAYOUT_VERSION = 3
+
+    def _restore_layout(self):
+        """Put the panels back where they were last time. The first window decides; later ones copy it."""
+        st = settings()
+        try:
+            if int(st.value("layout_version", 0) or 0) != self.LAYOUT_VERSION:
+                return
+            geo, state = st.value("geometry"), st.value("state")
+            if geo is not None and len(WINDOWS) <= 1:
+                self.restoreGeometry(geo)
+            if state is not None:
+                self.restoreState(state, self.LAYOUT_VERSION)
+        except Exception:       # noqa: BLE001  (a damaged setting must never stop the program starting)
+            pass
+
+    def _save_layout(self):
+        st = settings()
+        st.setValue("layout_version", self.LAYOUT_VERSION)
+        st.setValue("geometry", self.saveGeometry())
+        st.setValue("state", self.saveState(self.LAYOUT_VERSION))
+
+    def has_saved_layout(self) -> bool:
+        st = settings()
+        return int(st.value("layout_version", 0) or 0) == self.LAYOUT_VERSION and st.value("geometry") is not None
+
+    # ------------------------------------------------------------------ construction helpers
+    def _dock(self, title, widget, area):
+        dock = QDockWidget(title, self)
+        dock.setObjectName(title)
+        dock.setWidget(widget)
+        dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable | QDockWidget.DockWidgetFeature.DockWidgetClosable
+                         | QDockWidget.DockWidgetFeature.DockWidgetFloatable)
+        self.addDockWidget(area, dock)
+        return dock
+
+    def act(self, text, slot=None, shortcut=None, icon=None, checkable=False, tip=None, menu_path="", canvas_only=False):
+        a = QAction(text, self)
+        if icon:
+            a.setIcon(T.icon(icon, T.TEXT_2, 18))
+        if shortcut:
+            a.setShortcut(QKeySequence(shortcut))
+        if tip:
+            a.setToolTip(tip + (f"  ({QKeySequence(shortcut).toString()})" if shortcut else ""))
+            a.setStatusTip(tip)
+        elif shortcut:
+            a.setToolTip(f"{text.replace('…', '')}  ({QKeySequence(shortcut).toString()})")
+        a.setCheckable(checkable)
+        if slot is not None:
+            (a.toggled if checkable else a.triggered).connect(slot)
+        if canvas_only:
+            a.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            self.view.addAction(a)
+        self._commands.append(((menu_path + ": " if menu_path else "") + text.replace("…", "").replace("&", ""), a))
+        return a
+
+    def commands(self):
+        return self._commands
+
+    def _build_actions(self):
+        A_ = self.act
+        self.a_new = A_("New network", self.new_window, "Ctrl+N", "new", tip="Start a new, empty network in a new window", menu_path="File")
+        self.a_open = A_("Open…", self.open_dialog, "Ctrl+O", "open", tip="Open a network, an Excel workbook, or a GeNIe, Hugin, BIF or Netica file", menu_path="File")
+        self.a_save = A_("Save", self.save, "Ctrl+S", "save", tip="Save the network", menu_path="File")
+        self.a_save_as = A_("Save as…", self.save_as, "Ctrl+Shift+S", menu_path="File")
+        self.a_snapshot = A_("Save a dated copy", self.snapshot, tip="Save a copy with the date and time in its name, next to the file", menu_path="File")
+        self.a_picture = A_("Picture of the canvas…", self.export_picture, tip="PNG, SVG or PDF", menu_path="Export")
+        self.a_csv = A_("Spreadsheets (nodes, arrows, tables, sources)…", self.export_csv, menu_path="Export")
+        self.a_undo = A_("Undo", self.doc.undo, "Ctrl+Z", "undo", menu_path="Edit")
+        self.a_redo = A_("Redo", self.doc.redo, "Ctrl+Y", "redo", menu_path="Edit")
+        self.a_cut = A_("Cut", self.cut, "Ctrl+X", menu_path="Edit", canvas_only=True)
+        self.a_copy = A_("Copy", self.copy, "Ctrl+C", "copy", menu_path="Edit", canvas_only=True)
+        self.a_paste = A_("Paste", self.paste, "Ctrl+V", "paste", menu_path="Edit", canvas_only=True)
+        self.a_dup = A_("Duplicate", self.duplicate, "Ctrl+D", menu_path="Edit", canvas_only=True)
+        self.a_delete = A_("Delete", self.delete_selection, None, "trash", menu_path="Edit")
+        self.a_select_all = A_("Select all", self.select_all, "Ctrl+A", menu_path="Edit", canvas_only=True)
+        self.a_find = A_("Search nodes and commands…", self.palette.open_at, "Ctrl+K", "search", menu_path="Edit")
+        self.a_rename = A_("Rename", lambda: self.key_action("rename"), None, "edit", menu_path="Edit")
+
+        self.tools = QActionGroup(self)
+        self.tool_actions = {}
+        for key, text, icon, tip in (("select", "Select", "pointer", "Select and move  (V)"),
+                                     ("chance", "Node", "chance", "Add a node: click on the canvas  (N)\nA chance node is something uncertain."),
+                                     ("decision", "Decision", "decision", "Add a decision node: a choice you control"),
+                                     ("utility", "Utility", "utility", "Add a utility node: a score for outcomes"),
+                                     ("arrow", "Arrow", "arrow", "Draw arrows: drag from one node to another  (A)"),
+                                     ("submodel", "Section", "submodel", "Add an empty section: a box that holds nodes (other programs call it a submodel)"),
+                                     ("note", "Note", "note", "Add a text note to the canvas")):
+            a = QAction(T.icon(icon, T.TEXT_2, 18), text, self)
+            a.setCheckable(True)
+            a.setToolTip(tip)
+            a.triggered.connect(lambda _=False, k=key: self.set_tool(k))
+            self.tools.addAction(a)
+            self.tool_actions[key] = a
+            self._commands.append((f"Tool: {text}", a))
+        self.tool_actions["select"].setChecked(True)
+
+        self.displays = QActionGroup(self)
+        self.display_actions = {}
+        for key, text, icon, tip in (("bars", "Bars", "bars", "Show every state with a bar"),
+                                     ("pie", "Pies", "pie", "Show each node as a ring chart"),
+                                     ("name", "Names only", "names", "Show only names, tinted by probability (best for large webs)")):
+            a = QAction(T.icon(icon, T.TEXT_2, 18), text, self)
+            a.setCheckable(True)
+            a.setToolTip(tip)
+            a.triggered.connect(lambda _=False, k=key: self.set_setting("display", k, relayout=True))
+            self.displays.addAction(a)
+            self.display_actions[key] = a
+            self._commands.append((f"View: Show nodes as {text.lower()}", a))
+
+        self.a_strength = A_("Arrow strength", lambda on: self.set_setting("show_strength", on), None, "strength", True,
+                             "Thicker arrows where the influence is stronger; green raises, red lowers", "View")
+        self.a_labels = A_("Arrow labels", lambda on: self.set_setting("show_labels", on), None, None, True,
+                           "Show each arrow's label (by default the reported measure of its first source)", "View")
+        self.a_unsourced = A_("Dash arrows without a source", lambda on: self.set_setting("dash_unsourced", on), None, None, True, menu_path="View")
+        self.a_bands = A_("Error bands", self.toggle_bands, None, "sliders", True,
+                          "Show how uncertain each answer is, from the 95% intervals on the numbers", "View")
+        self.heats = QActionGroup(self)
+        self.heat_actions = {}
+        for key, text in (("", "No coloring"), ("prob", "Probability of the first state"), ("change", "Change caused by the evidence"),
+                          ("target", "What it tells about the target"), ("status", "Review status"), ("tag", "First tag")):
+            a = QAction(text, self)
+            a.setCheckable(True)
+            a.triggered.connect(lambda _=False, k=key: self.set_heat(k))
+            self.heats.addAction(a)
+            self.heat_actions[key] = a
+            self._commands.append(("View: No node coloring" if not key else f"View: Color nodes by {text.lower()}", a))
+        self.a_grid = A_("Dotted grid", self._toggle_grid, None, "grid", True, menu_path="View")
+        self.a_snap = A_("Snap to grid", self._toggle_snap, None, None, True, menu_path="View")
+        self.a_minimap = A_("Overview map", self._toggle_minimap, None, None, True, menu_path="View")
+        self.a_fit = A_("Fit in view", lambda: self.view.fit(), "F", "fit", tip="Show the whole network", menu_path="View", canvas_only=True)
+        self.a_zoom_in = A_("Zoom in", lambda: self.view.set_zoom(self.view.zoom() * 1.25), "Ctrl+=", "zoomin", menu_path="View")
+        self.a_zoom_out = A_("Zoom out", lambda: self.view.set_zoom(self.view.zoom() / 1.25), "Ctrl+-", "zoomout", menu_path="View")
+        self.a_zoom_100 = A_("Actual size", lambda: self.view.set_zoom(1.0), "Ctrl+0", menu_path="View")
+        self.a_up = A_("Up one level", self.go_up, "Alt+Up", "up", tip="Leave this section", menu_path="View")
+        self.a_focus = A_("Focus on neighborhood", self.focus_neighborhood, None, "focus",
+                          tip="Dim everything except the selected node, its parents, children and their other parents", menu_path="View")
+        self.a_clear_hl = A_("Clear highlight", self.clear_highlight, None, menu_path="View")
+        self.a_unverified = A_("Highlight what is not verified", self.highlight_unverified, None,
+                               tip="Dim the nodes marked verified, so drafts and nodes that still need review stand out", menu_path="View")
+        self.arrange_actions = {}
+        for key, text, tip in ARRANGE:
+            self.arrange_actions[key] = A_(text, lambda _=False, k=key: self.arrange(k), None, tip=tip, menu_path="Arrange")
+        self.a_add_test = A_("Add a test of this node…", self.add_test, None,
+                             tip="Add an imperfect measurement of the selected node, from its sensitivity and specificity", menu_path="Network")
+        self.a_report = A_("Report…", self.report, None, "quote",
+                           tip="A printable page with the numbers, sources and figures of the selected nodes, or of every node", menu_path="File")
+        self.a_merge = A_("Merge another network into this one…", self.merge_file, None,
+                          tip="Add the nodes of another file. Nodes with the same identifier are treated as the same node", menu_path="File")
+        self.a_extract = A_("Selection as a new network", self.extract_selection, None,
+                            tip="Open a copy of the selected nodes or sections in a new window, to save or export on its own", menu_path="File")
+
+        self.a_group = A_("Group into section", self.group, "Ctrl+G", "submodel", tip="Put the selected nodes in a new section (a submodel)", menu_path="Network")
+        self.a_ungroup = A_("Dissolve section", self.ungroup, "Ctrl+Shift+G", tip="Move the contents of the selected section up one level and remove the section (a submodel)", menu_path="Network")
+        self.a_layout = A_("Tidy layout", self.tidy, "Ctrl+L", "layout", tip="Arrange nodes in layers, parents above children", menu_path="Network")
+        self.a_clear_ev = A_("Clear all evidence", self.doc.clear_all_evidence, "Ctrl+E", "clear", tip="Remove every finding and intervention", menu_path="Network")
+        self.a_target = A_("Target", lambda: self.toggle_flag("target"), None, "target", tip="Mark as a node you are trying to work out  (T)", menu_path="Network")
+        self.a_watch = A_("Watch", lambda: self.toggle_flag("watch"), None, "eye", tip="Keep in the Watch panel  (W)", menu_path="Network")
+        self.a_settings = A_("Calculation settings…", self.calc_settings, menu_path="Network")
+        self.a_save_lib = A_("Save selection to library", self.save_to_library, None, "star", menu_path="Network")
+
+        self.a_ask = A_("What to ask next", lambda: self.show_panel(self.asknext), None, "question", menu_path="Analyze")
+        self.a_sens = A_("Sensitivity analysis", lambda: self.show_panel(self.sens), None, "chart", menu_path="Analyze")
+        self.a_impact = A_("Evidence impact", lambda: self.show_panel(self.impact), None, "impact", menu_path="Analyze")
+        self.a_scen = A_("Scenarios", lambda: self.show_panel(self.scenarios), None, "scenario", menu_path="Analyze")
+        self.a_path = A_("Show connection between two nodes", self.show_connection, None, "path",
+                         tip="Select two nodes, then trace how information flows between them", menu_path="Analyze")
+        self.a_mpe = A_("Most likely explanation…", self.mpe, menu_path="Analyze")
+        self.a_console = A_("Console", lambda: self.show_panel(self.console), None, "terminal", menu_path="Analyze")
+
+        self.a_update = A_("Update from new data…", lambda: UpdateDialog(self.doc, self).exec(), None, "data", menu_path="Data")
+        self.a_test = A_("Test against cases…", lambda: TestDialog(self.doc, self).exec(), None, "flask", menu_path="Data")
+        self.a_batch = A_("Score a file of cases…", lambda: BatchDialog(self.doc, self).exec(), menu_path="Data")
+        self.a_generate = A_("Generate cases…", lambda: GenerateDialog(self.doc, self).exec(), menu_path="Data")
+        self.a_evlib = A_("Evidence Library…", self.evidence_library, None, "library",
+                          tip="Use rows of your literature spreadsheet as sources, or build a draft web from them", menu_path="Data")
+
+        self.a_guide = A_("Guide", lambda: self.show_guide(""), "F1", "book", tip="Explanations of everything, with examples", menu_path="Help")
+        self.a_tour = A_("Getting started in three minutes", lambda: self.show_guide("start"), menu_path="Help")
+        self.a_keys = A_("Keyboard and mouse", lambda: self.show_guide("shortcuts"), menu_path="Help")
+        self.a_about = A_("About", self.about, menu_path="Help")
+
+    def _build_menus(self):
+        mb = self.menuBar()
+        m = mb.addMenu("&File")
+        m.setToolTipsVisible(True)
+        m.addActions([self.a_new, self.a_open])
+        self.recent_menu = m.addMenu("Open recent")
+        self.recent_menu.aboutToShow.connect(self._fill_recent)
+        ex = m.addMenu("Examples")
+        for key, title, text, _fn in examples.EXAMPLES:
+            a = ex.addAction(title, lambda k=key: self.open_example(k))
+            a.setToolTip(text)
+            self._commands.append((f"Example: {title}", a))
+        m.addSeparator()
+        m.addActions([self.a_save, self.a_save_as, self.a_snapshot])
+        m.addSeparator()
+        imp = m.addAction("Import…", self.open_dialog)
+        imp.setToolTip("Excel workbook (.xlsx), GeNIe (.xdsl), Hugin (.net), BIF, XMLBIF, Netica (.dne)")
+        self._commands.append(("Import from Excel or another program", imp))
+        xa = m.addAction("Excel example workbook…", self.excel_example)
+        xa.setToolTip("Save a filled-in workbook that shows how to lay out a network in Excel")
+        self._commands.append(("Excel example workbook (template)", xa))
+        m.addAction(self.a_merge)
+        exp = m.addMenu("Export")
+        exp.setToolTipsVisible(True)
+        self.export_menu = exp
+        a = exp.addAction("Excel workbook (.xlsx)…", lambda: self.export_format(".xlsx"))
+        a.setToolTip("Everything in sheets you can edit: nodes, connections, sources, numbers, files")
+        self._commands.append(("Export: Excel workbook (.xlsx)", a))
+        exp.addSeparator()
+        for ext, label in ((".xdsl", "GeNIe / SMILE (.xdsl)"), (".net", "Hugin (.net)"), (".bif", "BIF (.bif)"), (".xml", "XMLBIF (.xml)"),
+                           (".dne", "Netica (.dne)"), (".json", "Plain JSON (.json)")):
+            a = exp.addAction(label + "…", lambda e=ext: self.export_format(e))
+            self._commands.append((f"Export: {label}", a))
+        exp.addSeparator()
+        for key, label in (("py", "Python script, standalone (.py)"), ("pgmpy", "Python script for pgmpy (.py)"), ("r", "R script for bnlearn (.R)")):
+            a = exp.addAction(label + "…", lambda k=key: self.export_code(k))
+            self._commands.append((f"Export: {label}", a))
+        exp.addSeparator()
+        for ext, label in ((".uai", "UAI (.uai)"), (".graphml", "GraphML structure (.graphml)"), (".dot", "Graphviz DOT (.dot)")):
+            a = exp.addAction(label + "…", lambda e=ext: self.export_format(e))
+            self._commands.append((f"Export: {label}", a))
+        exp.addSeparator()
+        exp.addActions([self.a_csv, self.a_picture, self.a_report])
+        exp.addSeparator()
+        exp.addAction(self.a_extract)
+        h = exp.addAction("Which format for which program?", lambda: self.show_guide("formats"))
+        m.addSeparator()
+        m.addAction("Close window", self.close, QKeySequence("Ctrl+W"))
+
+        m = mb.addMenu("&Edit")
+        m.addActions([self.a_undo, self.a_redo])
+        m.addSeparator()
+        m.addActions([self.a_cut, self.a_copy, self.a_paste, self.a_dup, self.a_delete])
+        m.addSeparator()
+        m.addActions([self.a_select_all, self.a_rename, self.a_find])
+
+        m = mb.addMenu("&View")
+        sm = m.addMenu("Show nodes as")
+        sm.addActions(self.displays.actions())
+        cm = m.addMenu("Color nodes by")
+        cm.addActions(self.heats.actions())
+        m.addActions([self.a_strength, self.a_labels, self.a_unsourced, self.a_bands])
+        m.addSeparator()
+        m.addActions([self.a_focus, self.a_unverified, self.a_clear_hl])
+        m.addSeparator()
+        m.addActions([self.a_fit, self.a_zoom_in, self.a_zoom_out, self.a_zoom_100, self.a_up])
+        m.addSeparator()
+        m.addActions([self.a_grid, self.a_snap, self.a_minimap])
+        pm = m.addMenu("Panels")
+        for dock in (self.dock_left, self.dock_insp, self.dock_guide, self.dock_bottom):
+            pm.addAction(dock.toggleViewAction())
+        pm.addSeparator()
+        pm.addAction("Reset panels", self.reset_panels)
+
+        m = mb.addMenu("&Network")
+        add = m.addMenu("Add")
+        for key in ("chance", "decision", "utility", "submodel", "note"):
+            add.addAction(self.tool_actions[key].icon(), self.tool_actions[key].text(), lambda k=key: self.add_at(k, self._view_center()))
+        m.addSeparator()
+        m.addActions([self.a_target, self.a_watch, self.a_clear_ev])
+        m.addSeparator()
+        m.addActions([self.a_group, self.a_ungroup, self.a_layout])
+        self.arrange_menu = m.addMenu("Arrange")
+        self._fill_arrange(self.arrange_menu)
+        m.addSeparator()
+        m.addActions([self.a_add_test, self.a_save_lib, self.a_settings])
+
+        m = mb.addMenu("&Analyze")
+        m.addActions([self.a_ask, self.a_sens, self.a_impact, self.a_scen])
+        m.addSeparator()
+        m.addActions([self.a_path, self.a_mpe])
+        m.addSeparator()
+        m.addActions([self.a_bands, self.a_strength, self.a_console])
+
+        m = mb.addMenu("&Data")
+        m.addActions([self.a_evlib])
+        m.addSeparator()
+        m.addActions([self.a_update, self.a_test, self.a_batch, self.a_generate])
+
+        m = mb.addMenu("&Help")
+        m.addActions([self.a_guide, self.a_tour, self.a_keys])
+        m.addSeparator()
+        m.addAction("Welcome screen", self.show_welcome)
+        from ..app import can_associate
+        if can_associate():
+            a = m.addAction("Put a shortcut on the desktop", self.make_shortcut)
+            a.setToolTip("An icon on the desktop that starts this copy of the program")
+            a = m.addAction("Add to the Start menu", self.make_start_menu)
+            a.setToolTip("Find the program by typing its name after pressing the Windows key")
+            a = m.addAction("Open .dwm files with this program", self.associate_files)
+            a.setToolTip("Double-clicking a .dwm file then opens it here")
+        m.addAction("Open the problem log", self.open_log)
+        m.addAction(self.a_about)
+        for menu in mb.findChildren(QMenu):
+            menu.setToolTipsVisible(True)
+
+    def _build_toolbar(self):
+        tb = QToolBar("Main")
+        tb.setObjectName("Main")
+        tb.setMovable(False)
+        tb.setIconSize(QSize(18, 18))
+        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.addToolBar(tb)
+        tb.addActions([self.a_new, self.a_open, self.a_save])
+        tb.addSeparator()
+        tb.addActions([self.a_undo, self.a_redo])
+        tb.addSeparator()
+        for key in ("select", "chance", "arrow"):
+            tb.addAction(self.tool_actions[key])
+            if key != "select":
+                b = tb.widgetForAction(self.tool_actions[key])
+                b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        more = QToolButton()
+        more.setIcon(T.icon("plus", T.TEXT_2, 18))
+        more.setToolTip("Add a decision, a utility, a section or a note")
+        more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        mm = QMenu(more)
+        for key in ("decision", "utility", "submodel", "note"):
+            mm.addAction(self.tool_actions[key])
+        mm.setToolTipsVisible(True)
+        more.setMenu(mm)
+        tb.addWidget(more)
+        tb.addSeparator()
+        tb.addActions(self.displays.actions())
+        tb.addSeparator()
+        for a, text in ((self.a_strength, "Strength"), (self.a_bands, "Error bands")):
+            tb.addAction(a)
+            b = tb.widgetForAction(a)
+            b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            a.setIconText(text)
+        tb.addSeparator()
+        tb.addAction(self.a_clear_ev)
+        b = tb.widgetForAction(self.a_clear_ev)
+        b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.a_clear_ev.setIconText("Clear evidence")
+        tb.addSeparator()
+        tb.addActions([self.a_layout, self.a_fit])
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        tb.addWidget(spacer)
+        sb = QToolButton()
+        sb.setIcon(T.icon("search", T.TEXT_3, 16))
+        sb.setText("Search nodes and commands    Ctrl+K")
+        sb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        sb.setStyleSheet(f"QToolButton {{ border: 1px solid {T.BORDER_STRONG}; border-radius: 6px; padding: 5px 12px; color: {T.TEXT_3}; background: {T.BG}; }}"
+                         f"QToolButton:hover {{ border-color: {T.ACCENT}; }}")
+        sb.clicked.connect(self.palette.open_at)
+        sb.setMinimumWidth(270)
+        tb.addWidget(sb)
+        tb.addSeparator()
+        tb.addAction(self.a_guide)
+        b = tb.widgetForAction(self.a_guide)
+        b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+
+    def _build_status(self):
+        sb = self.statusBar()
+        sb.setSizeGripEnabled(False)
+        self.count_label = QLabel()
+        self.method_label = QLabel()
+        self.method_btn = HelpButton("method")
+        self.pe_label = QLabel()
+        self.zoom_label = QLabel("100%")
+        for w in (self.pe_label, self.count_label, self.method_label, self.method_btn, self.zoom_label):
+            if isinstance(w, QLabel):
+                w.setStyleSheet(f"color: {T.TEXT_2}; padding: 0 8px;")
+            sb.addPermanentWidget(w)
+
+    # ------------------------------------------------------------------ document events
+    def _title(self):
+        self.setWindowTitle(f"{self.doc.title()} – {APP_NAME}")
+        self.a_undo.setEnabled(self.doc.can_undo())
+        self.a_redo.setEnabled(self.doc.can_redo())
+        self.a_undo.setText(f"Undo {self.doc.undo_label()}".strip())
+        self.a_redo.setText(f"Redo {self.doc.redo_label()}".strip())
+        self.a_undo.setToolTip(f"Undo {self.doc.undo_label()}  (Ctrl+Z)".replace("  (", " (" if not self.doc.undo_label() else "  ("))
+        self.a_redo.setToolTip(f"Redo {self.doc.redo_label()}  (Ctrl+Y)")
+
+    def _loaded(self):
+        """A network was opened in this window: reset the view state and sync the toggles."""
+        net = self.doc.net
+        self.scene.ctx.submodel = ""
+        self.scene.ctx.highlight_nodes = self.scene.ctx.highlight_arcs = None
+        self.scene.ctx.highlight_plain = False
+        st = settings()
+        self.scene.snap = st.value("snap", False, type=bool)
+        self.view.show_grid = st.value("grid", True, type=bool)
+        self.minimap.set_enabled(st.value("minimap", True, type=bool))
+        net.engine().sample_count = int(net.settings.get("samples", 20000))
+        self._sync_toggles()
+        self.scene.rebuild()
+        self.outline.rebuild()
+        self.crumb.refresh()
+        self.inspector.show_selection((), (), (), force=True)
+        QTimer.singleShot(0, self._first_fit)
+
+    def _first_fit(self):
+        self.view.fit()
+        self.minimap.place()
+        self._status()
+
+    def _sync_toggles(self):
+        s = self.doc.net.settings
+        pairs = [(self.a_strength, bool(s.get("show_strength", False))), (self.a_labels, bool(s.get("show_labels", True))),
+                 (self.a_unsourced, bool(s.get("dash_unsourced", False))), (self.a_bands, bool(self.doc.show_bands)),
+                 (self.a_grid, self.view.show_grid), (self.a_snap, self.scene.snap), (self.a_minimap, self.minimap.enabled)]
+        for a, on in pairs:
+            a.blockSignals(True)
+            a.setChecked(on)
+            a.blockSignals(False)
+        self.display_actions.get(s.get("display", "bars"), self.display_actions["bars"]).setChecked(True)
+        self.heat_actions.get(s.get("heat", ""), self.heat_actions[""]).setChecked(True)
+
+    def _doc_changed(self, kind, origin):
+        if origin == "canvas-move":
+            return
+        if kind in ("structure", "all"):
+            self.scene.rebuild()
+            self.crumb.refresh()
+            if kind == "all":
+                self._sync_toggles()
+        elif kind in ("info", "look"):
+            self.scene.refresh(relayout=True)
+            self.crumb.refresh()
+        elif kind == "evidence":
+            self.crumb.refresh()
+        self._update_actions()
+
+    def _results_changed(self):
+        self.scene.refresh()
+        self._status()
+        r = self.doc.results
+        if r is not None and r.error:
+            self.say(r.error)
+
+    def _status(self):
+        net = self.doc.net
+        used = sum(1 for a in net.arcs.values() if a.used)
+        self.count_label.setText(f"{len(net.nodes):,} nodes · {used:,} arrows" + (f" · {len(net.arcs) - used:,} reference" if len(net.arcs) != used else ""))
+        r = self.doc.results
+        if r is None:
+            self.method_label.setText("Not calculated")
+            self.pe_label.setText("")
+            return
+        if r.error:
+            self.method_label.setText("Evidence is impossible")
+            self.method_label.setStyleSheet(f"color: {T.BAD}; padding: 0 8px; font-weight: 600;")
+            self.pe_label.setText("")
+            return
+        self.method_label.setStyleSheet(f"color: {T.TEXT_2}; padding: 0 8px;")
+        if r.method == "exact":
+            self.method_label.setText("Exact")
+            self.method_label.setToolTip(f"Every answer is exact. Largest cluster: {r.treewidth + 1} nodes.")
+        elif r.method == "mixed":
+            self.method_label.setText("Exact for targets, ≈ elsewhere")
+            self.method_label.setToolTip("The whole web is too dense for exact calculation within the memory limit. "
+                                         "Targets are exact; other nodes are estimated by sampling.")
+        else:
+            self.method_label.setText(f"≈ Sampling ({r.samples:,})")
+            self.method_label.setToolTip("Answers are estimated by simulating cases. Mark targets to get exact answers for them.")
+        obs = [e for e in net.evidence.values() if e.get("kind") != "do"]
+        if obs:
+            p = math.exp(r.log_pe) if r.log_pe > -700 else 0.0
+            self.pe_label.setText(f"These findings together: {pct(p, 2) if p >= 1e-4 else f'{p:.2g}'}")
+            self.pe_label.setToolTip("How likely this combination of findings is under the model, before knowing anything else.")
+        else:
+            self.pe_label.setText("")
+
+    def _selection_changed(self):
+        if self._closing:
+            return
+        nodes, arcs, subs, notes = self.scene.selected()
+        bundle = self.scene.selected_bundle() if not (nodes or arcs or subs) else None
+        if bundle:
+            self.inspector.show_bundle(bundle)
+        else:
+            self.inspector.show_selection(nodes, arcs, subs)
+        if len(nodes) == 1 and not arcs and not subs:
+            self.outline.reveal(nodes[0])
+        self._update_actions()
+
+    def _update_actions(self):
+        nodes, arcs, subs, notes = self.scene.selected()
+        any_sel = bool(nodes or arcs or subs or notes)
+        for a in (self.a_cut, self.a_copy, self.a_dup, self.a_save_lib):
+            a.setEnabled(bool(nodes))
+        self.a_delete.setEnabled(any_sel)
+        self.a_group.setEnabled(bool(nodes or subs))
+        self.a_ungroup.setEnabled(bool(subs))
+        self.a_target.setEnabled(bool(nodes))
+        self.a_watch.setEnabled(bool(nodes))
+        self.a_focus.setEnabled(len(nodes) == 1)
+        self.a_path.setEnabled(len(nodes) == 2)
+        self.a_rename.setEnabled(len(nodes) + len(subs) == 1)
+        self.a_clear_ev.setEnabled(bool(self.doc.net.evidence))
+        self.a_up.setEnabled(bool(self.scene.ctx.submodel))
+        self.a_clear_hl.setEnabled(self.scene.ctx.highlight_nodes is not None)
+        for key, a in self.arrange_actions.items():
+            a.setEnabled(len(nodes) + len(subs) >= (3 if key in ("hspace", "vspace") else 2))
+        self.a_add_test.setEnabled(len(nodes) == 1)
+        self.a_extract.setEnabled(bool(nodes or subs))
+        self.a_undo.setEnabled(self.doc.can_undo())
+        self.a_redo.setEnabled(self.doc.can_redo())
+
+    def say(self, text: str):
+        self.toast.show_message(text)
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        QTimer.singleShot(0, self.minimap.place)
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        QTimer.singleShot(0, self.minimap.place)
+
+    # ------------------------------------------------------------------ navigation
+    def enter_submodel(self, sid: str):
+        if sid and sid not in self.doc.net.submodels:
+            return
+        if self.scene.ctx.submodel == sid:
+            return
+        self._cancel_rename()
+        self.scene.ctx.submodel = sid
+        self.scene.clearSelection()
+        self.scene.rebuild()
+        self.crumb.refresh()
+        self.view.fit()
+        self.minimap.place()
+        self._update_actions()
+
+    def go_up(self):
+        cur = self.scene.ctx.submodel
+        if cur:
+            self.enter_submodel(self.doc.net.submodels[cur].parent)
+            it = self.scene.ctx.items.get("@" + cur)
+            if it is not None:
+                it.setSelected(True)
+
+    def go_to_node(self, nid: str):
+        net = self.doc.net
+        n = net.nodes.get(nid)
+        if n is None:
+            return
+        if self.scene.ctx.submodel != n.submodel:
+            self.enter_submodel(n.submodel)
+        it = self.scene.node_item(nid)
+        if it is None:
+            return
+        self.scene.clearSelection()
+        it.setSelected(True)
+        if self.view.zoom() < 0.55:
+            self.view.set_zoom(0.9)
+        vis = self.view.mapToScene(self.view.viewport().rect()).boundingRect()
+        if not vis.adjusted(60, 40, -60, -40).contains(it.pos()):
+            self.view.centerOn(it)
+        self.dock_insp.raise_()
+
+    def go_to_arc(self, key):
+        net = self.doc.net
+        key = tuple(key)
+        a = net.arcs.get(key)
+        if a is None:
+            return
+        child = net.nodes[a.child]
+        parent = net.nodes[a.parent]
+        target = child.submodel if child.submodel == parent.submodel else ""
+        if child.submodel != parent.submodel:
+            target = child.submodel
+        if self.scene.ctx.submodel != target:
+            self.enter_submodel(target)
+        self.scene.clearSelection()
+        for it in self.scene.items():
+            if isinstance(it, ArcItem) and not it.aggregated and it.arc.key == key:
+                it.setSelected(True)
+                self.view.centerOn(it)
+                break
+        else:
+            # the arrow crosses a section boundary, so it is not drawn on its own: show its child and open its page
+            self.go_to_node(a.child)
+            self.inspector.show_arc(key)
+        self.dock_insp.raise_()
+
+    def _view_center(self) -> QPointF:
+        return self.view.mapToScene(self.view.viewport().rect().center())
+
+    def show_panel(self, panel):
+        self.dock_bottom.show()
+        self.dock_bottom.raise_()
+        self.bottom.setCurrentWidget(panel)
+
+    def show_guide(self, topic: str = ""):
+        self.dock_guide.show()
+        self.dock_guide.raise_()
+        if topic:
+            self.guide.show_topic(topic)
+        elif not self.guide.current:
+            self.guide.show_index()
+
+    def _goto_from_bus(self, where):
+        """Show a node, an arrow, a submodel or the network page: asked for by a link somewhere in this window."""
+        if current_main() is not self or not where:
+            return
+        net = self.doc.net
+        if where[0] == "node" and where[1] in net.nodes:
+            self.go_to_node(where[1])
+        elif where[0] == "arc" and (where[1], where[2]) in net.arcs:
+            self.inspector.show_arc((where[1], where[2]))
+        elif where[0] == "sub" and where[1] in net.submodels:
+            self.enter_submodel(net.submodels[where[1]].parent)
+            self.scene.clearSelection()
+            it = self.scene.ctx.items.get("@" + where[1])
+            if it is not None:
+                it.setSelected(True)
+        else:
+            self.scene.clearSelection()
+            self.inspector.show_selection((), (), (), force=True)
+
+    def _guide_from_bus(self, topic):
+        if current_main() is not self:
+            return
+        modal = QApplication.activeModalWidget()
+        if modal is not None:
+            # the main window is blocked while a dialog is open, so the page opens beside the dialog instead
+            dlg = QDialog(modal)
+            dlg.setWindowTitle("Guide")
+            dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+            lay = QVBoxLayout(dlg)
+            lay.setContentsMargins(0, 0, 0, 0)
+            g = GuidePanel()
+            lay.addWidget(g)
+            g.show_topic(topic)
+            dlg.resize(460, 620)
+            dlg.show()
+            return
+        self.show_guide(topic)
+
+    def _demo_from_bus(self, key):
+        if current_main() is self:
+            run_demo(key, self)
+
+    def reset_panels(self):
+        for dock, area in ((self.dock_left, Qt.DockWidgetArea.LeftDockWidgetArea), (self.dock_insp, Qt.DockWidgetArea.RightDockWidgetArea),
+                           (self.dock_guide, Qt.DockWidgetArea.RightDockWidgetArea), (self.dock_bottom, Qt.DockWidgetArea.BottomDockWidgetArea)):
+            dock.setFloating(False)
+            self.addDockWidget(area, dock)
+            dock.show()
+        self.tabifyDockWidget(self.dock_insp, self.dock_guide)
+        self.dock_insp.raise_()
+        self.resizeDocks([self.dock_left, self.dock_insp], [250, 420], Qt.Orientation.Horizontal)
+        self.resizeDocks([self.dock_bottom], [310], Qt.Orientation.Vertical)
+
+    # ------------------------------------------------------------------ tools and settings
+    def set_tool(self, key: str):
+        self.scene.tool = key
+        self.tool_actions[key].setChecked(True)
+        self.view.setDragMode(CanvasView.DragMode.RubberBandDrag if key == "select" else CanvasView.DragMode.NoDrag)
+        self.view.viewport().setCursor(Qt.CursorShape.ArrowCursor if key == "select" else Qt.CursorShape.CrossCursor)
+        tips = {"chance": "Click on the canvas to place a node. Esc to stop.", "decision": "Click to place a decision node.",
+                "utility": "Click to place a utility node.", "arrow": "Drag from one node to another to draw an arrow. Esc to stop.",
+                "submodel": "Click to place an empty section.", "note": "Click to place a note."}
+        if key in tips:
+            self.statusBar().showMessage(tips[key], 6000)
+        self.scene.update()
+
+    def set_setting(self, key, value, relayout: bool = False):
+        net = self.doc.net
+        if net.settings.get(key) == value:
+            return
+        net.settings[key] = value
+        self.doc.commit("Change view", "look", origin="view-setting")
+        self.scene.refresh(relayout=True)
+
+    def toggle_bands(self, on):
+        self.doc.set_show_bands(on)
+        if on:
+            if not any(n.has_uncertainty() for n in self.doc.net.nodes.values()):
+                self.say("No number in this network has a 95% interval yet, so there is nothing to show. "
+                         "Type one in a table cell as 0.10 (0.07-0.14), or see “Error in the numbers” in the guide.")
+            else:
+                runs = (self.doc.bands or {}).get("_runs", 0)
+                self.say(f"Error bands are on: each answer shows the range it falls in when every uncertain number is redrawn from its interval ({runs} redraws).")
+        self.scene.refresh()
+
+    def _toggle_grid(self, on):
+        self.view.show_grid = on
+        settings().setValue("grid", on)
+        self.view.viewport().update()
+
+    def _toggle_snap(self, on):
+        self.scene.snap = on
+        settings().setValue("snap", on)
+
+    def _toggle_minimap(self, on):
+        self.minimap.set_enabled(on)
+        settings().setValue("minimap", on)
+        self.minimap.place()
+
+    def calc_settings(self):
+        net = self.doc.net
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Calculation settings")
+        lay = QVBoxLayout(dlg)
+        lay.addWidget(row(QLabel("How the network is calculated"), HelpButton("method"), None))
+        form = QFormLayout()
+        form.setVerticalSpacing(9)
+        mem = QSpinBox()
+        mem.setRange(5, 95)
+        mem.setSuffix(" % of this computer’s memory")
+        mem.setValue(int(round(float(net.settings.get("memory_fraction", 0.5)) * 100)))
+        mem.setToolTip("Exact calculation is used as long as it fits in this much memory. Beyond that the app samples.")
+        form.addRow("Exact calculation may use", mem)
+        samples = QSpinBox()
+        samples.setRange(1000, 5_000_000)
+        samples.setSingleStep(10000)
+        samples.setGroupSeparatorShown(True)
+        samples.setValue(int(net.settings.get("samples", 20000)))
+        form.addRow("Samples when sampling", samples)
+        runs = QSpinBox()
+        runs.setRange(20, 5000)
+        runs.setValue(int(net.settings.get("band_runs", 150)))
+        runs.setToolTip("How many times the uncertain numbers are redrawn to produce the error bands")
+        form.addRow("Redraws for error bands", runs)
+        measure = QComboBox()
+        measure.addItem("Euclidean distance (default)", "euclidean")
+        measure.addItem("Hellinger distance", "hellinger")
+        measure.setCurrentIndex(max(0, measure.findData(net.settings.get("influence_measure", "euclidean"))))
+        form.addRow("Arrow strength measured by", measure)
+        agg = QComboBox()
+        agg.addItem("Average over the other parents", "average")
+        agg.addItem("Largest over the other parents", "maximum")
+        agg.setCurrentIndex(max(0, agg.findData(net.settings.get("influence_agg", "average"))))
+        form.addRow("Arrow strength taken as", agg)
+        lay.addLayout(form)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        lay.addWidget(bb)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        net.settings.update({"memory_fraction": mem.value() / 100, "samples": samples.value(), "band_runs": runs.value(),
+                             "influence_measure": measure.currentData(), "influence_agg": agg.currentData()})
+        net.engine().sample_count = samples.value()
+        net.touch_structure()
+        self.doc.commit("Change calculation settings", "structure")
+
+    # ------------------------------------------------------------------ editing on the canvas
+    def add_at(self, tool: str, pos: QPointF):
+        view = self.scene.ctx.submodel
+        net = self.doc.net
+        keep = bool(QGuiApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier)
+        if tool in ("chance", "decision", "utility"):
+            n = self.doc.add_node({"chance": CHANCE, "decision": DECISION, "utility": UTILITY}[tool], pos.x(), pos.y(), view)
+            it = self.scene.node_item(n.id)
+            if it is not None:
+                self.scene.clearSelection()
+                it.setSelected(True)
+            if not keep:
+                self.set_tool("select")
+            QTimer.singleShot(0, lambda: self.rename_inline(n.id))
+        elif tool == "submodel":
+            s = net.add_submodel("Section", view, x=pos.x(), y=pos.y())
+            self.doc.commit("Add section")
+            it = self.scene.ctx.items.get("@" + s.id)
+            if it is not None:
+                self.scene.clearSelection()
+                it.setSelected(True)
+            self.set_tool("select")
+            QTimer.singleShot(0, lambda: self.rename_inline("@" + s.id))
+        elif tool == "note":
+            net.textboxes.append(TextBox(text="Note: double-click to edit", x=pos.x(), y=pos.y(), submodel=view))
+            self.doc.commit("Add note")
+            self.set_tool("select")
+
+    def link_dropped(self, src: str, target, pos):
+        net = self.doc.net
+        if target is None:
+            if self.scene.tool == "arrow":
+                return
+            n = self.doc.add_node(CHANCE, pos.x(), pos.y(), self.scene.ctx.submodel)
+            self.doc.add_arc(src, n.id)
+            it = self.scene.node_item(n.id)
+            if it is not None:
+                self.scene.clearSelection()
+                it.setSelected(True)
+            QTimer.singleShot(0, lambda: self.rename_inline(n.id))
+            return
+        if (src, target) in net.arcs:
+            self.say("These two nodes are already connected in that direction.")
+            return
+        child = net.nodes[target]
+        if net.would_cycle(src, target):
+            if confirm(self, "That would create a loop",
+                       f"{net.nodes[target].name} already leads to {net.nodes[src].name}, so an arrow back would form a loop, "
+                       "which a Bayesian network cannot have.\n\nAdd it as a reference-only arrow instead? It keeps sources and notes "
+                       "but takes no part in the calculation.", "Add as reference-only"):
+                self.doc.add_arc(src, target, used=False)
+            return
+        size = child.n
+        for p in child.parents:
+            size *= net.nodes[p].n
+        size *= net.nodes[src].n
+        self.doc.add_arc(src, target)
+        if child.def_type == "table" and child.kind == CHANCE and size > 512:
+            self.say(f"{child.name} now has a table of {size // child.n:,} rows. With this many parents, “Independent causes” or "
+                     "“Risk factors” in the Inspector needs only one number per parent.")
+
+    def rename_inline(self, key: str):
+        self._cancel_rename()
+        it = self.scene.ctx.items.get(key)
+        if it is None:
+            return
+        net = self.doc.net
+        is_sub = key.startswith("@")
+        obj = net.submodels.get(key[1:]) if is_sub else net.nodes.get(key)
+        if obj is None:
+            return
+        # The editor takes the place of the name inside the box: same rectangle, same font, scaled with the zoom.
+        zoom = max(self.view.zoom(), 0.05)
+        r = self.view.mapFromScene(it.mapToScene(it.name_rect())).boundingRect()
+        f = T.font(9, True)
+        size = 9.0 * zoom
+        if size < 7.5:                      # zoomed far out: keep the text readable while typing
+            size = 7.5
+        f.setPointSizeF(size)
+        line_h = QFontMetrics(f).height() + 4
+        centered = (not is_sub) and obj.kind == UTILITY
+        ed = RenameEdit(self.view.viewport(), obj.name, lambda text, key=key: self._rename_done(key, text), f, centered)
+        h = max(line_h, min(r.height(), line_h + 6))
+        w = max(r.width(), 90)
+        ed.setGeometry(int(r.left()), int(r.center().y() - h / 2), int(w), int(h))
+        self.scene.ctx.renaming = key
+        it.update()
+        ed.show()
+        ed.setFocus()
+        self._rename_edit = ed
+
+    def _commit_rename(self):
+        ed = getattr(self, "_rename_edit", None)
+        if ed is not None:
+            try:
+                ed._finish(True)
+            except RuntimeError:
+                self._rename_edit = None
+
+    def _cancel_rename(self):
+        ed = self._rename_edit
+        self._rename_edit = None
+        if ed is not None:
+            try:
+                ed._finish(False)
+            except RuntimeError:
+                pass
+
+    def _rename_done(self, key, text):
+        self._rename_edit = None
+        self.scene.ctx.renaming = ""
+        it = self.scene.ctx.items.get(key)
+        if it is not None:
+            it.update()
+        self.view.setFocus()
+        if text is None or not text.strip():
+            return
+        net = self.doc.net
+        if key.startswith("@"):
+            s = net.submodels.get(key[1:])
+            if s is not None and s.name != text.strip():
+                s.name = text.strip()
+                self.doc.commit("Rename section", "look")
+        else:
+            n = net.nodes.get(key)
+            if n is not None and n.name != text.strip():
+                self.doc.rename_node(key, text)
+
+    def key_action(self, name: str):
+        nodes, arcs, subs, notes = self.scene.selected()
+        if name == "delete":
+            self.delete_selection()
+        elif name == "rename":
+            if len(nodes) == 1:
+                self.rename_inline(nodes[0])
+            elif len(subs) == 1:
+                self.rename_inline("@" + subs[0])
+        elif name == "escape":
+            if self.scene.ctx.highlight_nodes is not None:
+                self.clear_highlight()
+            elif self.scene.tool != "select":
+                self.set_tool("select")
+            else:
+                self.scene.clearSelection()
+        elif name == "enter":
+            if len(subs) == 1 and not nodes:
+                self.enter_submodel(subs[0])
+            elif len(nodes) == 1:
+                self.dock_insp.raise_()
+        elif name.startswith("tool:"):
+            self.set_tool(name[5:])
+        elif name in ("target", "watch"):
+            self.toggle_flag(name)
+
+    def toggle_flag(self, attr: str):
+        nodes, *_ = self.scene.selected()
+        net = self.doc.net
+        if not nodes:
+            self.say("Select a node first.")
+            return
+        on = not all(getattr(net.nodes[i], attr) for i in nodes)
+        for i in nodes:
+            setattr(net.nodes[i], attr, on)
+        self.doc.commit("Set target" if attr == "target" else "Watch", "look")
+        if on:
+            self.show_panel(self.watch)
+
+    def delete_selection(self):
+        nodes, arcs, subs, notes = self.scene.selected()
+        if not (nodes or arcs or subs or notes):
+            return
+        net = self.doc.net
+        if subs:
+            inside = sum(len(net.nodes_in(s, deep=True)) for s in subs)
+            if inside and not confirm(self, "Delete section", f"This also deletes the {inside} node{'s' if inside != 1 else ''} inside. "
+                                      "You can undo it with Ctrl+Z.", "Delete"):
+                return
+        self.doc.delete(nodes, arcs, subs, notes)
+
+    def select_all(self):
+        for it in self.scene.items():
+            if isinstance(it, (BoxItem, NoteItem)):
+                it.setSelected(True)
+
+    def copy(self):
+        nodes, *_ = self.scene.selected()
+        if not nodes:
+            return
+        from PySide6.QtCore import QMimeData
+        payload = self.doc.payload(nodes)
+        md = QMimeData()
+        md.setData(CLIP_MIME, json.dumps(payload).encode("utf-8"))
+        md.setText("\n".join(self.doc.net.nodes[i].name for i in nodes))
+        QGuiApplication.clipboard().setMimeData(md)
+        self.statusBar().showMessage(f"Copied {len(nodes)} node{'s' if len(nodes) != 1 else ''}.", 4000)
+
+    def cut(self):
+        nodes, *_ = self.scene.selected()
+        if nodes:
+            self.copy()
+            self.doc.delete(nodes)
+
+    def paste(self):
+        md = QGuiApplication.clipboard().mimeData()
+        if md is None:
+            return
+        if md.hasFormat(CLIP_MIME):
+            payload = json.loads(bytes(md.data(CLIP_MIME)).decode("utf-8"))
+            self.insert_payload(payload, offset=True)
+            return
+        nodes, arcs, subs, _ = self.scene.selected()
+        if (md.hasImage() or md.hasUrls()) and len(nodes) + len(arcs) + len(subs) == 1:
+            tab = self.inspector.figures_tab()
+            if tab is not None and tab.paste():
+                self.inspector.show_tab("Figures")
+                self.say("Pasted into the Figures of the selected item.")
+            return
+        if md.hasImage() or md.hasUrls():
+            self.say("Select one node or arrow first, then paste: the image is stored in its Figures.")
+        elif md.hasText() and len(nodes) + len(arcs) == 1 and len(md.text().strip()) > 20:
+            tab = self.inspector.sources_tab()
+            if tab is not None:
+                self.inspector.show_tab("Sources")
+                tab.paste()
+
+    def insert_payload(self, payload: dict, pos: QPointF | None = None, offset: bool = False):
+        if offset:
+            ids = self.doc.paste(payload, None, None, self.scene.ctx.submodel)
+        else:
+            p = pos or self._view_center()
+            ids = self.doc.paste(payload, p.x(), p.y(), self.scene.ctx.submodel)
+        self.scene.clearSelection()
+        for i in ids:
+            it = self.scene.node_item(i)
+            if it is not None:
+                it.setSelected(True)
+
+    def duplicate(self):
+        nodes, *_ = self.scene.selected()
+        if nodes:
+            self.insert_payload(self.doc.payload(nodes), offset=True)
+
+    def save_to_library(self):
+        nodes, *_ = self.scene.selected()
+        if not nodes:
+            self.say("Select the nodes to save first.")
+            return
+        net = self.doc.net
+        default = net.nodes[nodes[0]].name if len(nodes) == 1 else f"{net.nodes[nodes[0]].name} and {len(nodes) - 1} more"
+        name = ask_text(self, "Save to library", "Name for this saved node (it keeps its numbers, sources, figures and notes):", default)
+        if name and name.strip():
+            self.library.add(name.strip(), self.doc.payload(nodes, include_external_parents=False))
+            self.say(f"Saved “{name.strip()}” to your library. Find it under Saved nodes, next to the Outline.")
+
+    def group(self):
+        nodes, arcs, subs, notes = self.scene.selected()
+        if not nodes and not subs:
+            self.say("Select the nodes to group first.")
+            return
+        s = self.doc.group_into_submodel(nodes, subs, self.scene.ctx.submodel)
+        # lay the members out relative to each other inside the new section
+        net = self.doc.net
+        members = [net.nodes[i] for i in nodes if i in net.nodes]
+        if members:
+            mx, my = min(n.x for n in members), min(n.y for n in members)
+            for n in members:
+                n.x, n.y = n.x - mx + 120, n.y - my + 90
+        self.doc.commit("Group into section", "structure", merge=True)
+        it = self.scene.ctx.items.get("@" + s.id)
+        if it is not None:
+            self.scene.clearSelection()
+            it.setSelected(True)
+            QTimer.singleShot(0, lambda: self.rename_inline("@" + s.id))
+
+    def ungroup(self):
+        nodes, arcs, subs, notes = self.scene.selected()
+        net = self.doc.net
+        if not subs:
+            return
+        for sid in subs:
+            s = net.submodels.get(sid)
+            if s is None:
+                continue
+            inside = [n for n in net.nodes.values() if n.submodel == sid]
+            if inside:
+                cx = sum(n.x for n in inside) / len(inside)
+                cy = sum(n.y for n in inside) / len(inside)
+                for n in inside:
+                    n.x, n.y = s.x + (n.x - cx), s.y + (n.y - cy)
+            net.remove_submodel(sid, delete_contents=False)
+        self.doc.commit("Dissolve section")
+
+    def tidy(self):
+        nodes, _arcs, subs, *_ = self.scene.selected()
+        net = self.doc.net
+        view = self.scene.ctx.submodel
+        chosen = len(nodes) + len(subs) > 1
+        if chosen:
+            ids = list(nodes) + ["@" + s for s in subs]
+        else:                       # everything on this level: its nodes and the sections shown as boxes
+            ids = [n.id for n in net.nodes.values() if n.submodel == view] + \
+                  ["@" + s.id for s in net.submodels.values() if s.parent == view]
+        if not ids:
+            return
+
+        def box(i):
+            return net.submodels[i[1:]] if i.startswith("@") else net.nodes[i]
+        sizes = {}
+        for i in ids:
+            it = self.scene.node_item(i) if not i.startswith("@") else None
+            if it is not None:
+                sizes[i] = (it.size().width(), it.size().height())
+        ends = {i: i for i in ids}
+        has_used = any(a.used and net.top_container(a.parent, view) in ends and net.top_container(a.child, view) in ends
+                       and net.top_container(a.parent, view) != net.top_container(a.child, view) for a in net.arcs.values())
+        if has_used:
+            ox = min(box(i).x for i in ids) if chosen else 120.0
+            oy = min(box(i).y for i in ids) if chosen else 90.0
+            LY.auto_layout(net, ids, origin=(ox, oy), sizes=sizes)
+        else:
+            edges = [(net.top_container(a.parent, view), net.top_container(a.child, view)) for a in net.arcs.values()]
+            for i, (x, y) in LY.spring_layout(list(ids), [e for e in edges if e[0] and e[1]]).items():
+                box(i).x, box(i).y = x, y
+        self.doc.commit("Tidy layout", "structure")
+        if not chosen:
+            self.view.fit()
+
+    def after_bulk_change(self):
+        self.enter_submodel("")
+        self.scene.rebuild()
+        self.view.fit()
+
+    def _inspector_command(self, name):
+        {"group": self.group, "layout": self.tidy, "path": self.show_connection}.get(name, lambda: None)()
+
+    # ------------------------------------------------------------------ highlights
+    # ------------------------------------------------------------------ arranging boxes
+    def _fill_arrange(self, menu):
+        menu.setToolTipsVisible(True)
+        for i, (key, _text, _tip) in enumerate(ARRANGE):
+            if i in (3, 6):
+                menu.addSeparator()
+            menu.addAction(self.arrange_actions[key])
+
+    def arrange(self, how: str):
+        """Line up or space out the selected boxes. Positions are the centers of the boxes."""
+        nodes, _arcs, subs, _notes = self.scene.selected()
+        net = self.doc.net
+        boxes = []
+        for key, obj in [(i, net.nodes.get(i)) for i in nodes] + [("@" + s, net.submodels.get(s)) for s in subs]:
+            it = self.scene.ctx.items.get(key)
+            if obj is not None and it is not None:
+                boxes.append((obj, it.size().width(), it.size().height()))
+        need = 3 if how in ("hspace", "vspace") else 2
+        if len(boxes) < need:
+            self.say(f"Select at least {'three' if need == 3 else 'two'} boxes first: drag a rectangle around them, "
+                     "or hold Shift and click each one.")
+            return
+        if how == "left":
+            x = min(o.x - w / 2 for o, w, _h in boxes)
+            for o, w, _h in boxes:
+                o.x = x + w / 2
+        elif how == "right":
+            x = max(o.x + w / 2 for o, w, _h in boxes)
+            for o, w, _h in boxes:
+                o.x = x - w / 2
+        elif how == "hcenter":
+            x = sum(o.x for o, _w, _h in boxes) / len(boxes)
+            for o, _w, _h in boxes:
+                o.x = x
+        elif how == "top":
+            y = min(o.y - h / 2 for o, _w, h in boxes)
+            for o, _w, h in boxes:
+                o.y = y + h / 2
+        elif how == "bottom":
+            y = max(o.y + h / 2 for o, _w, h in boxes)
+            for o, _w, h in boxes:
+                o.y = y - h / 2
+        elif how == "vcenter":
+            y = sum(o.y for o, _w, _h in boxes) / len(boxes)
+            for o, _w, _h in boxes:
+                o.y = y
+        elif how == "hspace":
+            boxes.sort(key=lambda b: b[0].x)
+            first, last = boxes[0], boxes[-1]
+            span = (last[0].x + last[1] / 2) - (first[0].x - first[1] / 2)
+            gap = (span - sum(w for _o, w, _h in boxes)) / (len(boxes) - 1)
+            x = first[0].x - first[1] / 2
+            for o, w, _h in boxes:
+                o.x = x + w / 2
+                x += w + gap
+        elif how == "vspace":
+            boxes.sort(key=lambda b: b[0].y)
+            first, last = boxes[0], boxes[-1]
+            span = (last[0].y + last[2] / 2) - (first[0].y - first[2] / 2)
+            gap = (span - sum(h for _o, _w, h in boxes)) / (len(boxes) - 1)
+            y = first[0].y - first[2] / 2
+            for o, _w, h in boxes:
+                o.y = y + h / 2
+                y += h + gap
+        self.doc.commit("Arrange", "structure")
+
+    # ------------------------------------------------------------------ small tools
+    def set_heat(self, key: str):
+        self.set_setting("heat", key)
+        net = self.doc.net
+        if key == "target" and not any(n.target and n.kind == CHANCE for n in net.nodes.values()):
+            self.say("No node is marked as the target yet. Right-click the node you want to work out and choose Target; "
+                     "every other node is then shaded by how much knowing it would tell you about the target.")
+        elif key == "tag" and not any(n.tags for n in net.nodes.values()):
+            self.say("No node has a tag yet. Tags are added on the Notes tab of a node; each tag gets its own color.")
+
+    def highlight_unverified(self):
+        net = self.doc.net
+        keep = {n.id for n in net.nodes.values() if n.status != "verified"}
+        if not net.nodes:
+            return
+        if not keep:
+            self.say("Every node is marked verified.")
+            return
+        if len(keep) == len(net.nodes):
+            self.say("No node is marked verified yet, so there is nothing to dim. Set the status on a node's Notes tab.")
+            return
+        self.scene.ctx.highlight_nodes = keep
+        self.scene.ctx.highlight_arcs = {k for k in net.arcs if k[0] in keep and k[1] in keep}
+        self.scene.ctx.highlight_plain = True
+        self.scene.refresh()
+        self._update_actions()
+        review = sum(1 for i in keep if net.nodes[i].status == "needs review")
+        self.say(f"{len(keep):,} of {len(net.nodes):,} nodes are not marked verified"
+                 + (f" ({review:,} marked “needs review”)" if review else "")
+                 + ". The verified ones are dimmed. Press Esc to return.")
+
+    def add_test(self):
+        nodes, *_ = self.scene.selected()
+        net = self.doc.net
+        if len(nodes) != 1 or net.nodes[nodes[0]].kind != CHANCE:
+            self.say("Select the one node that the test measures first.")
+            return
+        new = add_test_dialog(self.doc, nodes[0], self)
+        if new:
+            self.go_to_node(new)
+            self.say(f"Added “{net.nodes[new].name}”. Click positive or negative on it to enter a result; "
+                     f"{net.nodes[nodes[0]].name} then shows how likely it really is.")
+
+    def report(self):
+        nodes, _arcs, subs, _notes = self.scene.selected()
+        net = self.doc.net
+        ids = list(nodes)
+        for s in subs:
+            ids += [n.id for n in net.nodes_in(s, deep=True)]
+        if not ids:
+            ids = list(net.nodes)
+        ids = list(dict.fromkeys(ids))
+        if not ids:
+            self.say("There are no nodes to report on yet.")
+            return
+        limit = 400
+        if len(ids) > limit:
+            self.say(f"The report covers the first {limit} of {len(ids):,} nodes. Select nodes or a section first for a "
+                     "report of just those, or use File › Export › Spreadsheets for everything.")
+            ids = ids[:limit]
+        QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            dlg = ReportDialog(self.doc, ids, self)
+        finally:
+            QGuiApplication.restoreOverrideCursor()
+        dlg.exec()
+
+    def extract_selection(self):
+        nodes, _arcs, subs, _notes = self.scene.selected()
+        net = self.doc.net
+        ids = list(nodes)
+        for s in subs:
+            ids += [n.id for n in net.nodes_in(s, deep=True)]
+        ids = list(dict.fromkeys(ids))
+        if not ids:
+            self.say("Select the nodes or the section to take out first.")
+            return
+        name = net.submodels[subs[0]].name if len(subs) == 1 and not nodes else f"Part of {net.name}"
+        part = extract_network(net, ids, name)
+        dropped = sorted({net.nodes[p].name for i in ids for p in net.nodes[i].parents if p not in set(ids)})
+        w = MainWindow(part)
+        w.doc.dirty = True
+        w._title()
+        w.show()
+        text = f"A copy of {len(ids):,} node{'s' if len(ids) != 1 else ''}, as a network of its own. Save or export it from this window."
+        if dropped:
+            text += (" Parents that were not selected are no longer in the tables (the numbers were averaged over them): "
+                     + ", ".join(dropped[:6]) + ("…" if len(dropped) > 6 else "") + ".")
+        w.say(text)
+
+    def merge_file(self):
+        st = settings()
+        filt = ("Networks and workbooks (*.dwm *.xlsx *.xlsm *.csv *.tsv *.xdsl *.net *.bif *.xml *.xmlbif *.dne *.json);;All files (*)")
+        path, _ = QFileDialog.getOpenFileName(self, "Merge another network into this one", st.value("last_dir", ""), filt)
+        if not path:
+            return
+        QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            other = self._load_any(path)
+            if other is None:
+                raise ModelError("It is a table, but there is no network in it: no Nodes sheet and no From and To columns.")
+            if other.nodes and all(n.x == 0 and n.y == 0 for n in other.nodes.values()):
+                LY.auto_layout(other)
+            trial = merge_network(self.doc.net.copy(), other)      # a rehearsal on a copy, to say what would happen
+        except Exception as e:      # noqa: BLE001
+            QGuiApplication.restoreOverrideCursor()
+            info(self, "Could not merge the file", f"{os.path.basename(path)} could not be merged.", str(e))
+            return
+        QGuiApplication.restoreOverrideCursor()
+        st.setValue("last_dir", os.path.dirname(path))
+        net = self.doc.net
+        if not trial["added"] and not trial["reference"] and not trial["sources"] and not trial["submodels"]:
+            self.say(f"{os.path.basename(path)} has nothing that this network does not already have.")
+            return
+
+        def plural(k, word):
+            return f"{k:,} {word}{'s' if k != 1 else ''}"
+        lines = []
+        if trial["added"]:
+            lines.append(f"{plural(len(trial['added']), 'new node')} will be added, with their tables"
+                         + (f" ({plural(trial['submodels'], 'new section')})" if trial["submodels"] else "") + ".")
+        if trial["matched"]:
+            names = ", ".join(net.nodes[i].name for i in trial["matched"][:5]) + ("…" if len(trial["matched"]) > 5 else "")
+            lines.append(f"{plural(len(trial['matched']), 'node')} already here by the same identifier ({names}): "
+                         "kept exactly as they are here.")
+        if trial["sources"]:
+            lines.append(f"{plural(trial['sources'], 'source')} that those nodes and arrows do not have yet will be added to them.")
+        if trial["reference"]:
+            lines.append(f"{plural(len(trial['reference']), 'arrow')} into nodes that already have their own numbers here "
+                         "will be added as reference-only (dashed): they keep their sources but do not change any table.")
+        if trial["reset"]:
+            lines.append(f"{plural(len(trial['reset']), 'new table')} will start even, because a parent has different states here.")
+        if not confirm(self, "Merge", f"Merging {os.path.basename(path)} into this network:\n\n• " + "\n• ".join(lines)
+                       + "\n\nIt is one step: Ctrl+Z undoes all of it.", "Merge"):
+            return
+        rep = merge_network(net, other)
+        self.doc.commit("Merge network")
+        if rep["added"]:
+            # show the place where the newcomers landed
+            where = net.nodes[rep["added"][0]].submodel
+            if any(net.nodes[i].submodel == "" for i in rep["added"]):
+                where = ""
+            if self.scene.ctx.submodel != where:
+                self.enter_submodel(where)
+        self.scene.clearSelection()
+        for i in rep["added"]:
+            it = self.scene.node_item(i)
+            if it is not None:
+                it.setSelected(True)
+        self.view.fit()
+        self.say(f"Merged {os.path.basename(path)}: {plural(len(rep['added']), 'node')} added (selected now)"
+                 + (f", {plural(len(rep['matched']), 'node')} matched by identifier" if rep["matched"] else "") + ".")
+
+    def clear_highlight(self):
+        self.scene.ctx.highlight_nodes = self.scene.ctx.highlight_arcs = None
+        self.scene.ctx.highlight_plain = False
+        self.scene.refresh()
+        self._update_actions()
+
+    def focus_neighborhood(self):
+        nodes, *_ = self.scene.selected()
+        if len(nodes) != 1:
+            self.say("Select one node first.")
+            return
+        net = self.doc.net
+        keep = set(net.markov_blanket(nodes[0])) | {nodes[0]}
+        self.scene.ctx.highlight_plain = False
+        self.scene.ctx.highlight_nodes = keep
+        self.scene.ctx.highlight_arcs = {k for k in net.arcs if k[0] in keep and k[1] in keep and (nodes[0] in k or k[1] in net.children(nodes[0]))}
+        self.scene.refresh()
+        self._update_actions()
+        self.say(f"Showing {net.nodes[nodes[0]].name} with its parents, children and the other parents of its children "
+                 f"({len(keep) - 1} nodes). Once these are known, nothing else in the web says more about it. Press Esc to return.")
+
+    def show_connection(self):
+        nodes, *_ = self.scene.selected()
+        if len(nodes) != 2:
+            self.say("Select exactly two nodes (hold Ctrl and click), then choose Show connection.")
+            return
+        net = self.doc.net
+        a, b = nodes
+        observed = {k for k, e in net.evidence.items() if k not in (a, b)}
+        cut = {k for k, e in net.evidence.items() if e.get("kind") == "do"}
+        path = A.active_path(net, a, b, observed)
+        na, nb = net.nodes[a].name, net.nodes[b].name
+        if not path:
+            self.scene.ctx.highlight_plain = False
+            self.scene.ctx.highlight_nodes = {a, b}
+            self.scene.ctx.highlight_arcs = set()
+            self.scene.refresh()
+            self._update_actions()
+            if observed:
+                self.say(f"{na} and {nb} are independent given the current evidence: no route between them is open, so learning one "
+                         "tells you nothing about the other. Press Esc to return.")
+            else:
+                self.say(f"{na} and {nb} are independent: with no evidence entered, no route between them is open. "
+                         "Evidence on a common effect can open one. Press Esc to return.")
+            return
+        self.scene.ctx.highlight_plain = False
+        self.scene.ctx.highlight_nodes = set(path)
+        arcs = set()
+        steps = []
+        for u, v in zip(path, path[1:]):
+            if (u, v) in net.arcs:
+                arcs.add((u, v))
+                steps.append("→")
+            elif (v, u) in net.arcs:
+                arcs.add((v, u))
+                steps.append("←")
+            else:
+                steps.append("–")
+        self.scene.ctx.highlight_arcs = arcs
+        self.scene.refresh()
+        self._update_actions()
+        text = net.nodes[path[0]].name
+        for s, nid in zip(steps, path[1:]):
+            text += f" {s} {net.nodes[nid].name}"
+        outside = [i for i in path if net.nodes[i].submodel != self.scene.ctx.submodel]
+        self.say(f"Information flows between {na} and {nb} along: {text}." +
+                 (" Part of the route is in another section." if outside else "") + " Press Esc to return.")
+
+    def mpe(self):
+        dlg = MpeDialog(self.doc, self)
+        dlg.exec()
+        if dlg.selected:
+            self.go_to_node(dlg.selected)
+
+    # ------------------------------------------------------------------ context menus
+    def node_menu(self, nid: str, pos):
+        net = self.doc.net
+        n = net.nodes.get(nid)
+        if n is None:
+            return
+        nodes, *_ = self.scene.selected()
+        m = QMenu(self)
+        m.setToolTipsVisible(True)
+        ev = net.evidence.get(nid)
+        if n.kind != UTILITY:
+            om = m.addMenu(T.icon("eye", T.EVIDENCE, 16), "Observe")
+            for s in n.states[:40]:
+                a = om.addAction(s.label or s.name, lambda s=s: self.doc.set_evidence(nid, "hard", s.name))
+                a.setCheckable(True)
+                a.setChecked(bool(ev and ev.get("kind") == "hard" and ev.get("state") == s.name))
+            if n.kind == CHANCE:
+                dm = m.addMenu(T.icon("sliders", T.INTERVENE, 16), "Set by intervention")
+                dm.setToolTip("Force the value yourself: its parents are not affected")
+                for s in n.states[:40]:
+                    a = dm.addAction(s.label or s.name, lambda s=s: self.doc.set_evidence(nid, "do", s.name))
+                    a.setCheckable(True)
+                    a.setChecked(bool(ev and ev.get("kind") == "do" and ev.get("state") == s.name))
+                m.addAction("Uncertain evidence…", lambda: soft_evidence_dialog(self.doc, nid, self))
+            a = m.addAction("Clear evidence", lambda: self.doc.set_evidence(nid, None))
+            a.setEnabled(bool(ev))
+            m.addSeparator()
+            a = m.addAction(T.icon("target", T.TEXT_2, 16), "Target", lambda: self.toggle_flag("target"))
+            a.setCheckable(True)
+            a.setChecked(n.target)
+            a = m.addAction(T.icon("eye", T.TEXT_2, 16), "Watch", lambda: self.toggle_flag("watch"))
+            a.setCheckable(True)
+            a.setChecked(n.watch)
+            m.addSeparator()
+        m.addAction(T.icon("edit", T.TEXT_2, 16), "Rename", lambda: self.rename_inline(nid))
+        m.addAction(T.icon("quote", T.TEXT_2, 16), "Sources…", lambda: (self.dock_insp.raise_(), self.inspector.show_tab("Sources")))
+        m.addAction(T.icon("image", T.TEXT_2, 16), "Figures…", lambda: (self.dock_insp.raise_(), self.inspector.show_tab("Figures")))
+        m.addAction(self.a_report)
+        if n.kind == CHANCE and len(nodes) <= 1:
+            m.addAction(self.a_add_test)
+        m.addSeparator()
+        m.addAction(self.a_focus)
+        if len(nodes) == 2:
+            m.addAction(self.a_path)
+        if n.kind == CHANCE:
+            m.addAction(T.icon("question", T.TEXT_2, 16), "What to ask next about this", lambda: (self.asknext.picker.set_node(nid), self.show_panel(self.asknext)))
+            m.addAction(T.icon("chart", T.TEXT_2, 16), "Sensitivity of this", lambda: (self.sens.picker.set_node(nid), self.show_panel(self.sens), self.sens.run()))
+        m.addSeparator()
+        m.addAction(self.a_group)
+        if len(nodes) > 1:
+            self._fill_arrange(m.addMenu("Arrange"))
+        if net.submodels or self.scene.ctx.submodel:
+            mv = m.addMenu("Move to")
+            if self.scene.ctx.submodel:
+                mv.addAction("Top level", lambda: self.doc.move_to_submodel(self.scene.selected()[0], ""))
+            for s in sorted(net.submodels.values(), key=lambda s: natural_key(s.name))[:60]:
+                if s.id != self.scene.ctx.submodel:
+                    mv.addAction(s.name, lambda sid=s.id: self.doc.move_to_submodel(self.scene.selected()[0], sid))
+        m.addAction(self.a_save_lib)
+        m.addSeparator()
+        m.addActions([self.a_copy, self.a_dup, self.a_delete])
+        m.exec(pos)
+
+    def arc_menu(self, key, pos):
+        net = self.doc.net
+        key = tuple(key)
+        a = net.arcs.get(key)
+        if a is None:
+            return
+        m = QMenu(self)
+        m.setToolTipsVisible(True)
+        act = m.addAction("Use in the calculation", lambda: self._toggle_arc(key))
+        act.setCheckable(True)
+        act.setChecked(a.used)
+        act.setToolTip("Off: kept for reference only, with its sources and notes")
+        if a.used:
+            m.addAction(T.icon("reverse", T.TEXT_2, 16), "Reverse arrow (answers stay the same)", lambda: self._reverse_arc(key))
+        m.addSeparator()
+        m.addAction(T.icon("quote", T.TEXT_2, 16), "Sources…", lambda: (self.dock_insp.raise_(), self.inspector.show_tab("Sources")))
+        m.addAction(T.icon("image", T.TEXT_2, 16), "Figures…", lambda: (self.dock_insp.raise_(), self.inspector.show_tab("Figures")))
+        m.addSeparator()
+        m.addAction(T.icon("trash", T.TEXT_2, 16), "Delete arrow", lambda: self.doc.delete(arcs=[key]))
+        m.exec(pos)
+
+    def bundle_menu(self, keys, pos):
+        """Right-click on a line between sections: pick one of the arrows inside it."""
+        net = self.doc.net
+        keys = [tuple(k) for k in keys if tuple(k) in net.arcs]
+        if not keys:
+            return
+        m = QMenu(self)
+        head = m.addAction(f"{len(keys)} arrow{'s' if len(keys) != 1 else ''} on this line")
+        head.setEnabled(False)
+        m.addSeparator()
+        for k in keys[:30]:
+            a = net.arcs[k]
+            text = f"{net.nodes[a.parent].name}  →  {net.nodes[a.child].name}"
+            if not a.used:
+                text += "   (reference only)"
+            m.addAction(T.icon("arrow", T.TEXT_2, 15), text, lambda k=k: (self.inspector.show_arc(k, back=keys), self.dock_insp.raise_()))
+        if len(keys) > 30:
+            more = m.addAction(f"… and {len(keys) - 30} more: click the line to list them all")
+            more.setEnabled(False)
+        m.exec(pos)
+
+    def _toggle_arc(self, key):
+        net = self.doc.net
+        a = net.arcs.get(key)
+        if a is None:
+            return
+        try:
+            net.set_arc_used(key[0], key[1], not a.used)
+        except ModelError as e:
+            self.say(str(e))
+            return
+        self.doc.commit("Use arrow in calculation" if a.used else "Make arrow reference-only")
+
+    def _reverse_arc(self, key):
+        try:
+            A.reverse_arc(self.doc.net, key[0], key[1])
+        except ModelError as e:
+            self.say(str(e))
+            return
+        self.doc.commit("Reverse arrow")
+
+    def submodel_menu(self, sid, pos):
+        m = QMenu(self)
+        m.addAction("Open", lambda: self.enter_submodel(sid))
+        m.addAction("Rename", lambda: self.rename_inline("@" + sid))
+        m.addSeparator()
+        m.addAction(self.a_group)
+        m.addAction(self.a_ungroup)
+        m.addAction(self.a_delete)
+        m.exec(pos)
+
+    def canvas_menu(self, scene_pos, pos):
+        m = QMenu(self)
+        m.addAction(T.icon("chance", T.TEXT_2, 16), "Add node here", lambda: self.add_at("chance", scene_pos))
+        more = m.addMenu("Add other")
+        for key in ("decision", "utility", "submodel", "note"):
+            more.addAction(self.tool_actions[key].icon(), self.tool_actions[key].text(), lambda k=key: self.add_at(k, scene_pos))
+        m.addSeparator()
+        a = m.addAction(T.icon("paste", T.TEXT_2, 16), "Paste", self.paste)
+        md = QGuiApplication.clipboard().mimeData()
+        a.setEnabled(bool(md and md.hasFormat(CLIP_MIME)))
+        m.addSeparator()
+        m.addActions([self.a_layout, self.a_fit, self.a_select_all])
+        if self.scene.ctx.submodel:
+            m.addAction(self.a_up)
+        m.exec(pos)
+
+    def dropped(self, items, target, pos):
+        net = self.doc.net
+        if items and not isinstance(items[0], str):
+            md = items[0]
+            if md.hasFormat(CLIP_MIME):
+                self.insert_payload(json.loads(bytes(md.data(CLIP_MIME)).decode("utf-8")), pos)
+                return
+            if md.hasFormat(SOURCE_MIME):
+                if target is None:
+                    self.say("Drop the rows onto a node or an arrow to attach them as sources.")
+                    return
+                holder = net.nodes.get(target[1]) if target[0] == "node" else net.arcs.get(tuple(target[1]))
+                if holder is None:
+                    return
+                rows = json.loads(bytes(md.data(SOURCE_MIME)).decode("utf-8"))
+                added = 0
+                for d in rows:
+                    d.pop("uid", None)
+                    s = Source.from_dict(d)
+                    if not (s.row_id and any(x.row_id == s.row_id for x in holder.sources)):
+                        holder.sources.append(s)
+                        added += 1
+                self.doc.commit("Attach sources", "info")
+                self.say(f"Attached {added} source{'s' if added != 1 else ''}.")
+            return
+        paths = [p for p in items if isinstance(p, str)]
+        if not paths:
+            return
+        nets = [p for p in paths if p.lower().endswith(NETWORK_EXTS + TABLE_EXTS)]
+        if nets and target is None:
+            for p in nets:
+                self.open_path(p)
+            return
+        if target is None:
+            self.say("Drop files onto a node or an arrow to embed them there. A network file or an Excel workbook dropped on "
+                     "empty canvas is opened.")
+            return
+        if target[0] == "node":
+            self.go_to_node(target[1])
+        else:
+            self.go_to_arc(target[1])
+        tab = self.inspector.figures_tab()
+        if tab is not None:
+            tab.add_paths(paths)
+            self.inspector.show_tab("Figures")
+
+    # ------------------------------------------------------------------ files
+    def new_window(self):
+        w = MainWindow()
+        w.show()
+        return w
+
+    def _reuse(self) -> bool:
+        """True when this window holds nothing worth keeping, so a file can open in it."""
+        return not self.doc.dirty and self.doc.path is None and not self.doc.net.nodes
+
+    def open_network(self, net: Network, path: str | None = None):
+        if self._reuse():
+            self.doc.load(net, path)
+            return self
+        w = MainWindow(net, path)
+        w.show()
+        return w
+
+    def open_dialog(self):
+        st = settings()
+        filt = ("Networks and workbooks (*.dwm *.xlsx *.xlsm *.csv *.xdsl *.net *.bif *.xml *.xmlbif *.dne *.json);;"
+                f"{APP_NAME} files (*.dwm);;Excel workbook or CSV table (*.xlsx *.xlsm *.csv *.tsv);;"
+                "GeNIe (*.xdsl);;Hugin (*.net);;BIF (*.bif);;XMLBIF (*.xml *.xmlbif);;Netica (*.dne);;All files (*)")
+        path, _ = QFileDialog.getOpenFileName(self, "Open a network", st.value("last_dir", ""), filt)
+        if path:
+            self.open_path(path)
+
+    def _load_any(self, path: str):
+        """A network from any file the program reads. None when the file is a table with no network in it."""
+        if not path.lower().endswith(TABLE_EXTS):
+            return IO.load(path)
+        kind = XL.workbook_kind(path)
+        if kind == "evidence":
+            return self._net_from_evidence(path)
+        if kind == "table":
+            return None
+        if kind == "":
+            raise ModelError("The file could not be read as a workbook or a table.")
+        return IO.load(path)
+
+    def open_path(self, path: str):
+        for w in WINDOWS:
+            if w.doc.path and os.path.abspath(w.doc.path) == os.path.abspath(path):
+                w.raise_()
+                w.activateWindow()
+                return w
+        name = os.path.basename(path)
+        QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            net = self._load_any(path)
+        except Exception as e:      # noqa: BLE001
+            QGuiApplication.restoreOverrideCursor()
+            info(self, "Could not open the file", f"{name} could not be opened.", str(e))
+            return None
+        QGuiApplication.restoreOverrideCursor()
+        st = settings()
+        st.setValue("last_dir", os.path.dirname(path))
+        if net is None:
+            info(self, "No network in this table", f"{name} is a table, but there is no network in it.",
+                 "A workbook becomes a network when it has a sheet named Nodes (one row per node), or a sheet with the "
+                 "two columns From and To (one row per arrow). File > Excel example workbook saves one you can look at.\n\n"
+                 "If its rows are cases, one row per person or event, use it from the Data menu instead: "
+                 "Update from new data, Test against cases, or Score a file of cases.")
+            return None
+        native = path.lower().endswith(".dwm")
+        w = self.open_network(net, path if native else None)
+        if native:
+            w._add_recent(path)
+            return w
+        w.doc.dirty = True
+        w._title()
+        if all(n.x == 0 and n.y == 0 for n in net.nodes.values()) and net.nodes:
+            LY.auto_layout(net)
+            w.scene.rebuild()
+            w.view.fit()
+        keep = "Save it to keep it as a network file (.dwm)."
+        report = getattr(net, "import_report", None)
+        if report is None:
+            w.say(f"Imported {name}. {keep}")
+        elif report.lines():
+            info(w, "Workbook opened", f"{name} became a network: {report.summary()}.",
+                 "\n\n".join(report.lines()) + f"\n\n{keep}")
+        else:
+            w.say(f"Opened {name}: {report.summary()}. {keep}")
+        return w
+
+    def _net_from_evidence(self, path: str) -> Network:
+        """A table of reported associations (Condition A, Condition B, measure, value) as a web: a node per condition
+        and an arrow for reference per pair, each row filed as a study on its arrow."""
+        from .evlib import Library, build_draft
+        lib = Library()
+        lib.load(path)
+        net = Network(os.path.splitext(os.path.basename(path))[0])
+        counts = build_draft(net, lib, lib.rows)
+        report = XL.Report()
+        report.add("nodes", counts["nodes"])
+        report.add("connections", counts["arcs"])
+        report.add("sources", counts["sources"])
+        report.note("This is a table of reported associations (Condition A, Condition B), so every arrow was added for "
+                    "reference only: it holds its studies and changes no result. Turn on “Used in the calculation” on the "
+                    "arrows you want in the model.")
+        net.import_report = report
+        return net
+
+    def excel_example(self):
+        """Save the example workbook that shows how a network is laid out in Excel."""
+        st = settings()
+        folder = st.value("export_dir", st.value("last_dir", ""))
+        path, _ = QFileDialog.getSaveFileName(self, "Save the Excel example workbook",
+                                              os.path.join(folder, "Example network workbook.xlsx"), "Excel workbook (*.xlsx)")
+        if not path:
+            return
+        if not path.lower().endswith(".xlsx"):
+            path += ".xlsx"
+        try:
+            XL.save(examples.late_delivery(), path, title="Example workbook: Late delivery (made-up numbers)")
+        except Exception as e:      # noqa: BLE001
+            info(self, "Could not save", "The example workbook could not be written.", str(e))
+            return
+        st.setValue("export_dir", os.path.dirname(path))
+        info(self, "Example workbook saved", f"Saved {os.path.basename(path)} and the folder with its one picture.",
+             "Open it in Excel to see how a network is laid out: its first sheet explains every sheet. It is the example "
+             "File > Examples > Late delivery, so you can compare the two.\n\nTo bring a workbook in, drop it on this "
+             "window or use File > Open.")
+
+    def open_example(self, key: str):
+        return self.open_network(examples.by_key(key))
+
+    def _add_recent(self, path):
+        st = settings()
+        rec = [p for p in recent_files() if p != path]
+        rec.insert(0, path)
+        st.setValue("recent", rec[:12])
+
+    def _fill_recent(self):
+        self.recent_menu.clear()
+        rec = [p for p in recent_files() if os.path.exists(p)]
+        if not rec:
+            a = self.recent_menu.addAction("No recent files")
+            a.setEnabled(False)
+        for p in rec:
+            self.recent_menu.addAction(os.path.basename(p), lambda p=p: self.open_path(p)).setToolTip(p)
+        self.recent_menu.setToolTipsVisible(True)
+
+    def save(self) -> bool:
+        if not self.doc.path:
+            return self.save_as()
+        return self._write(self.doc.path)
+
+    def save_as(self) -> bool:
+        st = settings()
+        base = self.doc.path or os.path.join(st.value("last_dir", ""), (self.doc.net.name or "Untitled") + ".dwm")
+        path, _ = QFileDialog.getSaveFileName(self, "Save the network", base, f"{APP_NAME} file (*.dwm)")
+        if not path:
+            return False
+        if not path.lower().endswith(".dwm"):
+            path += ".dwm"
+        return self._write(path)
+
+    def _write(self, path) -> bool:
+        try:
+            IO.save(self.doc.net, path)
+        except Exception as e:      # noqa: BLE001
+            info(self, "Could not save", f"The file could not be saved to {path}.", str(e))
+            return False
+        self.doc.path = path
+        self.doc.mark_saved()
+        settings().setValue("last_dir", os.path.dirname(path))
+        self._add_recent(path)
+        self._clear_autosave()
+        self.statusBar().showMessage(f"Saved {os.path.basename(path)}", 4000)
+        return True
+
+    def snapshot(self):
+        if not self.doc.path:
+            self.say("Save the network first; the dated copy goes next to it.")
+            return
+        base, ext = os.path.splitext(self.doc.path)
+        path = f"{base} {time.strftime('%Y-%m-%d %H%M')}{ext}"
+        try:
+            IO.save(self.doc.net, path)
+        except Exception as e:      # noqa: BLE001
+            info(self, "Could not save", "The dated copy could not be saved.", str(e))
+            return
+        self.say(f"Saved a dated copy: {os.path.basename(path)}")
+
+    def _export_path(self, title, ext, filt):
+        st = settings()
+        folder = st.value("export_dir", st.value("last_dir", ""))
+        name = (os.path.splitext(os.path.basename(self.doc.path))[0] if self.doc.path else self.doc.net.name or "network")
+        path, _ = QFileDialog.getSaveFileName(self, title, os.path.join(folder, name + ext), filt)
+        if path:
+            st.setValue("export_dir", os.path.dirname(path))
+            if not os.path.splitext(path)[1]:
+                path += ext
+        return path
+
+    def _export_done(self, path, notes):
+        text = f"Exported to {os.path.basename(path)}."
+        detail = "\n\n".join(notes) if notes else ""
+        if detail:
+            info(self, "Exported", text, detail)
+        else:
+            self.say(text)
+
+    def export_format(self, ext: str):
+        label = IO.FORMATS.get(ext, (ext,))[0]
+        path = self._export_path(f"Export: {label}", ext, f"{label} (*{ext})")
+        if not path:
+            return
+        try:
+            notes = IO.save(self.doc.net, path)
+        except Exception as e:      # noqa: BLE001
+            info(self, "Could not export", "The export did not work.", str(e))
+            return
+        self._export_done(path, notes)
+
+    def export_code(self, kind: str):
+        ext = ".R" if kind == "r" else ".py"
+        title = {"py": "Standalone Python script", "pgmpy": "Python script for pgmpy", "r": "R script for bnlearn"}[kind]
+        path = self._export_path(f"Export: {title}", ext, f"{title} (*{ext})")
+        if not path:
+            return
+        try:
+            notes = {"py": CODE.save_python, "pgmpy": CODE.save_pgmpy, "r": CODE.save_r}[kind](self.doc.net, path)
+        except Exception as e:      # noqa: BLE001
+            info(self, "Could not export", "The export did not work.", str(e))
+            return
+        if kind == "py":
+            notes = list(notes or []) + ["Run it with:  python \"" + os.path.basename(path) + "\"   or import it and call query(\"node_id\", {\"other\": \"yes\"})."]
+        self._export_done(path, notes)
+
+    def export_csv(self):
+        st = settings()
+        folder = QFileDialog.getExistingDirectory(self, "Choose a folder for the spreadsheets", st.value("export_dir", st.value("last_dir", "")))
+        if not folder:
+            return
+        try:
+            files = MISC.export_csv_folder(self.doc.net, folder)
+        except Exception as e:      # noqa: BLE001
+            info(self, "Could not export", "The export did not work.", str(e))
+            return
+        info(self, "Exported", f"Wrote {len(files)} spreadsheet files to {folder}.", "\n".join(os.path.basename(f) for f in files))
+
+    def export_picture(self):
+        path = self._export_path("Export a picture of the canvas", ".png", "PNG image (*.png);;SVG drawing (*.svg);;PDF (*.pdf)")
+        if not path:
+            return
+        try:
+            self.view.export_image(path)
+        except Exception as e:      # noqa: BLE001
+            info(self, "Could not export", "The picture could not be written.", str(e))
+            return
+        self.say(f"Saved a picture of this view to {os.path.basename(path)}.")
+
+    # ---- autosave
+    def _autosave_path(self):
+        d = os.path.join(app_data_dir(), "autosave")
+        os.makedirs(d, exist_ok=True)
+        return os.path.join(d, f"p{os.getpid()}-{id(self):x}.dwm")
+
+    def autosave(self):
+        if not self.doc.dirty or not self.doc.net.nodes:
+            return
+        try:
+            IO.save(self.doc.net, self._autosave_path())
+            with open(self._autosave_path() + ".txt", "w", encoding="utf-8") as f:
+                f.write(self.doc.path or "")
+        except Exception:       # noqa: BLE001
+            pass
+
+    def _clear_autosave(self):
+        for p in (self._autosave_path(), self._autosave_path() + ".txt"):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+    def closeEvent(self, ev):
+        if self.doc.dirty and self.doc.net.nodes:
+            box = QMessageBox(self)
+            box.setWindowTitle("Unsaved changes")
+            box.setText(f"Save the changes to “{self.doc.title().rstrip(' •')}” before closing?")
+            save = box.addButton("Save", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton("Don’t save", QMessageBox.ButtonRole.DestructiveRole)
+            cancel = box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            if box.clickedButton() is cancel:
+                ev.ignore()
+                return
+            if box.clickedButton() is save and not self.save():
+                ev.ignore()
+                return
+        self._closing = True
+        self._save_layout()
+        self._clear_autosave()
+        self._autosave.stop()
+        for sig, slot in ((bus.guide, self._guide_from_bus), (bus.demo, self._demo_from_bus),
+                          (self.scene.selectionChanged, self._selection_changed)):
+            try:
+                sig.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+        if self._evlib is not None:
+            self._evlib.close()
+        if self in WINDOWS:
+            WINDOWS.remove(self)
+        ev.accept()
+
+    # ------------------------------------------------------------------ other windows
+    def evidence_library(self):
+        if self._evlib is None:
+            self._evlib = EvidenceLibraryWindow(self, self)
+        self._evlib.show()
+        self._evlib.raise_()
+
+    def show_welcome(self):
+        rec = [p for p in recent_files() if os.path.exists(p)]
+        dlg = Welcome(self, [(k, t, d) for k, t, d, _f in examples.EXAMPLES], rec)
+        dlg.exec()
+        c = dlg.choice
+        if c is None:
+            return
+        if c[0] == "open":
+            self.open_dialog()
+        elif c[0] == "file":
+            self.open_path(c[1])
+        elif c[0] == "example":
+            self.open_example(c[1])
+        elif c[0] == "tour":
+            w = self.open_example("delivery")
+            w.show_guide("start")
+
+    def associate_files(self):
+        from ..app import associate_dwm
+        try:
+            associate_dwm()
+        except Exception as e:      # noqa: BLE001
+            info(self, "Could not set this up", "Windows did not accept the change.", str(e))
+            return
+        self.say(f"Done. Double-clicking a .dwm file now opens it in {APP_NAME}.")
+
+    def make_shortcut(self):
+        from ..app import desktop_shortcut
+        try:
+            desktop_shortcut()
+        except Exception as e:      # noqa: BLE001
+            info(self, "Could not make the shortcut", "Windows did not create the shortcut.",
+                 f"{e}\n\nYou can make one by hand: in the program folder, right-click the “{APP_NAME}” "
+                 "shortcut and choose Copy, then right-click the desktop and choose Paste.")
+            return
+        self.say(f"A shortcut called “{APP_NAME}” is now on your desktop.")
+
+    def make_start_menu(self):
+        from ..app import start_menu_shortcut
+        try:
+            start_menu_shortcut()
+        except Exception as e:      # noqa: BLE001
+            info(self, "Could not add it", "Windows did not create the Start menu entry.", str(e))
+            return
+        self.say("Added. Press the Windows key and type “Diagnostic” to find the program.")
+
+    def _taskbar_identity(self):
+        """Tell the Windows taskbar how to start the program again, so "Pin to taskbar" works on this window."""
+        try:
+            if self._closing:
+                return
+            from .. import winshell
+            winshell.set_relaunch(int(self.winId()))
+        except Exception:       # noqa: BLE001
+            pass
+
+    def open_log(self):
+        path = os.path.join(app_data_dir(), "log.txt")
+        if not os.path.exists(path) or os.path.getsize(path) == 0:
+            self.say("The log is empty: no problems have been recorded.")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    def about(self):
+        info(self, f"About {APP_NAME}",
+             f"{APP_NAME} {__version__}",
+             "A Bayesian network editor for any subject: nodes, arrows, and the evidence behind every number.\n\n"
+             "Runs entirely on this computer. Files are ordinary zip archives with readable JSON inside, and can be exported "
+             "to Excel, GeNIe, Hugin, BIF, Netica, Python and R.\n\nOpen source under the MIT License: "
+             "github.com/IWannaBeData/Open-Source-Bayesian-Network\n\nBuilt with Python, Qt (PySide6) and NumPy.")
+
+
+# ---------------------------------------------------------------------- guided examples ("Show me")
+
+DELIVERY_DEMOS = ("delivery", "backward", "do", "strength", "path", "voi", "sensitivity", "impact", "bands", "sources",
+                  "arrowinfo", "regression")
+
+
+def run_demo(key: str, origin: MainWindow):
+    """Open an example in its own window and set it up to show one idea."""
+    if key in DELIVERY_DEMOS:
+        net = examples.late_delivery()
+    elif key in ("asia", "sample", "noisy", "effects", "test", "decision"):
+        net = examples.by_key(key)
+    else:
+        return
+    w = origin.open_network(net)
+    d = w.doc
+
+    def later(fn, ms=250):
+        # the window may be closed before the step is due
+        QTimer.singleShot(ms, lambda: None if w._closing or w not in WINDOWS else fn())
+    if key == "delivery":
+        later(lambda: w.say("A made-up example. Click a state bar to say what you observed; double-click a section to open it; "
+                            "click a node or an arrow to see what it holds."))
+    elif key == "backward":
+        d.set_evidence("late_delivery", "hard", "yes")
+        later(lambda: (w.go_to_node("heavy_traffic"),
+                       w.say("Late delivery was observed (amber). Reasoning backward, Heavy traffic rose from 32% to 57%, and forward, "
+                             "Customer complaint rose from 7% to 33%. The gray ticks show the values before the finding.")))
+    elif key == "do":
+        d.set_evidence("late_delivery", "do", "yes")
+        later(lambda: (w.go_to_node("heavy_traffic"),
+                       w.say("Late delivery was set by intervention (violet). Heavy traffic stays at 32%, because forcing the value says "
+                             "nothing about its causes. Right-click Late delivery and choose Observe › yes instead: Heavy traffic rises to 57%.")))
+    elif key == "strength":
+        net.settings["show_strength"] = True
+        d.commit("Show strength", "look")
+        w._sync_toggles()
+        later(lambda: w.say("Arrow strength is on. The thick arrow into Refund requested is a strong link (71% with a damaged parcel "
+                            "against 4% without); the one from Distance is thinner (5% to 15%). Green arrows raise the child."))
+    elif key == "path":
+        d.set_evidence("complaint", "hard", "yes")
+
+        def go():
+            w.scene.clearSelection()
+            for nid in ("late_delivery", "distance"):
+                it = w.scene.node_item(nid)
+                if it is not None:
+                    it.setSelected(True)
+            w.show_connection()
+        later(go)
+    elif key == "voi":
+        later(lambda: (w.show_panel(w.asknext), w.say("The panel below ranks what to find out next about Late delivery. "
+                                                       "Customer complaint would tell you most; Distance tells you nothing.")))
+    elif key == "sensitivity":
+        d.set_evidence("heavy_traffic", "hard", "yes")
+        later(lambda: (w.show_panel(w.sens), w.sens.run()))
+    elif key == "impact":
+        d.set_evidence("heavy_traffic", "hard", "yes")
+        d.set_evidence("complaint", "hard", "yes")
+        later(lambda: w.show_panel(w.impact))
+    elif key == "bands":
+        d.set_evidence("heavy_traffic", "hard", "yes")
+        w.a_bands.setChecked(True)
+        later(lambda: (w.go_to_node("late_delivery"), w.show_panel(w.watch),
+                       w.say("Error bands are on. The baseline chance and the odds ratios of Late delivery carry 95% intervals, "
+                             "so its 12% is shown with a band from about 8% to 19%.")), 500)
+    elif key == "sources":
+        later(lambda: (w.go_to_node("late_delivery"), w.inspector.show_tab("Sources"),
+                       w.say("The Sources tab of Late delivery: one study on the node, then the studies of each arrow that "
+                             "touches it. Every entry here is invented.")))
+    elif key == "arrowinfo":
+        later(lambda: (w.go_to_arc(("heavy_traffic", "late_delivery")), w.inspector.show_tab("Relationship"),
+                       w.say("The arrow Heavy traffic → Late delivery is selected. Its page on the right holds how the two relate, "
+                             "its three invented studies and what the model uses.")))
+    elif key == "regression":
+        later(lambda: (w.go_to_node("complaint"), w.inspector.show_tab("Numbers"),
+                       w.say("Customer complaint is one equation, a logistic regression on Late delivery and Distance. "
+                             "Build a regression… edits it; the chart below shows what each parent does.")))
+    elif key in ("noisy", "effects", "test", "decision"):
+        focus = {"noisy": "alarm", "effects": "failure", "test": "test", "decision": "outcome"}[key]
+        later(lambda: (w.go_to_node(focus), w.inspector.show_tab("Numbers")))
+    elif key == "sample":
+        later(lambda: w.say("A made-up web with three sections. Double-click a section to open it; click Home above the canvas to come back. "
+                            "Type 2 diabetes and the arrows into it carry example sources."))
+    return w

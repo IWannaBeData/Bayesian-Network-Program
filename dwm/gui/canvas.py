@@ -1,0 +1,1404 @@
+"""The network canvas: nodes, arrows, submodels and notes drawn on a zoomable scene."""
+from __future__ import annotations
+
+import json
+import math
+import os
+
+import numpy as np
+from PySide6.QtCore import QEvent, QLineF, QMimeData, QPointF, QRectF, QSize, QSizeF, Qt, QTimer, Signal
+from PySide6.QtGui import (QBrush, QColor, QFontMetricsF, QGuiApplication, QImage, QKeySequence, QPainter,
+                           QPainterPath, QPainterPathStroker, QPen, QPolygonF, QTransform)
+from PySide6.QtSvg import QSvgGenerator
+from PySide6.QtWidgets import (QApplication, QFrame, QGraphicsItem, QGraphicsScene, QGraphicsTextItem, QGraphicsView,
+                               QLineEdit, QMenu, QStyle, QWidget)
+
+from ..core.model import CHANCE, DECISION, UTILITY, Arc, ModelError, Network, Node, Submodel, TextBox
+from . import theme as T
+from .charts import paint_pie, pct, num
+from .document import CLIP_MIME, Document
+
+NODE_W = 178.0
+ROW_H = 17.0
+MAX_ROWS = 10
+HANDLE_R = 5.0
+
+_F_NAME = None
+_F_STATE = None
+_F_SMALL = None
+
+
+def _fonts():
+    global _F_NAME, _F_STATE, _F_SMALL
+    if _F_NAME is None:
+        _F_NAME = (T.font(9, True), QFontMetricsF(T.font(9, True)))
+        _F_STATE = (T.font(8.25), QFontMetricsF(T.font(8.25)))
+        _F_SMALL = (T.font(7.5), QFontMetricsF(T.font(7.5)))
+    return _F_NAME, _F_STATE, _F_SMALL
+
+
+class Ctx:
+    """What items need to know about the view they live in."""
+
+    def __init__(self, doc: Document):
+        self.doc = doc
+        self.submodel = ""
+        self.highlight_nodes: set | None = None
+        self.highlight_arcs: set | None = None
+        self.renaming = ""            # key of the box whose name is being typed in place (its own title is not drawn)
+        self.highlight_plain = False        # True: highlighted arrows keep their own look instead of the accent color
+        self.items: dict = {}
+
+    @property
+    def net(self) -> Network:
+        return self.doc.net
+
+    def setting(self, key, default=None):
+        return self.doc.net.settings.get(key, default)
+
+    def display_mode(self, node: Node) -> str:
+        return node.display or self.setting("display", "bars")
+
+
+# ------------------------------------------------------------------ base for boxes
+
+class BoxItem(QGraphicsItem):
+    """Common behavior of things arrows can attach to (nodes and submodels)."""
+    radius = 8.0
+
+    def __init__(self, ctx: Ctx):
+        super().__init__()
+        self.ctx = ctx
+        self.arcs: list = []
+        self.hover = False
+        self.setFlags(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable | QGraphicsItem.GraphicsItemFlag.ItemIsMovable
+                      | QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges)
+        self.setAcceptHoverEvents(True)
+        self.setZValue(10)
+        self._size = QSizeF(NODE_W, 40)
+        self._press = None
+
+    def size(self) -> QSizeF:
+        return self._size
+
+    def box(self) -> QRectF:
+        s = self._size
+        return QRectF(-s.width() / 2, -s.height() / 2, s.width(), s.height())
+
+    def boundingRect(self) -> QRectF:
+        return self.box().adjusted(-9, -9, 9, 11)
+
+    def shape(self):
+        path = QPainterPath()
+        path.addRoundedRect(self.box().adjusted(-HANDLE_R, -HANDLE_R, HANDLE_R, HANDLE_R), self.radius, self.radius)
+        return path
+
+    def border_point(self, towards: QPointF) -> QPointF:
+        """Where a line from our center to `towards` (scene coords) leaves the box."""
+        c = self.pos()
+        dx, dy = towards.x() - c.x(), towards.y() - c.y()
+        if dx == 0 and dy == 0:
+            return c
+        hw, hh = self._size.width() / 2 + 1.5, self._size.height() / 2 + 1.5
+        t = min(hw / abs(dx) if dx else math.inf, hh / abs(dy) if dy else math.inf)
+        return QPointF(c.x() + dx * t, c.y() + dy * t)
+
+    def handles(self):
+        b = self.box()
+        return [QPointF(0, b.top()), QPointF(b.right(), 0), QPointF(0, b.bottom()), QPointF(b.left(), 0)]
+
+    def handle_at(self, pos: QPointF) -> bool:
+        """True on the small dots at the middle of each edge. The zone reaches outward from the edge,
+        and only a few pixels inward, so grabbing a node by its title still moves it."""
+        if not any(QLineF(pos, h).length() <= HANDLE_R + 3 for h in self.handles()):
+            return False
+        return not self.box().adjusted(3.5, 3.5, -3.5, -3.5).contains(pos)
+
+    def hoverEnterEvent(self, ev):
+        self.hover = True
+        self.update()
+
+    def hoverLeaveEvent(self, ev):
+        self.hover = False
+        self.update()
+
+    def itemChange(self, change, value):
+        if change == QGraphicsItem.GraphicsItemChange.ItemPositionChange and self.scene() is not None:
+            sc = self.scene()
+            if getattr(sc, "snap", False) and not getattr(sc, "_loading", False):
+                g = 10.0
+                return QPointF(round(value.x() / g) * g, round(value.y() / g) * g)
+        if change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged:
+            self.store_position()
+            for a in self.arcs:
+                a.update_geometry()
+            sc = self.scene()
+            if sc is not None and not getattr(sc, "_loading", False):
+                sc.moved = True
+        return super().itemChange(change, value)
+
+    def store_position(self):
+        pass
+
+    def paint_handles(self, p):
+        if (self.hover or self.isSelected()) and self.scene() is not None and self.scene().tool in ("select", "arrow"):
+            p.setPen(QPen(T.qc(T.PANEL), 1.4))
+            p.setBrush(T.qc(T.ACCENT))
+            for h in self.handles():
+                p.drawEllipse(h, HANDLE_R - 1, HANDLE_R - 1)
+
+    def dimmed(self) -> bool:
+        return False
+
+
+# ------------------------------------------------------------------ node
+
+class NodeItem(BoxItem):
+    def __init__(self, ctx: Ctx, nid: str):
+        super().__init__(ctx)
+        self.nid = nid
+        n = self.node
+        self.setPos(n.x, n.y)
+        self.relayout()
+
+    @property
+    def node(self) -> Node:
+        return self.ctx.net.nodes[self.nid]
+
+    def store_position(self):
+        n = self.ctx.net.nodes.get(self.nid)
+        if n is not None:
+            n.x, n.y = self.pos().x(), self.pos().y()
+
+    def dimmed(self):
+        h = self.ctx.highlight_nodes
+        return h is not None and self.nid not in h
+
+    def name_rect(self) -> QRectF:
+        """Where the name is written, in this item's coordinates. The in-place name editor uses the same spot."""
+        b = self.box()
+        n = self.node
+        if n.kind == UTILITY:
+            return b.adjusted(18, 2, -18, -2)
+        return QRectF(b.left() + 11, b.top() + 5, b.width() - 20 - self._badge_width(n), self.header_h - 8)
+
+    # ---- layout
+    def relayout(self):
+        n = self.ctx.net.nodes.get(self.nid)
+        if n is None:
+            return
+        (fn, fmn), (fs, fms), _ = _fonts()
+        mode = self.ctx.display_mode(n)
+        if n.kind == UTILITY:
+            mode = "name"
+        w = max(n.w or 0.0, NODE_W if mode != "name" else 164.0)
+        text_w = w - 20 - self._badge_width(n)
+        br = fmn.boundingRect(QRectF(0, 0, text_w, 1000), int(Qt.TextFlag.TextWordWrap), n.name)
+        lines = 1 if br.height() <= fmn.height() + 2 else 2
+        self.header_h = 12.0 + lines * fmn.height()
+        self.mode = mode
+        rows = min(n.n, MAX_ROWS)
+        self.rows = rows
+        if mode == "bars":
+            h = self.header_h + rows * ROW_H + (ROW_H * 0.8 if n.n > MAX_ROWS else 0) + 7
+        elif mode == "pie":
+            h = self.header_h + 78
+        else:
+            h = self.header_h + (9 if n.kind != UTILITY else 2)
+        self.prepareGeometryChange()
+        self._size = QSizeF(w, h)
+        for a in self.arcs:
+            a.update_geometry()
+
+    def _badge_width(self, n: Node) -> float:
+        w = 0.0
+        if n.sources:
+            w += 22
+        if n.attachments:
+            w += 15
+        if n.target:
+            w += 15
+        return w
+
+    def state_row_at(self, pos: QPointF) -> int:
+        if self.mode != "bars":
+            return -1
+        b = self.box()
+        y = pos.y() - (b.top() + self.header_h)
+        if y < 0 or not (b.left() <= pos.x() <= b.right()):
+            return -1
+        i = int(y // ROW_H)
+        return i if 0 <= i < self.rows else -1
+
+    # ---- painting
+    def paint(self, p: QPainter, option, widget=None):
+        n = self.ctx.net.nodes.get(self.nid)
+        if n is None:
+            return
+        doc = self.ctx.doc
+        lod = option.levelOfDetailFromTransform(p.worldTransform())
+        b = self.box()
+        ev = doc.net.evidence.get(self.nid)
+        kind = ev.get("kind", "hard") if ev else None
+        marg = doc.marginal(self.nid)
+        dim = self.dimmed()
+        if dim:
+            p.setOpacity(0.28)
+        border = T.BORDER_STRONG
+        header_bg = None
+        if kind in ("hard", "soft"):
+            border, header_bg = T.EVIDENCE, T.EVIDENCE_SOFT
+        elif kind == "do":
+            border, header_bg = T.INTERVENE, T.INTERVENE_SOFT
+        fill = QColor(T.PANEL)
+        heat = self.ctx.setting("heat", "")
+        if heat and marg is not None and n.kind == CHANCE and not np.isnan(marg[0]):
+            if heat == "prob":
+                fill = T.heat(float(marg[0]) * 0.55)
+            elif heat == "change":
+                base = doc.baseline(self.nid)
+                if base is not None:
+                    fill = T.diverging(float(marg[0] - base[0]) * 3)
+            elif heat == "target":
+                shares = doc.target_shares()
+                if shares is not None:
+                    if shares.get("@target") == self.nid:
+                        fill = T.qc("#FBEBC8")
+                    else:
+                        fill = T.heat(min(1.0, max(0.0, shares.get(self.nid, 0.0)) ** 0.5) * 0.5)
+        if heat == "tag" and n.tags:
+            fill = T.mix(self.ctx.net.tag_color(n.tags[0]), "#FFFFFF", 0.74)
+        if heat == "status":
+            fill = {"verified": T.qc("#E3F4EA"), "needs review": T.qc("#FBF0DE"), "draft": T.qc("#EEF0F3")}.get(
+                n.status, QColor(T.PANEL))
+        if n.color:
+            fill = T.mix(n.color, "#FFFFFF", 0.82)
+        radius = 2.0 if n.kind == DECISION else self.radius
+        # simplified drawing when zoomed far out
+        if lod < 0.32:
+            p.setPen(QPen(T.qc(border), 1.0 / max(lod, 0.05)))
+            col = fill
+            if marg is not None and n.kind == CHANCE and not heat and not n.color and not np.isnan(marg[0]):
+                col = T.heat(float(marg[0]) * 0.75)
+            if header_bg:
+                col = T.qc(header_bg)
+            p.setBrush(col)
+            p.drawRoundedRect(b, radius, radius)
+            if lod > 0.13:
+                f = T.font(9 / max(lod, 0.2) * 0.36, True)
+                p.setFont(f)
+                p.setPen(T.qc(T.TEXT))
+                p.drawText(b.adjusted(6, 2, -6, -2), int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap), n.name)
+            if self.isSelected():
+                p.setPen(QPen(T.qc(T.SELECT), 2.2 / max(lod, 0.05)))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawRoundedRect(b.adjusted(-2, -2, 2, 2), radius + 2, radius + 2)
+            return
+        (fn, fmn), (fs, fms), (fsm, fmsm) = _fonts()
+        # shadow + body
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(T.qc("#1E2329", 16))
+        p.drawRoundedRect(b.translated(0, 1.6), radius, radius)
+        path = QPainterPath()
+        if n.kind == UTILITY:
+            k = min(16.0, b.height() / 2)
+            path.addPolygon(QPolygonF([QPointF(b.left() + k, b.top()), QPointF(b.right() - k, b.top()),
+                                       QPointF(b.right(), b.center().y()), QPointF(b.right() - k, b.bottom()),
+                                       QPointF(b.left() + k, b.bottom()), QPointF(b.left(), b.center().y())]))
+            path.closeSubpath()
+        else:
+            path.addRoundedRect(b, radius, radius)
+        p.setBrush(fill)
+        p.setPen(QPen(T.qc(border), 1.5 if kind else 1.0, Qt.PenStyle.DashLine if kind == "soft" else Qt.PenStyle.SolidLine))
+        p.drawPath(path)
+        hdr = QRectF(b.left(), b.top(), b.width(), self.header_h)
+        if header_bg and n.kind != UTILITY:
+            p.save()
+            p.setClipPath(path)
+            p.fillRect(hdr, T.qc(header_bg))
+            p.restore()
+            p.setPen(QPen(T.qc(border), 1.5, Qt.PenStyle.DashLine if kind == "soft" else Qt.PenStyle.SolidLine))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(path)
+        # tag strip
+        tag_col = self.ctx.net.tag_color(n.tags[0]) if n.tags else ("#3E9A99" if n.kind == DECISION else "")
+        if tag_col and n.kind != UTILITY:
+            p.save()
+            p.setClipPath(path)
+            p.fillRect(QRectF(b.left(), b.top(), 4, b.height()), T.qc(tag_col))
+            p.restore()
+        # name
+        bw = self._badge_width(n)
+        p.setFont(fn)
+        p.setPen(T.qc(T.TEXT))
+        name_rect = self.name_rect()
+        if self.ctx.renaming == self.nid:
+            pass                              # the name is being typed in this very spot
+        elif n.kind == UTILITY:
+            p.drawText(name_rect, int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap), n.name)
+        else:
+            p.drawText(name_rect, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextWordWrap),
+                       _elide_lines(fmn, n.name, name_rect.width(), 2))
+        # badges (right of the header)
+        bx = b.right() - 8
+        cy = b.top() + self.header_h / 2
+        if n.target:
+            bx -= 13
+            p.setPen(QPen(T.qc(T.ACCENT), 1.3))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(QPointF(bx + 6, cy), 5.2, 5.2)
+            p.setBrush(T.qc(T.ACCENT))
+            p.drawEllipse(QPointF(bx + 6, cy), 1.8, 1.8)
+            bx -= 2
+        if n.attachments:
+            bx -= 13
+            r = QRectF(bx + 1, cy - 4.5, 11, 9)
+            p.setPen(QPen(T.qc(T.TEXT_3), 1.1))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(r, 1.5, 1.5)
+            p.drawLine(QPointF(r.left() + 2, r.bottom() - 2), QPointF(r.left() + 5, r.top() + 4))
+            p.drawLine(QPointF(r.left() + 5, r.top() + 4), QPointF(r.right() - 2, r.bottom() - 2))
+            bx -= 2
+        if n.sources:
+            txt = str(len(n.sources))
+            tw = fmsm.horizontalAdvance(txt) + 11
+            bx -= tw
+            r = QRectF(bx, cy - 7, tw, 14)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(T.qc(T.ACCENT_SOFT))
+            p.drawRoundedRect(r, 7, 7)
+            p.setFont(fsm)
+            p.setPen(T.qc(T.ACCENT_DARK))
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, txt)
+        if n.status and n.kind != UTILITY:
+            col = {"verified": T.GOOD, "needs review": T.WARN, "draft": T.TEXT_3}.get(n.status, T.TEXT_3)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(T.qc(col))
+            p.drawEllipse(QPointF(b.right() - 6, b.bottom() - 6), 2.6, 2.6)
+        # body
+        body = QRectF(b.left(), b.top() + self.header_h, b.width(), b.height() - self.header_h)
+        if n.kind == UTILITY:
+            pass
+        elif self.mode == "bars":
+            self._paint_bars(p, n, body, marg, ev, kind)
+        elif self.mode == "pie":
+            if marg is not None and not np.isnan(marg[0]):
+                p.save()
+                paint_pie(p, body.adjusted(9, 2, -8, -6), n.state_names, [float(x) for x in marg], legend=True)
+                p.restore()
+        else:
+            self._paint_compact(p, n, body, marg, kind)
+        if self.isSelected():
+            p.setPen(QPen(T.qc(T.SELECT), 2.0))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            if n.kind == UTILITY:
+                p.drawPath(path)
+            else:
+                p.drawRoundedRect(b.adjusted(-2.5, -2.5, 2.5, 2.5), radius + 2.5, radius + 2.5)
+        if dim:
+            p.setOpacity(1.0)
+        self.paint_handles(p)
+
+    def _paint_bars(self, p, n, body, marg, ev, kind):
+        (fn, fmn), (fs, fms), (fsm, fmsm) = _fonts()
+        doc = self.ctx.doc
+        p.setFont(fs)
+        label_w = min(body.width() * 0.42, max((fms.horizontalAdvance(s.label or s.name) for s in n.states[:self.rows]),
+                                                default=30) + 4)
+        val_w = fms.horizontalAdvance("99.9%") + 5
+        x0 = body.left() + 11 + label_w + 5
+        w = body.right() - 8 - val_w - x0
+        base = doc.baseline(self.nid)
+        band = doc.band(self.nid)
+        eu = doc.utilities.get(self.nid) if n.kind == DECISION else None
+        eu_lo = eu_hi = 0.0
+        if eu:
+            vals = [v for v in eu.values() if not math.isnan(v)]
+            if vals:
+                eu_lo, eu_hi = min(vals + [0.0]), max(vals + [0.0])
+        obs_i = None
+        if ev and kind != "soft":
+            try:
+                obs_i = n.state_index(ev.get("state"))
+            except ModelError:
+                obs_i = None
+        for i in range(self.rows):
+            s = n.states[i]
+            ry = body.top() + i * ROW_H
+            v = float(marg[i]) if marg is not None and i < len(marg) else float("nan")
+            is_obs = obs_i == i
+            p.setPen(T.qc((T.EVIDENCE if kind != "do" else T.INTERVENE) if is_obs else T.TEXT))
+            p.drawText(QRectF(body.left() + 11, ry, label_w, ROW_H), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                       fms.elidedText(s.label or s.name, Qt.TextElideMode.ElideRight, label_w))
+            br = QRectF(x0, ry + 4.5, w, ROW_H - 9)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(T.qc(T.TRACK))
+            p.drawRoundedRect(br, 2, 2)
+            if eu is not None:
+                val = eu.get(s.name, float("nan"))
+                best = not math.isnan(val) and val == max(x for x in eu.values() if not math.isnan(x))
+                if not math.isnan(val) and eu_hi > eu_lo:
+                    frac = (val - eu_lo) / (eu_hi - eu_lo)
+                    p.setBrush(T.qc(T.GOOD if best else T.BAR_PRIOR))
+                    p.drawRoundedRect(QRectF(br.left(), br.top(), max(1.5, br.width() * frac), br.height()), 2, 2)
+                p.setPen(T.qc(T.GOOD if best else T.TEXT_2))
+                p.drawText(QRectF(br.right() + 3, ry, val_w + 4, ROW_H), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, num(val))
+                continue
+            if not math.isnan(v) and v > 0:
+                col = T.BAR
+                if is_obs:
+                    col = T.EVIDENCE if kind != "do" else T.INTERVENE
+                p.setBrush(T.qc(col))
+                p.drawRoundedRect(QRectF(br.left(), br.top(), max(1.5, br.width() * v), br.height()), 2, 2)
+            if base is not None and i < len(base) and not is_obs and abs(base[i] - v) > 0.004:
+                px = br.left() + br.width() * float(base[i])
+                p.setPen(QPen(T.qc(T.TEXT_2), 1.1))
+                p.drawLine(QPointF(px, br.top() - 2), QPointF(px, br.bottom() + 2))
+            if band is not None and not is_obs:
+                lo, hi = float(band["lo"][i]), float(band["hi"][i])
+                if hi - lo > 0.003:
+                    cyy = br.center().y()
+                    p.setPen(QPen(T.qc(T.TEXT), 1.2))
+                    p.drawLine(QPointF(br.left() + br.width() * lo, cyy), QPointF(br.left() + br.width() * hi, cyy))
+                    for xx in (lo, hi):
+                        p.drawLine(QPointF(br.left() + br.width() * xx, cyy - 2.6), QPointF(br.left() + br.width() * xx, cyy + 2.6))
+            p.setPen(T.qc(T.TEXT_2 if not is_obs else (T.EVIDENCE if kind != "do" else T.INTERVENE)))
+            p.drawText(QRectF(br.right() + 3, ry, val_w, ROW_H), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, pct(v))
+        if n.n > MAX_ROWS:
+            p.setPen(T.qc(T.TEXT_3))
+            p.drawText(QRectF(body.left() + 11, body.top() + self.rows * ROW_H, body.width() - 20, ROW_H * 0.8),
+                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, f"+ {n.n - MAX_ROWS} more states")
+
+    def _paint_compact(self, p, n, body, marg, kind):
+        (fn, fmn), (fs, fms), (fsm, fmsm) = _fonts()
+        if marg is None or n.kind != CHANCE or np.isnan(marg[0]):
+            return
+        v = float(marg[0])
+        r = QRectF(body.left() + 11, body.bottom() - 9, body.width() - 22 - 36, 3.5)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(T.qc(T.TRACK))
+        p.drawRoundedRect(r, 1.7, 1.7)
+        p.setBrush(T.qc(T.EVIDENCE if kind in ("hard", "soft") else (T.INTERVENE if kind == "do" else T.BAR)))
+        p.drawRoundedRect(QRectF(r.left(), r.top(), max(1.5, r.width() * v), r.height()), 1.7, 1.7)
+        p.setFont(fsm)
+        p.setPen(T.qc(T.TEXT_2))
+        p.drawText(QRectF(r.right() + 3, r.top() - 6, 34, 14), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, pct(v))
+
+    # ---- interaction
+    def mousePressEvent(self, ev):
+        sc = self.scene()
+        if ev.button() == Qt.MouseButton.LeftButton:
+            if sc.tool == "arrow" or (sc.tool == "select" and self.handle_at(ev.pos())):
+                sc.start_link(self, ev.scenePos())
+                ev.accept()
+                return
+            self._press = ev.scenePos()
+        super().mousePressEvent(ev)
+
+    def mouseReleaseEvent(self, ev):
+        super().mouseReleaseEvent(ev)
+        if ev.button() == Qt.MouseButton.LeftButton and self._press is not None:
+            moved = QLineF(self._press, ev.scenePos()).length() > 3
+            self._press = None
+            if not moved and not (ev.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)):
+                row = self.state_row_at(ev.pos())
+                n = self.node
+                if row >= 0 and n.kind != UTILITY:
+                    self.ctx.doc.toggle_evidence(self.nid, row)
+
+    def mouseDoubleClickEvent(self, ev):
+        b = self.box()
+        if ev.pos().y() <= b.top() + self.header_h or self.mode != "bars":
+            self.scene().request_rename.emit(self.nid)
+        ev.accept()
+
+    def contextMenuEvent(self, ev):
+        if not self.isSelected():
+            self.scene().clearSelection()
+            self.setSelected(True)
+        self.scene().node_menu.emit(self.nid, ev.screenPos())
+        ev.accept()
+
+    def hoverMoveEvent(self, ev):
+        row = self.state_row_at(ev.pos())
+        n = self.node
+        if self.handle_at(ev.pos()) and self.scene().tool == "select":
+            self.setCursor(Qt.CursorShape.CrossCursor)
+            self.setToolTip("Drag to another node to draw an arrow")
+        elif row >= 0:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+            s = n.states[row]
+            marg = self.ctx.doc.marginal(self.nid)
+            tip = f"{n.name} = {s.label or s.name}"
+            if marg is not None and row < len(marg):
+                tip += f": {pct(float(marg[row]), 2)}"
+            base = self.ctx.doc.baseline(self.nid)
+            if base is not None:
+                tip += f"\nBefore evidence: {pct(float(base[row]), 2)}"
+            band = self.ctx.doc.band(self.nid)
+            if band is not None:
+                tip += f"\n95% band: {pct(float(band['lo'][row]))} to {pct(float(band['hi'][row]))}"
+            if s.description:
+                tip += "\n" + s.description
+            tip += "\nClick to observe this state (click again to clear)"
+            self.setToolTip(tip)
+        else:
+            self.unsetCursor()
+            tip = n.name + f"\nIdentifier: {n.id}"
+            if n.description:
+                tip += "\n" + n.description
+            if n.sources:
+                tip += f"\n{len(n.sources)} source{'s' if len(n.sources) != 1 else ''}: " + "; ".join(
+                    s.label() for s in n.sources[:3])
+            self.setToolTip(tip)
+
+
+def _elide_lines(fm: QFontMetricsF, text: str, width: float, lines: int) -> str:
+    """Wrap to at most `lines` lines, eliding the last one."""
+    words = text.split()
+    out, cur = [], ""
+    for wd in words:
+        trial = (cur + " " + wd).strip()
+        if fm.horizontalAdvance(trial) <= width or not cur:
+            cur = trial
+        else:
+            out.append(cur)
+            cur = wd
+            if len(out) == lines - 1:
+                break
+    rest = " ".join(words[len(" ".join(out).split()):]) if out else cur
+    if len(out) == lines - 1 and out:
+        out.append(fm.elidedText(rest, Qt.TextElideMode.ElideRight, width))
+    else:
+        out.append(fm.elidedText(cur, Qt.TextElideMode.ElideRight, width))
+    return "\n".join(out[:lines])
+
+
+# ------------------------------------------------------------------ submodel
+
+class SubmodelItem(BoxItem):
+    def __init__(self, ctx: Ctx, sid: str):
+        super().__init__(ctx)
+        self.sid = sid
+        s = self.sub
+        self.setPos(s.x, s.y)
+        self._size = QSizeF(NODE_W, 62)
+        self._count = None
+
+    @property
+    def sub(self) -> Submodel:
+        return self.ctx.net.submodels[self.sid]
+
+    def store_position(self):
+        s = self.ctx.net.submodels.get(self.sid)
+        if s is not None:
+            s.x, s.y = self.pos().x(), self.pos().y()
+
+    def counts(self):
+        net = self.ctx.net
+        subs = set(net.submodel_descendants(self.sid)) | {self.sid}
+        nodes = [n for n in net.nodes.values() if n.submodel in subs]
+        ev = sum(1 for n in nodes if n.id in net.evidence)
+        return len(nodes), len(subs) - 1, ev
+
+    def name_rect(self) -> QRectF:
+        b = self.box()
+        return QRectF(b.left() + 12, b.top() + 8, b.width() - 24, 20)
+
+    def paint(self, p, option, widget=None):
+        s = self.ctx.net.submodels.get(self.sid)
+        if s is None:
+            return
+        (fn, fmn), (fs, fms), _ = _fonts()
+        b = self.box()
+        lod = option.levelOfDetailFromTransform(p.worldTransform())
+        col = s.color or "#5E6B7D"
+        p.setPen(QPen(T.qc(T.BORDER_STRONG), 1))
+        if lod >= 0.32:
+            for k in (2, 1):
+                p.setBrush(T.qc("#F1F3F6"))
+                p.drawRoundedRect(b.translated(4.0 * k, -4.0 * k), 7, 7)
+        p.setBrush(T.mix(col, "#FFFFFF", 0.9))
+        p.setPen(QPen(T.qc(col), 1.1))
+        p.drawRoundedRect(b, 7, 7)
+        if lod < 0.13:
+            return
+        nn, ns, ev = self.counts()
+        p.setFont(fn)
+        p.setPen(T.qc(T.TEXT))
+        if self.ctx.renaming != "@" + self.sid:
+            p.drawText(self.name_rect(), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                       fmn.elidedText(s.name, Qt.TextElideMode.ElideRight, b.width() - 24))
+        p.setFont(fs)
+        p.setPen(T.qc(T.TEXT_2))
+        txt = f"{nn} node{'s' if nn != 1 else ''}" + (f", {ns} section{'s' if ns != 1 else ''}" if ns else "")
+        p.drawText(QRectF(b.left() + 12, b.top() + 30, b.width() - 24, 18), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, txt)
+        if ev:
+            t = f"{ev} observed"
+            tw = fms.horizontalAdvance(t) + 12
+            r = QRectF(b.right() - tw - 8, b.top() + 31, tw, 16)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(T.qc(T.EVIDENCE_SOFT))
+            p.drawRoundedRect(r, 8, 8)
+            p.setPen(T.qc(T.EVIDENCE))
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, t)
+        if self.isSelected():
+            p.setPen(QPen(T.qc(T.SELECT), 2.0))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(b.adjusted(-2.5, -2.5, 2.5, 2.5), 9.5, 9.5)
+
+    def mousePressEvent(self, ev):
+        self._press = ev.scenePos()
+        super().mousePressEvent(ev)
+
+    def mouseDoubleClickEvent(self, ev):
+        self.scene().open_submodel.emit(self.sid)
+        ev.accept()
+
+    def contextMenuEvent(self, ev):
+        if not self.isSelected():
+            self.scene().clearSelection()
+            self.setSelected(True)
+        self.scene().submodel_menu.emit(self.sid, ev.screenPos())
+        ev.accept()
+
+    def hoverMoveEvent(self, ev):
+        s = self.sub
+        self.setToolTip(f"{s.name}\nDouble-click to open" + (f"\n{s.description}" if s.description else ""))
+
+
+# ------------------------------------------------------------------ arrows
+
+class ArcItem(QGraphicsItem):
+    """One line between two boxes. Between a node and a submodel (or two submodels) it stands
+    for every arrow that crosses that boundary."""
+
+    def __init__(self, ctx: Ctx, src: BoxItem, dst: BoxItem, arcs: list[Arc]):
+        super().__init__()
+        self.ctx = ctx
+        self.src, self.dst, self.arcs_ = src, dst, arcs
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, True)
+        self.setAcceptHoverEvents(True)
+        self.setZValue(5)
+        self.hover = False
+        self.p1 = self.p2 = QPointF()
+        self.offset = 0.0
+        self._path = QPainterPath()
+        self._shape = QPainterPath()
+        self._label_rect = QRectF()
+        src.arcs.append(self)
+        dst.arcs.append(self)
+        self.update_geometry()
+
+    @property
+    def arc(self) -> Arc:
+        return self.arcs_[0]
+
+    @property
+    def aggregated(self) -> bool:
+        return len(self.arcs_) > 1 or not (isinstance(self.src, NodeItem) and isinstance(self.dst, NodeItem))
+
+    def style(self):
+        """(width, color, pen style)."""
+        a = self.arc
+        ctx = self.ctx
+        width, color, pen = 1.4, T.qc("#7A8493"), Qt.PenStyle.SolidLine
+        used = any(x.used for x in self.arcs_)
+        if not used:
+            pen, color = Qt.PenStyle.DashLine, T.qc("#A3ABB8")
+        if not self.aggregated and a.used:
+            if ctx.setting("show_strength", False):
+                st, sign = ctx.doc.influences().get(a.key, (0.0, 0))
+                mx = max((v[0] for v in ctx.doc.influences().values()), default=1.0) or 1.0
+                width = 1.0 + 6.5 * (st / mx if ctx.setting("strength_normalize", True) else st)
+                if ctx.setting("strength_color", True):
+                    color = T.qc({1: T.GOOD, -1: T.BAD, 0: "#8B7BB8"}[sign]) if st > 1e-9 else T.qc("#B8BEC8")
+            if not a.sources and ctx.setting("dash_unsourced", False):
+                pen = Qt.PenStyle.DashLine
+        if self.aggregated:
+            width = min(5.0, 1.4 + 0.5 * math.log2(max(1, len(self.arcs_))) * 1.6)
+        if not self.aggregated:
+            if a.width:
+                width = float(a.width)
+            if a.color:
+                color = T.qc(a.color)
+            if a.style == "dash":
+                pen = Qt.PenStyle.DashLine
+            elif a.style == "dot":
+                pen = Qt.PenStyle.DotLine
+            elif a.style == "solid":
+                pen = Qt.PenStyle.SolidLine
+        return width, color, pen
+
+    def label(self) -> str:
+        if self.aggregated:
+            return str(len(self.arcs_)) if len(self.arcs_) > 1 else ""
+        if not self.ctx.setting("show_labels", True):
+            return ""
+        return self.arc.auto_label()
+
+    def update_geometry(self):
+        self.prepareGeometryChange()
+        c1, c2 = self.src.pos(), self.dst.pos()
+        dx, dy = c2.x() - c1.x(), c2.y() - c1.y()
+        ln = math.hypot(dx, dy) or 1.0
+        ox, oy = -dy / ln * self.offset, dx / ln * self.offset
+        a = self.src.border_point(QPointF(c2.x() + ox * 2, c2.y() + oy * 2))
+        b = self.dst.border_point(QPointF(c1.x() + ox * 2, c1.y() + oy * 2))
+        self.p1, self.p2 = QPointF(a.x() + ox, a.y() + oy), QPointF(b.x() + ox, b.y() + oy)
+        path = QPainterPath(self.p1)
+        path.lineTo(self.p2)
+        self._path = path
+        st = QPainterPathStroker()
+        st.setWidth(12)
+        self._shape = st.createStroke(path)
+        lab = self.label()
+        if lab:
+            fm = _fonts()[2][1]
+            w = fm.horizontalAdvance(lab) + 12
+            mid = (self.p1 + self.p2) / 2
+            self._label_rect = QRectF(mid.x() - w / 2, mid.y() - 8, w, 16)
+            self._shape.addRect(self._label_rect)
+        else:
+            self._label_rect = QRectF()
+
+    def boundingRect(self):
+        return self._shape.boundingRect().adjusted(-8, -8, 8, 8)
+
+    def shape(self):
+        return self._shape
+
+    def paint(self, p, option, widget=None):
+        if QLineF(self.p1, self.p2).length() < 4:
+            return
+        width, color, pen = self.style()
+        hl = self.ctx.highlight_arcs
+        if hl is not None:
+            if any(a.key in hl for a in self.arcs_):
+                if not self.ctx.highlight_plain:
+                    color, width = T.qc(T.ACCENT), max(width, 2.6)
+            else:
+                p.setOpacity(0.22)
+        elif self.ctx.highlight_nodes is not None:
+            p.setOpacity(0.22)
+        if self.isSelected():
+            color = T.qc(T.SELECT)
+            width = max(width, 2.2)
+        elif self.hover:
+            color = color.darker(125)
+        lod = option.levelOfDetailFromTransform(p.worldTransform())
+        qp = QPen(color, width, pen, Qt.PenCapStyle.RoundCap)
+        if pen == Qt.PenStyle.DashLine:
+            qp.setDashPattern([5, 4])
+        p.setPen(qp)
+        line = QLineF(self.p1, self.p2)
+        ah = 7.0 + width * 1.6
+        ang = math.atan2(line.dy(), line.dx())
+        tip = self.p2
+        back = QPointF(tip.x() - math.cos(ang) * ah * 0.8, tip.y() - math.sin(ang) * ah * 0.8)
+        p.drawLine(self.p1, back)
+        if lod > 0.18:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(color)
+            p.drawPolygon(QPolygonF([tip,
+                                     QPointF(tip.x() - math.cos(ang - 0.42) * ah, tip.y() - math.sin(ang - 0.42) * ah),
+                                     QPointF(tip.x() - math.cos(ang + 0.42) * ah, tip.y() - math.sin(ang + 0.42) * ah)]))
+        lab = self.label()
+        if lab and lod > 0.45:
+            (fsm, fmsm) = _fonts()[2]
+            p.setFont(fsm)
+            p.setPen(QPen(T.qc(T.BORDER), 1))
+            p.setBrush(T.qc(T.PANEL))
+            p.drawRoundedRect(self._label_rect, 8, 8)
+            p.setPen(T.qc(T.TEXT_2 if not self.isSelected() else T.SELECT))
+            p.drawText(self._label_rect, Qt.AlignmentFlag.AlignCenter, lab)
+        p.setOpacity(1.0)
+
+    def hoverEnterEvent(self, ev):
+        self.hover = True
+        if self.aggregated:
+            tip = "\n".join(f"{self.ctx.net.nodes[a.parent].name} → {self.ctx.net.nodes[a.child].name}"
+                            for a in self.arcs_[:12])
+            if len(self.arcs_) > 12:
+                tip += f"\n… and {len(self.arcs_) - 12} more"
+        else:
+            a = self.arc
+            net = self.ctx.net
+            tip = f"{net.nodes[a.parent].name} → {net.nodes[a.child].name}"
+            if a.relation:
+                tip = f"{net.nodes[a.parent].name} {a.relation} {net.nodes[a.child].name}"
+            if a.description:
+                tip += "\n" + a.description
+            if not a.used:
+                tip += "\nReference only (not used in the calculation)"
+            else:
+                st, sign = self.ctx.doc.influences().get(a.key, (0.0, 0))
+                tip += f"\nStrength of influence: {st:.2f}" + {1: " (raises)", -1: " (lowers)", 0: ""}[sign]
+            if a.sources:
+                tip += f"\n{len(a.sources)} stud{'y' if len(a.sources) == 1 else 'ies'}:"
+            for s in a.sources[:6]:
+                tip += f"\n  {s.label()}: {s.short()}" + ("  (used)" if s.used else "")
+            if len(a.sources) > 6:
+                tip += f"\n  … and {len(a.sources) - 6} more"
+            tip += "\nClick to see everything this arrow holds"
+        self.setToolTip(tip)
+        self.update()
+
+    def hoverLeaveEvent(self, ev):
+        self.hover = False
+        self.update()
+
+    def contextMenuEvent(self, ev):
+        if not self.isSelected():
+            self.scene().clearSelection()
+            self.setSelected(True)
+        if not self.aggregated:
+            self.scene().arc_menu.emit(self.arc.key, ev.screenPos())
+        else:
+            self.scene().bundle_menu.emit([a.key for a in self.arcs_], ev.screenPos())
+        ev.accept()
+
+    def mouseDoubleClickEvent(self, ev):
+        if self.aggregated:
+            target = self.dst if isinstance(self.dst, SubmodelItem) else self.src
+            if isinstance(target, SubmodelItem):
+                self.scene().open_submodel.emit(target.sid)
+        ev.accept()
+
+
+# ------------------------------------------------------------------ notes
+
+class NoteItem(QGraphicsTextItem):
+    def __init__(self, ctx: Ctx, box: TextBox):
+        super().__init__()
+        self.ctx = ctx
+        self.uid = box.uid
+        self.setFlags(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable | QGraphicsItem.GraphicsItemFlag.ItemIsMovable
+                      | QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges)
+        self.setFont(T.font(9))
+        self.setDefaultTextColor(T.qc("#4A4334"))
+        self.setPlainText(box.text or "Note")
+        self.setTextWidth(max(120.0, box.w))
+        self.setPos(box.x, box.y)
+        self.setZValue(2)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
+
+    @property
+    def box(self) -> TextBox | None:
+        for t in self.ctx.net.textboxes:
+            if t.uid == self.uid:
+                return t
+        return None
+
+    def paint(self, p, option, widget=None):
+        r = self.boundingRect()
+        b = self.box
+        p.setPen(QPen(T.qc("#E4D9A8"), 1))
+        p.setBrush(T.qc(b.color if b and b.color else "#FFF8DC"))
+        p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 5, 5)
+        option.state &= ~QStyle.StateFlag.State_Selected
+        super().paint(p, option, widget)
+        if self.isSelected():
+            p.setPen(QPen(T.qc(T.SELECT), 1.6))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(r.adjusted(-1.5, -1.5, 1.5, 1.5), 6, 6)
+
+    def mouseDoubleClickEvent(self, ev):
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextEditorInteraction)
+        self.setFocus()
+        super().mouseDoubleClickEvent(ev)
+
+    def focusOutEvent(self, ev):
+        super().focusOutEvent(ev)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
+        b = self.box
+        if b is not None and b.text != self.toPlainText():
+            b.text = self.toPlainText()
+            self.ctx.doc.commit("Edit note", "look")
+
+    def itemChange(self, change, value):
+        if change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged:
+            b = self.box
+            if b is not None:
+                b.x, b.y = self.pos().x(), self.pos().y()
+            sc = self.scene()
+            if sc is not None and not getattr(sc, "_loading", False):
+                sc.moved = True
+        return super().itemChange(change, value)
+
+
+# ------------------------------------------------------------------ scene
+
+class CanvasScene(QGraphicsScene):
+    request_rename = Signal(str)
+    open_submodel = Signal(str)
+    node_menu = Signal(str, object)
+    arc_menu = Signal(object, object)
+    submodel_menu = Signal(str, object)
+    canvas_menu = Signal(object, object)
+    bundle_menu = Signal(object, object)         # arc keys inside a line between sections, screen pos
+    add_requested = Signal(str, object)          # tool, scene pos
+    link_dropped = Signal(str, object, object)   # source node id, target (node id or None), scene pos
+
+    def __init__(self, doc: Document):
+        super().__init__()
+        self.ctx = Ctx(doc)
+        self.tool = "select"
+        self.moved = False
+        self.snap = False
+        self._loading = False
+        self._link_src = None
+        self._link_line = None
+        self.setBackgroundBrush(T.qc(T.CANVAS))
+        self.setItemIndexMethod(QGraphicsScene.ItemIndexMethod.BspTreeIndex)
+        doc.nodeRenamed.connect(self._renamed)
+
+    def _renamed(self, old: str, new: str):
+        it = self.ctx.items.pop(old, None)
+        if it is not None:
+            it.nid = new
+            self.ctx.items[new] = it
+
+    @property
+    def doc(self) -> Document:
+        return self.ctx.doc
+
+    # ---- building
+    def rebuild(self):
+        sel_nodes = {i.nid for i in self.selectedItems() if isinstance(i, NodeItem)}
+        sel_subs = {i.sid for i in self.selectedItems() if isinstance(i, SubmodelItem)}
+        sel_arcs = {i.arc.key for i in self.selectedItems() if isinstance(i, ArcItem) and not i.aggregated}
+        self._loading = True
+        self.blockSignals(True)
+        self.clear()
+        self._link_line = None
+        net = self.ctx.net
+        view = self.ctx.submodel
+        if view and view not in net.submodels:
+            view = self.ctx.submodel = ""
+        items = {}
+        for n in net.nodes.values():
+            if n.submodel == view:
+                it = NodeItem(self.ctx, n.id)
+                self.addItem(it)
+                items[n.id] = it
+        for s in net.submodels.values():
+            if s.parent == view:
+                it = SubmodelItem(self.ctx, s.id)
+                self.addItem(it)
+                items["@" + s.id] = it
+        self.ctx.items = items
+        groups: dict = {}
+        cache = {}
+
+        def rep(nid):
+            if nid not in cache:
+                cache[nid] = net.top_container(nid, view)
+            return cache[nid]
+        self.external = {}
+        for a in net.arcs.values():
+            rp, rc = rep(a.parent), rep(a.child)
+            if rp is None or rc is None:
+                inside = a.child if rp is None and rc is not None else (a.parent if rc is None and rp is not None else None)
+                if inside is not None and inside in items:
+                    self.external.setdefault(inside, []).append(a)
+                continue
+            if rp == rc:
+                continue
+            groups.setdefault((rp, rc), []).append(a)
+        for (rp, rc), arcs in groups.items():
+            it = ArcItem(self.ctx, items[rp], items[rc], arcs)
+            if (rc, rp) in groups:
+                it.offset = 7.0
+                it.update_geometry()
+            self.addItem(it)
+        for t in net.textboxes:
+            if t.submodel == view:
+                self.addItem(NoteItem(self.ctx, t))
+        for it in items.values():
+            if isinstance(it, NodeItem) and it.nid in sel_nodes:
+                it.setSelected(True)
+            elif isinstance(it, SubmodelItem) and it.sid in sel_subs:
+                it.setSelected(True)
+        if sel_arcs:
+            for it in self.items():
+                if isinstance(it, ArcItem) and not it.aggregated and it.arc.key in sel_arcs:
+                    it.setSelected(True)
+        self.blockSignals(False)
+        self._loading = False
+        self.update_scene_rect()
+        self.selectionChanged.emit()
+
+    def update_scene_rect(self):
+        r = self.itemsBoundingRect()
+        if r.isNull():
+            r = QRectF(0, 0, 800, 600)
+        self.setSceneRect(r.adjusted(-1500, -1200, 1500, 1200))
+
+    def refresh(self, relayout: bool = False):
+        for it in self.ctx.items.values():
+            if relayout and isinstance(it, NodeItem):
+                it.relayout()
+            it.update()
+        if relayout:
+            for it in self.items():
+                if isinstance(it, ArcItem):
+                    it.update_geometry()
+        self.update()
+
+    def node_item(self, nid: str):
+        it = self.ctx.items.get(nid)
+        return it if isinstance(it, NodeItem) else None
+
+    # ---- selection helpers
+    def selected(self):
+        nodes, arcs, subs, notes = [], [], [], []
+        try:
+            items = self.selectedItems()
+        except RuntimeError:        # the window is closing and the scene is already gone
+            return nodes, arcs, subs, notes
+        for it in items:
+            if isinstance(it, NodeItem):
+                nodes.append(it.nid)
+            elif isinstance(it, SubmodelItem):
+                subs.append(it.sid)
+            elif isinstance(it, ArcItem):
+                if not it.aggregated:
+                    arcs.append(it.arc.key)
+            elif isinstance(it, NoteItem):
+                notes.append(it.uid)
+        return nodes, arcs, subs, notes
+
+    def selected_bundle(self):
+        """Arc keys of the one selected line that stands for several arrows (or crosses a section), else None."""
+        try:
+            items = [it for it in self.selectedItems() if isinstance(it, ArcItem)]
+        except RuntimeError:
+            return None
+        if len(items) == 1 and items[0].aggregated:
+            return [a.key for a in items[0].arcs_]
+        return None
+
+    # ---- linking
+    def start_link(self, src: BoxItem, pos: QPointF):
+        self._link_src = src
+        self._link_line = self.addLine(QLineF(src.pos(), pos), QPen(T.qc(T.ACCENT), 1.8, Qt.PenStyle.DashLine))
+        self._link_line.setZValue(50)
+
+    def mouseMoveEvent(self, ev):
+        if self._link_src is not None and self._link_line is not None:
+            a = self._link_src.border_point(ev.scenePos())
+            self._link_line.setLine(QLineF(a, ev.scenePos()))
+            ev.accept()
+            return
+        super().mouseMoveEvent(ev)
+
+    def mouseReleaseEvent(self, ev):
+        if self._link_src is not None:
+            src = self._link_src
+            if self._link_line is not None:
+                self.removeItem(self._link_line)
+            self._link_src = self._link_line = None
+            target = None
+            for it in self.items(ev.scenePos()):
+                if isinstance(it, NodeItem) and it is not src:
+                    target = it.nid
+                    break
+            if isinstance(src, NodeItem):
+                far = QLineF(src.pos(), ev.scenePos()).length() > max(src.size().width(), src.size().height()) * 0.75
+                if target is not None or far:
+                    self.link_dropped.emit(src.nid, target, ev.scenePos())
+            ev.accept()
+            return
+        super().mouseReleaseEvent(ev)
+        if self.moved:
+            self.moved = False
+            self.update_scene_rect()
+            self.doc.move_items()
+
+    def mousePressEvent(self, ev):
+        if ev.button() == Qt.MouseButton.LeftButton and self.tool in ("chance", "decision", "utility", "submodel", "note"):
+            hit = [i for i in self.items(ev.scenePos()) if isinstance(i, (BoxItem, NoteItem))]
+            if not hit:
+                self.add_requested.emit(self.tool, ev.scenePos())
+                ev.accept()
+                return
+        super().mousePressEvent(ev)
+
+    def mouseDoubleClickEvent(self, ev):
+        hit = self.items(ev.scenePos())
+        if not hit and ev.button() == Qt.MouseButton.LeftButton:
+            self.add_requested.emit("chance", ev.scenePos())
+            ev.accept()
+            return
+        super().mouseDoubleClickEvent(ev)
+
+    def contextMenuEvent(self, ev):
+        hit = [i for i in self.items(ev.scenePos()) if isinstance(i, (BoxItem, ArcItem, NoteItem))]
+        if not hit:
+            self.canvas_menu.emit(ev.scenePos(), ev.screenPos())
+            ev.accept()
+            return
+        super().contextMenuEvent(ev)
+
+
+# ------------------------------------------------------------------ view
+
+class CanvasView(QGraphicsView):
+    zoom_changed = Signal(float)
+    files_dropped = Signal(list, object, object)     # paths, node id or None, scene pos
+    key_action = Signal(str)
+
+    def __init__(self, scene: CanvasScene, parent=None):
+        super().__init__(scene, parent)
+        self.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing
+                            | QPainter.RenderHint.SmoothPixmapTransform)
+        self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
+        self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.SmartViewportUpdate)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setAcceptDrops(True)
+        self.setMouseTracking(True)
+        self._pan = None
+        self._space = False
+        self.hint = ""
+        self.show_grid = True
+
+    def zoom(self) -> float:
+        return self.transform().m11()
+
+    def set_zoom(self, z: float, anchor_center: bool = True):
+        z = max(0.03, min(4.0, z))
+        cur = self.zoom()
+        if anchor_center:
+            self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
+        self.scale(z / cur, z / cur)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.zoom_changed.emit(self.zoom())
+
+    def fit(self, selected_only: bool = False):
+        sc = self.scene()
+        items = [i for i in (sc.selectedItems() if selected_only else sc.items()) if isinstance(i, (BoxItem, NoteItem))]
+        if not items:
+            self.resetTransform()
+            self.centerOn(400, 300)
+            self.zoom_changed.emit(self.zoom())
+            return
+        r = QRectF()
+        for i in items:
+            r = r.united(i.sceneBoundingRect())
+        r = r.adjusted(-40, -40, 40, 40)
+        self.fitInView(r, Qt.AspectRatioMode.KeepAspectRatio)
+        if self.zoom() > 1.25:
+            self.set_zoom(1.25)
+        self.centerOn(r.center())
+        self.zoom_changed.emit(self.zoom())
+
+    def wheelEvent(self, ev):
+        if ev.modifiers() & Qt.KeyboardModifier.ControlModifier or True:
+            # wheel zooms (like maps); shift+wheel scrolls sideways, alt+wheel scrolls vertically
+            if ev.modifiers() & (Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.AltModifier):
+                super().wheelEvent(ev)
+                return
+            d = ev.angleDelta().y()
+            if d == 0:
+                return
+            f = 1.0015 ** d
+            z = max(0.03, min(4.0, self.zoom() * f))
+            f = z / self.zoom()
+            self.scale(f, f)
+            self.zoom_changed.emit(self.zoom())
+            ev.accept()
+
+    def mousePressEvent(self, ev):
+        if ev.button() == Qt.MouseButton.MiddleButton or (ev.button() == Qt.MouseButton.LeftButton and self._space):
+            self._pan = ev.position()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            ev.accept()
+            return
+        super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev):
+        if self._pan is not None:
+            d = ev.position() - self._pan
+            self._pan = ev.position()
+            self.horizontalScrollBar().setValue(int(self.horizontalScrollBar().value() - d.x()))
+            self.verticalScrollBar().setValue(int(self.verticalScrollBar().value() - d.y()))
+            ev.accept()
+            return
+        super().mouseMoveEvent(ev)
+
+    def mouseReleaseEvent(self, ev):
+        if self._pan is not None:
+            self._pan = None
+            self.setCursor(Qt.CursorShape.OpenHandCursor if self._space else Qt.CursorShape.ArrowCursor)
+            ev.accept()
+            return
+        super().mouseReleaseEvent(ev)
+
+    def keyPressEvent(self, ev):
+        focus = self.scene().focusItem()
+        if isinstance(focus, NoteItem) and focus.textInteractionFlags() != Qt.TextInteractionFlag.NoTextInteraction:
+            super().keyPressEvent(ev)
+            return
+        k = ev.key()
+        if k == Qt.Key.Key_Space and not ev.isAutoRepeat():
+            self._space = True
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+            return
+        mapping = {Qt.Key.Key_Delete: "delete", Qt.Key.Key_Backspace: "delete", Qt.Key.Key_F2: "rename",
+                   Qt.Key.Key_Escape: "escape", Qt.Key.Key_Return: "enter", Qt.Key.Key_Enter: "enter"}
+        if k in mapping:
+            self.key_action.emit(mapping[k])
+            return
+        if k in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down) and self.scene().selectedItems():
+            step = 10 if ev.modifiers() & Qt.KeyboardModifier.ShiftModifier else 2
+            dx = {Qt.Key.Key_Left: -step, Qt.Key.Key_Right: step}.get(k, 0)
+            dy = {Qt.Key.Key_Up: -step, Qt.Key.Key_Down: step}.get(k, 0)
+            for it in self.scene().selectedItems():
+                if isinstance(it, (BoxItem, NoteItem)):
+                    it.setPos(it.pos() + QPointF(dx, dy))
+            self.scene().moved = False
+            self.scene().doc.move_items("Nudge")
+            return
+        if not ev.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier):
+            letters = {Qt.Key.Key_N: "tool:chance", Qt.Key.Key_A: "tool:arrow", Qt.Key.Key_V: "tool:select",
+                       Qt.Key.Key_T: "target", Qt.Key.Key_W: "watch"}
+            if k in letters:
+                self.key_action.emit(letters[k])
+                return
+        super().keyPressEvent(ev)
+
+    def keyReleaseEvent(self, ev):
+        if ev.key() == Qt.Key.Key_Space and not ev.isAutoRepeat():
+            self._space = False
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+            return
+        super().keyReleaseEvent(ev)
+
+    def drawBackground(self, p, rect):
+        p.fillRect(rect, T.qc(T.CANVAS))
+        z = self.zoom()
+        if not self.show_grid or z < 0.45:
+            return
+        step = 20.0
+        left = math.floor(rect.left() / step) * step
+        top = math.floor(rect.top() / step) * step
+        p.setPen(QPen(T.qc("#DCE0E6"), 1.6 / z))
+        pts = []
+        x = left
+        while x < rect.right():
+            y = top
+            while y < rect.bottom():
+                pts.append(QPointF(x, y))
+                y += step
+            x += step
+        if len(pts) < 40000:
+            p.drawPoints(pts)
+
+    def drawForeground(self, p, rect):
+        if self.hint and not self.scene().ctx.items and not self.scene().ctx.net.textboxes:
+            p.save()
+            p.resetTransform()
+            vr = self.viewport().rect()
+            p.setPen(T.qc(T.TEXT_3))
+            p.setFont(T.font(11))
+            p.drawText(vr, Qt.AlignmentFlag.AlignCenter, self.hint)
+            p.restore()
+
+    # ---- drag and drop
+    def dragEnterEvent(self, ev):
+        if ev.mimeData().hasUrls() or ev.mimeData().hasFormat(CLIP_MIME) or ev.mimeData().hasFormat("application/x-dwm-source"):
+            ev.acceptProposedAction()
+        else:
+            super().dragEnterEvent(ev)
+
+    def dragMoveEvent(self, ev):
+        if ev.mimeData().hasUrls() or ev.mimeData().hasFormat(CLIP_MIME) or ev.mimeData().hasFormat("application/x-dwm-source"):
+            ev.acceptProposedAction()
+        else:
+            super().dragMoveEvent(ev)
+
+    def dropEvent(self, ev):
+        md = ev.mimeData()
+        pos = self.mapToScene(ev.position().toPoint())
+        target = None
+        for it in self.scene().items(pos):
+            if isinstance(it, NodeItem):
+                target = ("node", it.nid)
+                break
+            if isinstance(it, ArcItem) and not it.aggregated:
+                target = ("arc", it.arc.key)
+                break
+        if md.hasFormat("application/x-dwm-source") or md.hasFormat(CLIP_MIME):
+            self.files_dropped.emit([md], target, pos)
+            ev.acceptProposedAction()
+        elif md.hasUrls():
+            paths = [u.toLocalFile() for u in md.urls() if u.isLocalFile()]
+            self.files_dropped.emit(paths, target, pos)
+            ev.acceptProposedAction()
+
+    # ---- export
+    def export_image(self, path: str, scale: float = 2.0, selected_only: bool = False):
+        sc = self.scene()
+        items = [i for i in sc.items() if isinstance(i, (BoxItem, NoteItem, ArcItem))]
+        r = QRectF()
+        for i in items:
+            r = r.united(i.sceneBoundingRect())
+        if r.isNull():
+            r = QRectF(0, 0, 400, 300)
+        r = r.adjusted(-30, -30, 30, 30)
+        sel = sc.selectedItems()
+        sc.blockSignals(True)
+        for i in sel:
+            i.setSelected(False)
+        ext = os.path.splitext(path)[1].lower()
+        try:
+            if ext == ".svg":
+                g = QSvgGenerator()
+                g.setFileName(path)
+                g.setSize(r.size().toSize())
+                g.setViewBox(QRectF(0, 0, r.width(), r.height()))
+                g.setTitle(sc.ctx.net.name)
+                p = QPainter(g)
+                p.setRenderHint(QPainter.RenderHint.Antialiasing)
+                p.fillRect(QRectF(0, 0, r.width(), r.height()), T.qc("#FFFFFF"))
+                self._render_items(p, r)
+                p.end()
+            elif ext == ".pdf":
+                from PySide6.QtGui import QPageLayout, QPageSize, QPdfWriter
+                from PySide6.QtCore import QMarginsF
+                w = QPdfWriter(path)
+                w.setPageSize(QPageSize(QSizeF(r.width() * 0.75, r.height() * 0.75), QPageSize.Unit.Point))
+                w.setPageMargins(QMarginsF(0, 0, 0, 0))
+                p = QPainter(w)
+                p.setRenderHint(QPainter.RenderHint.Antialiasing)
+                sx = w.width() / r.width()
+                p.scale(sx, sx)
+                self._render_items(p, r)
+                p.end()
+            else:
+                scale = min(scale, 12000.0 / max(r.width(), r.height()))
+                img = QImage(int(r.width() * scale), int(r.height() * scale), QImage.Format.Format_ARGB32)
+                img.fill(T.qc("#FFFFFF"))
+                p = QPainter(img)
+                p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing)
+                p.scale(scale, scale)
+                self._render_items(p, r)
+                p.end()
+                img.save(path)
+        finally:
+            for i in sel:
+                i.setSelected(True)
+            sc.blockSignals(False)
+
+    def _render_items(self, p, r):
+        sc = self.scene()
+        old = sc.backgroundBrush()
+        grid = self.show_grid
+        self.show_grid = False
+        sc.setBackgroundBrush(QBrush(Qt.BrushStyle.NoBrush))
+        sc.render(p, QRectF(0, 0, r.width(), r.height()), r)
+        sc.setBackgroundBrush(old)
+        self.show_grid = grid

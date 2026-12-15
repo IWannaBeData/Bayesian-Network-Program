@@ -1,0 +1,672 @@
+"""Inference engine.
+
+Exact answers come from a junction tree (clique tree) built once per network structure and
+reused for every change of evidence. When a network is too densely connected for exact
+inference within the memory limit, the engine falls back to likelihood-weighted sampling
+and says so in the result.
+"""
+from __future__ import annotations
+
+import heapq
+import math
+
+import numpy as np
+
+from . import definitions as D
+from .model import CHANCE, DECISION, DEF_NOISY, DEF_TABLE, UTILITY, ModelError, Network, Node
+
+
+class TooComplex(Exception):
+    pass
+
+
+class InconsistentEvidence(ModelError):
+    pass
+
+
+def system_memory_bytes() -> int:
+    try:
+        import ctypes
+        import sys
+        if sys.platform == "win32":
+            class MS(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("sullAvailExtendedVirtual", ctypes.c_ulonglong)]
+            st = MS()
+            st.dwLength = ctypes.sizeof(MS)
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st))
+            return int(st.ullTotalPhys)
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemTotal"):
+                    return int(line.split()[1]) * 1024
+    except Exception:       # noqa: BLE001
+        pass
+    return 8 * 1024 ** 3
+
+
+class Result:
+    """Posterior probabilities for every node, plus how they were obtained."""
+
+    def __init__(self):
+        self.marginals: dict[str, np.ndarray] = {}
+        self.log_pe = 0.0             # log probability of the evidence
+        self.method = "exact"         # "exact" | "sampling" | "mixed"
+        self.exact_ids: set[str] = set()
+        self.ess = 0.0                # effective sample size (sampling)
+        self.samples = 0
+        self.error = ""
+        self.treewidth = 0
+        self.total_table = 0
+        self._comp = None
+        self._psi = None
+
+    def __getitem__(self, id):
+        return self.marginals[id]
+
+    def dist(self, net: Network, id: str) -> dict:
+        n = net.nodes[id]
+        return dict(zip(n.state_names, (float(x) for x in self.marginals[id])))
+
+    def family(self, id: str) -> np.ndarray | None:
+        """Joint posterior of a node with its parents, shape (*parent_cards, n). Exact results only."""
+        if self._comp is None or id not in self._comp.family_info:
+            return None
+        return self._comp.family_marginal(self._psi, id)
+
+    def joint(self, ids: list[str]) -> np.ndarray | None:
+        """Joint posterior of nodes that share a clique (e.g. the parents of a utility node)."""
+        if self._comp is None:
+            return None
+        return self._comp.joint_marginal(self._psi, ids)
+
+
+# --------------------------------------------------------------------- compiled junction tree
+
+class Compiled:
+    def __init__(self, net: Network, ids: list[str], max_total: float, decompose: bool = True):
+        self.net = net
+        self.ids = list(ids)
+        self.var_of: dict[str, int] = {}
+        self.card: list[int] = []
+        self.specs = []            # (kind, node_id, raw_vars, extra)
+        self.family_info: dict[str, int] = {}     # node id -> factor index holding its full family
+        self.util_factor: dict[str, int] = {}
+        self.max_total = max_total
+        idset = set(ids)
+        for i in ids:
+            n = net.nodes[i]
+            self.var_of[i] = len(self.card)
+            self.card.append(1 if n.kind == UTILITY else n.n)
+        self.n_node_vars = len(self.card)
+        for i in ids:
+            n = net.nodes[i]
+            v = self.var_of[i]
+            if n.kind == DECISION:
+                self.specs.append(("decision", i, [v], None))
+                continue
+            for p in n.parents:
+                if p not in idset:
+                    raise ModelError("internal: parent missing from compiled set")
+            pv = [self.var_of[p] for p in n.parents]
+            if n.kind == UTILITY:
+                self.util_factor[i] = len(self.specs)
+                self.specs.append(("utility", i, pv + [v], None))
+                continue
+            size = D.cpt_size(net, n)
+            if decompose and n.def_type == DEF_NOISY and len(pv) >= 2 and (len(pv) > 5 or size > 4096):
+                prev = None
+                for k, p in enumerate(pv):
+                    last = k == len(pv) - 1
+                    if last:
+                        acc = v
+                    else:
+                        acc = len(self.card)
+                        self.card.append(n.n)
+                    vars_ = ([p, acc] if prev is None else [prev, p, acc])
+                    self.specs.append(("chain", i, vars_, k))
+                    prev = acc
+            else:
+                if size > D.MAX_FULL_CPT:
+                    raise TooComplex(f"{n.name}: its table alone has {size:,} entries")
+                self.family_info[i] = len(self.specs)
+                self.specs.append(("cpt", i, pv + [v], None))
+        self.nv = len(self.card)
+        self._build_tree()
+        self.arrays = [None] * len(self.specs)
+        self.base = [None] * len(self.cliques)
+        self.param_rev = -1
+
+    # ---- structure
+    def _build_tree(self):
+        nv = self.nv
+        card = self.card
+        adj = [set() for _ in range(nv)]
+        for _, _, vars_, _ in self.specs:
+            for a in vars_:
+                for b in vars_:
+                    if a != b:
+                        adj[a].add(b)
+        logc = [math.log(c) for c in card]
+        use_fill = nv <= 1500
+
+        def score(v):
+            nb = adj[v]
+            w = logc[v] + sum(logc[u] for u in nb)
+            if not use_fill:
+                return (w, len(nb))
+            fill = 0
+            nbl = list(nb)
+            for i in range(len(nbl)):
+                ai = adj[nbl[i]]
+                for j in range(i + 1, len(nbl)):
+                    if nbl[j] not in ai:
+                        fill += 1
+            return (fill, w)
+
+        stamp = [0] * nv
+        heap = [(score(v), 0, v) for v in range(nv)]
+        heapq.heapify(heap)
+        alive = [True] * nv
+        order, nb_at = [], {}
+        total = 0.0
+        max_w = 0.0
+        while heap:
+            sc, st, v = heapq.heappop(heap)
+            if not alive[v] or st != stamp[v]:
+                continue
+            cur = score(v)
+            if cur > sc:
+                stamp[v] += 1
+                heapq.heappush(heap, (cur, stamp[v], v))
+                continue
+            nb = adj[v]
+            w = logc[v] + sum(logc[u] for u in nb)
+            max_w = max(max_w, w)
+            total += math.exp(w)
+            if total > self.max_total:
+                raise TooComplex(f"exact inference would need tables with more than {self.max_total:,.0f} entries")
+            alive[v] = False
+            order.append(v)
+            nb_at[v] = set(nb)
+            nbl = list(nb)
+            for i in range(len(nbl)):
+                a = nbl[i]
+                adj[a].discard(v)
+                for j in range(i + 1, len(nbl)):
+                    b = nbl[j]
+                    if b not in adj[a]:
+                        adj[a].add(b)
+                        adj[b].add(a)
+            for u in nbl:
+                stamp[u] += 1
+                heapq.heappush(heap, (score(u), stamp[u], u))
+        pos = {v: i for i, v in enumerate(order)}
+        self.pos = pos
+        cliques, parent, clique_of = [], [], {}
+        for v in reversed(order):
+            nb = nb_at[v]
+            if not nb:
+                cliques.append({v})
+                parent.append(-1)
+                clique_of[v] = len(cliques) - 1
+            else:
+                j = min(nb, key=pos.__getitem__)
+                k = clique_of[j]
+                if len(cliques[k]) == len(nb):
+                    cliques[k].add(v)
+                    clique_of[v] = k
+                else:
+                    cliques.append(nb | {v})
+                    parent.append(k)
+                    clique_of[v] = len(cliques) - 1
+        self.cliques = [tuple(sorted(c)) for c in cliques]
+        self.parent = parent
+        nc = len(self.cliques)
+        self.shape = [tuple(card[v] for v in c) for c in self.cliques]
+        self.size = [int(np.prod(s)) for s in self.shape]
+        self.total_table = int(sum(self.size))
+        self.treewidth = max((len(c) for c in self.cliques), default=1) - 1
+        # factor placement
+        self.factor_clique, self.factor_perm, self.factor_shape = [], [], []
+        self.clique_factors = [[] for _ in range(nc)]
+        for fi, (_, _, vars_, _) in enumerate(self.specs):
+            first = min(vars_, key=pos.__getitem__)
+            c = clique_of[first]
+            perm = sorted(range(len(vars_)), key=lambda i: vars_[i])
+            svars = [vars_[i] for i in perm]
+            cpos = {v: i for i, v in enumerate(self.cliques[c])}
+            shp = [1] * len(self.cliques[c])
+            for v in svars:
+                shp[cpos[v]] = card[v]
+            self.factor_clique.append(c)
+            self.factor_perm.append(perm)
+            self.factor_shape.append(tuple(shp))
+            self.clique_factors[c].append(fi)
+        # smallest clique for each variable
+        self.var_clique = [-1] * nv
+        best = [math.inf] * nv
+        for ci, c in enumerate(self.cliques):
+            for v in c:
+                if self.size[ci] < best[v]:
+                    best[v] = self.size[ci]
+                    self.var_clique[v] = ci
+        self.var_axis = [self.cliques[self.var_clique[v]].index(v) for v in range(nv)]
+        self.var_shape = []
+        for v in range(nv):
+            shp = [1] * len(self.cliques[self.var_clique[v]])
+            shp[self.var_axis[v]] = card[v]
+            self.var_shape.append(tuple(shp))
+        # separators
+        self.sum_axes = [()] * nc           # axes of clique c summed out to reach its separator with parent
+        self.shape_in_parent = [()] * nc
+        self.parent_sum_axes = [()] * nc    # axes of the parent summed out to reach the same separator
+        self.shape_in_self = [()] * nc
+        self.sep = [()] * nc
+        for c in range(nc):
+            p = parent[c]
+            if p < 0:
+                continue
+            pc = set(self.cliques[p])
+            cc = self.cliques[c]
+            sep = tuple(v for v in cc if v in pc)
+            self.sep[c] = sep
+            sset = set(sep)
+            self.sum_axes[c] = tuple(i for i, v in enumerate(cc) if v not in sset)
+            self.parent_sum_axes[c] = tuple(i for i, v in enumerate(self.cliques[p]) if v not in sset)
+            self.shape_in_parent[c] = tuple(card[v] if v in sset else 1 for v in self.cliques[p])
+            self.shape_in_self[c] = tuple(card[v] if v in sset else 1 for v in cc)
+
+    # ---- numbers
+    def factor_array(self, fi: int, node: Node | None = None) -> np.ndarray:
+        kind, nid, vars_, extra = self.specs[fi]
+        n = node if node is not None else self.net.nodes[nid]
+        if kind == "cpt":
+            raw = D.full_cpt(self.net, n) if node is None else \
+                D.cond_dist(self.net, n, D.all_configs(D.parent_cards(self.net, n))).reshape(
+                    D.parent_cards(self.net, n) + (n.n,))
+        elif kind == "decision":
+            raw = np.full(n.n, 1.0 / n.n)
+        elif kind == "utility":
+            raw = np.ones(D.parent_cards(self.net, n) + (1,))
+        else:
+            raw = self._chain(n)[extra]
+        return np.transpose(raw, self.factor_perm[fi])
+
+    def _chain(self, n: Node):
+        cache = getattr(n, "_chain_cache", None)
+        if cache is not None and cache[0] == self.net.param_rev and cache[2] is n.noisy:
+            return cache[1]
+        ch = D.noisy_chain(self.net, n)
+        n._chain_cache = (self.net.param_rev, ch, n.noisy)
+        return ch
+
+    def load_params(self):
+        if self.param_rev == self.net.param_rev:
+            return
+        for fi in range(len(self.specs)):
+            self.arrays[fi] = self.factor_array(fi)
+        for c in range(len(self.cliques)):
+            self.base[c] = self._potential(c, None)
+        self.param_rev = self.net.param_rev
+
+    def _potential(self, c: int, overrides) -> np.ndarray:
+        psi = np.ones(self.shape[c])
+        for fi in self.clique_factors[c]:
+            arr = self.arrays[fi] if not overrides or fi not in overrides else overrides[fi]
+            psi = psi * arr.reshape(self.factor_shape[fi])
+        return psi
+
+    # ---- evidence handling
+    def evidence_inputs(self, evidence: dict):
+        """Likelihood vector per variable and factor overrides for interventions."""
+        like, overrides = {}, {}
+        net = self.net
+        for nid, ev in evidence.items():
+            if nid not in self.var_of:
+                continue
+            n = net.nodes[nid]
+            v = self.var_of[nid]
+            kind = ev.get("kind", "hard")
+            if kind == "soft":
+                vec = np.array(ev["likelihood"], dtype=float)
+                if len(vec) != n.n:
+                    continue
+                like[v] = vec
+                continue
+            try:
+                si = n.state_index(ev.get("state"))
+            except ModelError:
+                continue
+            vec = np.zeros(n.n)
+            vec[si] = 1.0
+            like[v] = vec
+            if kind == "do" and n.kind == CHANCE:
+                for fi, (fk, fid, vars_, extra) in enumerate(self.specs):
+                    if fid != nid or fk not in ("cpt", "chain"):
+                        continue
+                    if vars_[-1] != v:        # earlier links of a noisy chain: leave as they are
+                        continue
+                    shp = [self.card[x] for x in vars_]
+                    raw = np.zeros(shp)
+                    raw[..., si] = 1.0
+                    overrides[fi] = np.transpose(raw, self.factor_perm[fi])
+        return like, overrides
+
+    def node_overrides(self, nodes: dict[str, Node]) -> dict:
+        """Factor overrides that replace the definitions of some nodes (uncertainty runs)."""
+        out = {}
+        for fi, (fk, fid, _, _) in enumerate(self.specs):
+            if fid in nodes and fk in ("cpt", "chain"):
+                if fk == "chain":
+                    nodes[fid]._chain_cache = None
+                out[fi] = self.factor_array(fi, nodes[fid])
+        return out
+
+    # ---- propagation
+    def propagate(self, like: dict, overrides=None, mode: str = "sum"):
+        self.load_params()
+        nc = len(self.cliques)
+        psi = [None] * nc
+        touched = set()
+        if overrides:
+            for fi in overrides:
+                touched.add(self.factor_clique[fi])
+        by_clique = {}
+        for v, vec in like.items():
+            by_clique.setdefault(self.var_clique[v], []).append(v)
+        for c in range(nc):
+            p = self._potential(c, overrides) if c in touched else self.base[c].copy()
+            for v in by_clique.get(c, ()):
+                p *= like[v].reshape(self.var_shape[v])
+            psi[c] = p
+        up = [None] * nc
+        logz = 0.0
+        reduce_ = np.sum if mode == "sum" else np.max
+        parent = self.parent
+        for c in range(nc - 1, -1, -1):
+            p = parent[c]
+            if p < 0:
+                s = float(psi[c].sum() if mode == "sum" else psi[c].max())
+                if not s > 0:
+                    raise InconsistentEvidence("The evidence is impossible under this network "
+                                               "(its probability is zero).")
+                logz += math.log(s)
+                continue
+            m = reduce_(psi[c], axis=self.sum_axes[c]) if self.sum_axes[c] else psi[c].copy()
+            s = float(m.sum())
+            if not s > 0:
+                raise InconsistentEvidence("The evidence is impossible under this network "
+                                           "(its probability is zero).")
+            m = m / s
+            logz += math.log(s)
+            up[c] = m
+            psi[p] *= m.reshape(self.shape_in_parent[c])
+        if mode != "sum":
+            return psi, logz
+        for c in range(nc):
+            p = parent[c]
+            if p < 0:
+                continue
+            down = psi[p].sum(axis=self.parent_sum_axes[c]) if self.parent_sum_axes[c] else psi[p]
+            with np.errstate(divide="ignore", invalid="ignore"):
+                down = np.where(up[c] > 0, down / up[c], 0.0)
+            ds = down.sum()
+            if ds > 0:
+                down = down / ds
+            psi[c] *= down.reshape(self.shape_in_self[c])
+        return psi, logz
+
+    def var_marginal(self, psi, v: int) -> np.ndarray:
+        b = psi[self.var_clique[v]]
+        ax = self.var_axis[v]
+        axes = tuple(i for i in range(b.ndim) if i != ax)
+        m = b.sum(axis=axes) if axes else b.copy()
+        s = m.sum()
+        return m / s if s > 0 else np.full(len(m), 1.0 / len(m))
+
+    def family_marginal(self, psi, nid: str) -> np.ndarray:
+        fi = self.family_info[nid]
+        return self._factor_marginal(psi, fi)
+
+    def _factor_marginal(self, psi, fi: int) -> np.ndarray:
+        c = self.factor_clique[fi]
+        vars_ = self.specs[fi][2]
+        vs = set(vars_)
+        b = psi[c]
+        axes = tuple(i for i, v in enumerate(self.cliques[c]) if v not in vs)
+        m = b.sum(axis=axes) if axes else b
+        s = m.sum()
+        if s > 0:
+            m = m / s
+        # m is in sorted var order; return in (parents..., node) order
+        inv = np.argsort(self.factor_perm[fi])
+        return np.transpose(m, inv)
+
+    def joint_marginal(self, psi, ids: list[str]):
+        want = [self.var_of[i] for i in ids]
+        ws = set(want)
+        for ci, c in enumerate(self.cliques):
+            if ws.issubset(c):
+                axes = tuple(i for i, v in enumerate(c) if v not in ws)
+                m = psi[ci].sum(axis=axes) if axes else psi[ci]
+                s = m.sum()
+                m = m / s if s > 0 else m
+                kept = [v for v in c if v in ws]
+                return np.transpose(m, [kept.index(v) for v in want])
+        return None
+
+    def utility_parent_joint(self, psi, uid: str) -> np.ndarray:
+        m = self._factor_marginal(psi, self.util_factor[uid])
+        return m[..., 0]
+
+    def decode_max(self, psi) -> dict[int, int]:
+        """After a max-collect pass: the most probable joint assignment."""
+        assign = {}
+        for c in range(len(self.cliques)):
+            cv = self.cliques[c]
+            idx = tuple(assign[v] if v in assign else slice(None) for v in cv)
+            sub = psi[c][idx]
+            free = [v for v in cv if v not in assign]
+            if not free:
+                continue
+            flat = int(np.argmax(sub))
+            for v, i in zip(free, np.unravel_index(flat, sub.shape)):
+                assign[v] = int(i)
+        return assign
+
+
+# --------------------------------------------------------------------- engine
+
+class Engine:
+    def __init__(self, net: Network):
+        self.net = net
+        self._comp = None
+        self._comp_key = None
+        self._sub = {}
+        self._last = None
+        self._last_key = None
+        self.sample_count = 20000
+        self.rng = np.random.default_rng(12345)
+
+    @property
+    def max_total(self) -> float:
+        frac = float(self.net.settings.get("memory_fraction", 0.5))
+        return max(1e6, system_memory_bytes() * frac / 32.0)     # ~4 arrays of 8-byte floats
+
+    def compiled(self):
+        """The junction tree for the whole network, or None when it is too complex."""
+        key = (self.net.struct_rev, round(self.max_total))
+        if self._comp_key != key:
+            self._comp_key = key
+            self._sub = {}
+            try:
+                self._comp = Compiled(self.net, self.net.topological_order(), self.max_total)
+                self.too_complex = ""
+            except TooComplex as e:
+                self._comp = None
+                self.too_complex = str(e)
+        return self._comp
+
+    def compiled_for(self, keep: set[str]):
+        """Junction tree for the part of the network that matters for `keep` (they and their ancestors)."""
+        ids = set(keep) | self.net.ancestors(keep)
+        key = frozenset(ids)
+        if key not in self._sub:
+            order = [i for i in self.net.topological_order() if i in ids]
+            try:
+                self._sub[key] = Compiled(self.net, order, self.max_total)
+            except TooComplex:
+                self._sub[key] = None
+            if len(self._sub) > 8:
+                self._sub.pop(next(iter(self._sub)))
+        return self._sub[key]
+
+    # ---- main entry
+    def infer(self, evidence: dict | None = None, node_overrides: dict | None = None,
+              targets: set | None = None, samples: int | None = None) -> Result:
+        net = self.net
+        ev = net.evidence if evidence is None else evidence
+        cache_key = None
+        if evidence is None and node_overrides is None and targets is None and samples is None:
+            cache_key = (net.struct_rev, net.param_rev, net.evid_rev)
+            if self._last_key == cache_key:
+                return self._last
+        res = Result()
+        comp = self.compiled()
+        try:
+            if comp is not None:
+                self._exact(comp, ev, node_overrides, res)
+                res.method = "exact"
+                res.exact_ids = set(net.nodes)
+            else:
+                tg = set(targets or ()) | {n.id for n in net.nodes.values() if n.target}
+                sub = None
+                if tg:
+                    sub = self.compiled_for(tg | set(ev))
+                self._sample(ev, node_overrides, res, samples or self.sample_count)
+                res.method = "sampling"
+                if sub is not None:
+                    r2 = Result()
+                    self._exact(sub, ev, node_overrides, r2)
+                    res.marginals.update(r2.marginals)
+                    res.exact_ids = set(r2.marginals)
+                    res.log_pe = r2.log_pe
+                    res._comp, res._psi = r2._comp, r2._psi
+                    res.treewidth, res.total_table = r2.treewidth, r2.total_table
+                    res.method = "mixed"
+        except InconsistentEvidence as e:
+            res.error = str(e)
+            for n in net.nodes.values():
+                if n.kind != UTILITY:
+                    res.marginals[n.id] = np.full(n.n, np.nan)
+        if cache_key is not None:
+            self._last, self._last_key = res, cache_key
+        return res
+
+    def _exact(self, comp: Compiled, ev, node_overrides, res: Result):
+        like, overrides = comp.evidence_inputs(ev)
+        if node_overrides:
+            overrides = {**comp.node_overrides(node_overrides), **overrides}
+        psi, logz = comp.propagate(like, overrides)
+        for nid in comp.ids:
+            n = self.net.nodes[nid]
+            if n.kind == UTILITY:
+                continue
+            res.marginals[nid] = comp.var_marginal(psi, comp.var_of[nid])
+        res.log_pe = logz
+        res._comp, res._psi = comp, psi
+        res.treewidth, res.total_table = comp.treewidth, comp.total_table
+
+    # ---- sampling
+    def _sample(self, ev, node_overrides, res: Result, m: int):
+        net = self.net
+        rng = self.rng
+        order = net.topological_order()
+        S = {}
+        logw = np.zeros(m)
+        for nid in order:
+            n = net.nodes[nid]
+            if n.kind == UTILITY:
+                continue
+            e = ev.get(nid)
+            src = node_overrides.get(nid, n) if node_overrides else n
+            if n.kind == DECISION:
+                P = np.full((m, n.n), 1.0 / n.n)
+            else:
+                cfg = np.stack([S[p] for p in n.parents], axis=1) if n.parents else np.zeros((m, 0), dtype=np.int64)
+                P = D.cond_dist(net, src, cfg)
+            if e is not None:
+                kind = e.get("kind", "hard")
+                if kind == "soft":
+                    lam = np.array(e["likelihood"], dtype=float)
+                    Q = P * lam
+                    s = Q.sum(axis=1)
+                    with np.errstate(divide="ignore"):
+                        logw += np.log(s)
+                    P = Q / np.maximum(s, 1e-300)[:, None]
+                else:
+                    si = n.state_index(e["state"])
+                    S[nid] = np.full(m, si, dtype=np.int64)
+                    if kind != "do":
+                        with np.errstate(divide="ignore"):
+                            logw += np.log(P[:, si])
+                    continue
+            c = np.cumsum(P, axis=1)
+            u = rng.random(m) * c[:, -1]
+            S[nid] = np.minimum((u[:, None] > c).sum(axis=1), n.n - 1).astype(np.int64)
+        mx = logw.max()
+        if not np.isfinite(mx):
+            raise InconsistentEvidence("The evidence is impossible (or too unlikely to sample) under this network.")
+        w = np.exp(logw - mx)
+        sw = w.sum()
+        res.log_pe = float(mx + math.log(sw / m))
+        res.ess = float(sw * sw / (w * w).sum())
+        res.samples = m
+        for nid, s in S.items():
+            n = net.nodes[nid]
+            res.marginals[nid] = np.bincount(s, weights=w, minlength=n.n) / sw
+        res._samples = (S, w)
+
+    def sample_cases(self, m: int, rng=None) -> dict[str, np.ndarray]:
+        """Forward-sample complete cases (no evidence)."""
+        net = self.net
+        rng = rng or self.rng
+        S = {}
+        for nid in net.topological_order():
+            n = net.nodes[nid]
+            if n.kind == UTILITY:
+                continue
+            if n.kind == DECISION:
+                S[nid] = rng.integers(0, n.n, m)
+                continue
+            cfg = np.stack([S[p] for p in n.parents], axis=1) if n.parents else np.zeros((m, 0), dtype=np.int64)
+            P = D.cond_dist(net, n, cfg)
+            c = np.cumsum(P, axis=1)
+            u = rng.random(m) * c[:, -1]
+            S[nid] = np.minimum((u[:, None] > c).sum(axis=1), n.n - 1).astype(np.int64)
+        return S
+
+    # ---- most probable explanation
+    def mpe(self, evidence: dict | None = None):
+        """Most likely joint state of all nodes given the evidence -> ({node: state}, log probability)."""
+        net = self.net
+        ev = net.evidence if evidence is None else evidence
+        comp = self.compiled()
+        if comp is None:
+            raise ModelError("The most probable explanation needs exact inference, "
+                             "and this network is too densely connected for it.")
+        # utility variables have one state; aux variables are maximized too (they are deterministic links)
+        like, overrides = comp.evidence_inputs(ev)
+        psi, logz = comp.propagate(like, overrides, mode="max")
+        assign = comp.decode_max(psi)
+        out = {}
+        for nid in comp.ids:
+            n = net.nodes[nid]
+            if n.kind == UTILITY:
+                continue
+            out[nid] = n.states[assign[comp.var_of[nid]]].name
+        return out, logz

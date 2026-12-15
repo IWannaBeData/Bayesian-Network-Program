@@ -1,0 +1,1433 @@
+"""A network as an Excel workbook, in and out.
+
+Every node, connection, number and source sits on a plain sheet with one row per thing, so a workbook can be written by
+hand (or by another program), dropped on the window and become a network, and a network can be handed to someone who
+only has Excel. The sheets:
+
+  Read me          what each sheet is for (ignored when read)
+  Network          name, description and notes of the whole network
+  Nodes            one row per node
+  Connections      one row per arrow (From, To); may also carry studies, one row per study
+  Sources          one row per study or other source, filed under a node or under an arrow (From + To)
+  Probabilities    one row per number of a table
+  Model numbers    the numbers of nodes defined by independent causes or by risk factors
+  Files            pictures and files; the files themselves sit in a folder next to the workbook
+  Program data     things with no column of their own (colors, sizes, notes on the canvas, saved scenarios)
+
+Only Connections is needed: two columns, From and To, already make a web. Columns are found by their header, in any
+order; a header the program does not know becomes a field of your own on that node or arrow."""
+from __future__ import annotations
+
+import json
+import mimetypes
+import os
+import re
+
+import numpy as np
+
+from ..core import definitions as D
+from ..core import measures as M
+from ..core.model import (CHANCE, DECISION, DEF_EFFECTS, DEF_EXPR, DEF_NOISY, DEF_TABLE, RELATIONS, STATUSES, UTILITY,
+                          Attachment, Case, ModelError, Network, Source, TextBox, slugify, unique_id)
+from . import tabular as TB
+
+EMBED_LIMIT = 25 * 1024 * 1024
+FORMAT_MARK = "dwm-excel 1"
+
+# (key, header written, width, other headers understood)
+NODE_COLS = [
+    ("name", "Node", 28, ("name", "node name", "variable", "title")),
+    ("id", "ID", 18, ("identifier", "node id")),
+    ("section", "Section", 22, ("submodel", "group", "module", "category")),
+    ("kind", "Kind", 11, ("type", "node type")),
+    ("states", "States", 22, ("state", "levels", "outcomes")),
+    ("numbers", "State numbers", 20, ("numbers", "ranges", "state values")),
+    ("scale", "States form a scale", 11, ("ordered", "scale")),
+    ("defined", "Defined by", 19, ("definition",)),
+    ("baseline", "Baseline chance", 14, ("baseline", "prior", "prevalence", "base rate", "starting chance", "probability")),
+    ("equation", "Equation", 46, ("formula", "expression", "regression")),
+    ("description", "Description", 40, ()),
+    ("notes", "Notes", 40, ()),
+    ("tags", "Tags", 20, ()),
+    ("status", "Status", 14, ()),
+    ("grade", "Evidence grade", 14, ("grade",)),
+    ("code", "Code", 12, ("icd 10", "icd10", "classification code")),
+    ("target", "Target", 9, ()),
+    ("x", "X", 8, ()),
+    ("y", "Y", 8, ()),
+    ("color", "Color", 10, ("colour",)),
+]
+SOURCE_FIELDS = [
+    ("citation", "Citation", 46, ("reference", "paper", "study")),
+    ("paper_id", "Paper ID", 12, ()),
+    ("doi", "DOI", 20, ()),
+    ("pmid", "PMID", 11, ()),
+    ("url", "Link", 26, ("url", "web address")),
+    ("year", "Year", 7, ()),
+    ("study_type", "Study type", 16, ("design",)),
+    ("measure", "Measure", 13, ("measure type",)),
+    ("value", "Value", 10, ("reported value",)),
+    ("ci_low", "95% low", 9, ("95% ci low", "ci low", "lower", "low")),
+    ("ci_high", "95% high", 9, ("95% ci high", "ci high", "upper", "high")),
+    ("p_value", "p", 8, ("p value", "p-value")),
+    ("adjustment", "Adjusted for", 24, ("adjustment",)),
+    ("comparator", "Comparator", 18, ()),
+    ("population", "Population", 26, ()),
+    ("n", "N", 9, ("sample size",)),
+    ("followup", "Follow-up", 12, ("follow up",)),
+    ("location", "Where in the paper", 20, ("where in paper", "where", "location")),
+    ("quote", "Quote", 50, ("verbatim excerpt", "excerpt")),
+    ("src_notes", "Source notes", 30, ("extraction notes",)),
+    ("src_used", "Used in the model", 10, ("numbers come from this",)),
+    ("files", "Files", 26, ("pictures", "figures", "attachments")),
+    ("row_id", "Row ID", 10, ("association id",)),
+    ("uid", "Source ID", 12, ()),
+]
+CONN_COLS = [
+    ("from", "From", 26, ("parent", "cause", "exposure", "condition a", "condition a given", "given", "from node")),
+    ("to", "To", 26, ("child", "effect", "outcome", "condition b", "condition b outcome", "to node")),
+    ("used", "Used in calculation", 12, ("used", "in calculation", "use in the calculation")),
+    ("relation", "Relationship", 22, ("relation", "how they relate")),
+    ("description", "Description", 40, ()),
+    ("label", "Label", 16, ("arrow label",)),
+    ("notes", "Notes", 36, ()),
+    ("tags", "Tags", 18, ()),
+    ("status", "Status", 14, ()),
+    ("grade", "Evidence grade", 14, ("grade",)),
+    ("color", "Line color", 10, ("line colour",)),
+    ("width", "Line width", 9, ()),
+    ("style", "Line style", 9, ()),
+]
+QUICK_COLS = [      # read on the Connections sheet, never written there
+    ("q_kind", "Model: ratio kind", 0, ("ratio kind", "ratio type")),
+    ("q_ratio", "Model: ratio", 0, ("ratio", "model ratio")),
+    ("q_lo", "Model: ratio 95% low", 0, ("ratio 95% low", "ratio low", "model: 95% low", "model: low", "model ratio low")),
+    ("q_hi", "Model: ratio 95% high", 0, ("ratio 95% high", "ratio high", "model: 95% high", "model: high", "model ratio high")),
+    ("q_alone", "Model: chance alone", 0, ("chance alone", "strength alone")),
+]
+SOURCE_ABOUT = [
+    ("node", "Node", 26, ("about node", "about")),
+    ("from", "From", 24, ("parent", "condition a", "condition a given")),
+    ("to", "To", 24, ("child", "condition b", "condition b outcome")),
+    ("about_section", "Section", 20, ("submodel",)),
+]
+PROB_COLS = [
+    ("node", "Node", 26, ()),
+    ("when", "When", 44, ("given", "condition", "situation", "parents")),
+    ("state", "State", 16, ()),
+    ("p", "Probability", 12, ("chance", "p", "value")),
+    ("lo", "95% low", 9, ("low", "lower")),
+    ("hi", "95% high", 9, ("high", "upper")),
+    ("source", "Source ID", 12, ("source",)),
+]
+MODEL_COLS = [
+    ("node", "Node", 26, ()),
+    ("what", "What", 20, ("kind", "number")),
+    ("parent", "Parent", 24, ("from", "cause", "factor")),
+    ("level", "Parent level", 16, ("level", "from level", "parent state")),
+    ("ref", "Compared with", 16, ("reference", "reference level")),
+    ("state", "State", 14, ("outcome state", "to state")),
+    ("value", "Value", 11, ()),
+    ("lo", "95% low", 9, ("low", "lower")),
+    ("hi", "95% high", 9, ("high", "upper")),
+]
+FILE_COLS = [
+    ("file", "File", 34, ("file name", "path", "picture")),
+    ("node", "Node", 24, ()),
+    ("from", "From", 22, ()),
+    ("to", "To", 22, ()),
+    ("about_section", "Section", 20, ("submodel",)),
+    ("source", "Source ID", 12, ("source",)),
+    ("caption", "Caption", 44, ()),
+    ("shown", "Shown as", 24, ("name", "title")),
+    ("embed", "Copy into the network", 12, ("embed", "embedded", "copy")),
+]
+SHEET_NAMES = {
+    "nodes": ("nodes", "node", "variables"),
+    "connections": ("connections", "connection", "arrows", "arcs", "edges", "links", "relationships", "associations"),
+    "sources": ("sources", "source", "studies", "evidence", "references", "papers", "provenance"),
+    "probabilities": ("probabilities", "probability", "tables", "cpt", "cpts"),
+    "model": ("model numbers", "model", "effects", "ratios"),
+    "files": ("files", "figures", "attachments", "pictures"),
+    "network": ("network", "about"),
+    "program": ("program data",),
+}
+WHAT_WORDS = {"baseline": ("baseline chance", "baseline", "baseline risk"),
+              "background": ("background chance", "background", "leak"),
+              "or": ("odds ratio", "or"),
+              "rr": ("relative risk", "rr", "hr", "risk ratio", "hazard ratio"),
+              "alone": ("chance alone", "strength", "cause alone")}
+DEFINED_WORDS = {DEF_TABLE: ("table", "", "probabilities"),
+                 DEF_NOISY: ("independent causes", "causes", "noisy", "noisy or", "noisy max", "noisy-or"),
+                 DEF_EFFECTS: ("risk factors", "ratios", "effects", "odds ratios", "relative risks"),
+                 DEF_EXPR: ("equation", "formula", "expression", "regression")}
+DEFINED_LABEL = {DEF_TABLE: "table", DEF_NOISY: "independent causes", DEF_EFFECTS: "risk factors", DEF_EXPR: "equation"}
+KIND_WORDS = {CHANCE: ("chance", "", "uncertain", "variable", "node"), DECISION: ("decision", "choice"),
+              UTILITY: ("utility", "score", "payoff")}
+
+
+# ------------------------------------------------------------------ small readers
+
+def _norm(text) -> str:
+    """A header or a name reduced to what matters for matching: lower case, letters and digits, single spaces."""
+    return " ".join(re.sub(r"[^a-z0-9%+]+", " ", str(text or "").lower()).split())
+
+
+def _yes(text, default=None):
+    t = _norm(text)
+    if t in ("yes", "y", "true", "1", "x", "used", "on"):
+        return True
+    if t in ("no", "n", "false", "0", "reference", "reference only", "off", "not used"):
+        return False
+    return default
+
+
+def _items(text) -> list[str]:
+    """'a; b; c' (or one per line; commas when there is no semicolon) -> ['a', 'b', 'c']."""
+    t = str(text or "").strip()
+    if not t:
+        return []
+    parts = re.split(r"[;\n]+", t) if re.search(r"[;\n]", t) else t.split(",")
+    return [p.strip() for p in parts if p.strip()]
+
+
+def _num(text):
+    t = str(text or "").strip()
+    return M.parse_number(t) if t else None
+
+
+def _prob(text):
+    t = str(text or "").strip()
+    if not t:
+        return None
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)\s*", t)
+    if m and float(m.group(2)) > 0:
+        return float(m.group(1)) / float(m.group(2))
+    v = M.parse_probability(t)
+    return v if v is not None and 0 <= v <= 1 else None
+
+
+def _n(v) -> str | float:
+    """A number for a cell: short, and still the same number when read back."""
+    if v is None:
+        return ""
+    v = float(v)
+    if v != v:
+        return ""
+    r = float(f"{v:.15g}")
+    return int(r) if r == int(r) and abs(r) < 1e15 else r
+
+
+class _Table:
+    """One sheet read as a header and rows, with columns found by what their header means."""
+
+    def __init__(self, header, rows, cols):
+        self.rows = rows
+        self.index: dict[str, int] = {}
+        self.extra: list[tuple[int, str]] = []          # columns the program has no name for
+        known = {}
+        for key, title, _w, aliases in cols:
+            for a in (title,) + tuple(aliases):
+                known.setdefault(_norm(a), key)
+        for i, h in enumerate(header):
+            k = known.get(_norm(h))
+            if k is not None and k not in self.index:
+                self.index[k] = i
+            elif str(h).strip():
+                self.extra.append((i, str(h).strip()))
+
+    def has(self, key) -> bool:
+        return key in self.index
+
+    def get(self, row, key) -> str:
+        i = self.index.get(key)
+        return str(row[i]).strip() if i is not None and i < len(row) else ""
+
+
+class Report:
+    """What an import did and what it could not place."""
+
+    def __init__(self):
+        self.counts: dict[str, int] = {}
+        self.notes: list[str] = []
+        self._seen: dict[str, int] = {}
+        self.plain_nodes = 0          # nodes made from names when the workbook has no Nodes sheet
+
+    def add(self, what: str, k: int = 1):
+        self.counts[what] = self.counts.get(what, 0) + k
+
+    def note(self, text: str, group: str | None = None):
+        """Record a problem. Notes of one group are counted and shown once with an example."""
+        if group is None:
+            self.notes.append(text)
+            return
+        if group not in self._seen:
+            self._seen[group] = 0
+            self.notes.append((group, text))
+        self._seen[group] += 1
+
+    def lines(self) -> list[str]:
+        out = []
+        for n in self.notes:
+            if isinstance(n, tuple):
+                group, text = n
+                k = self._seen[group]
+                out.append(text if k == 1 else f"{text} (and {k - 1} more like it)")
+            else:
+                out.append(n)
+        return out
+
+    def summary(self) -> str:
+        order = ["nodes", "connections", "sources", "numbers", "files"]
+        parts = [f"{self.counts[k]} {k if self.counts[k] != 1 else k[:-1]}" for k in order if self.counts.get(k)]
+        return ", ".join(parts) if parts else "nothing"
+
+
+# ------------------------------------------------------------------ writing
+
+README = [
+    ("{title}", TB.STYLE_TITLE),
+    ("Written by Open Source Bayesian Network. Every sheet is a plain table: one row per thing, the first row names the columns. "
+     "Change it, add rows, save, then drop the workbook on the program's window (or use File > Open) and it becomes a network again.", TB.STYLE_WRAP),
+    ("", None),
+    ("The sheets", TB.STYLE_KEY),
+    ("Network: the name, description and notes of the whole network.", TB.STYLE_WRAP),
+    ("Nodes: one row per node. Only the Node column is needed. States are separated by semicolons (yes; no). "
+     "Section puts the node in a submodel; write Outer / Inner for one inside another. State numbers gives each state "
+     "a value or a range (0 to 10; 10 to 50), which an equation needs. Baseline chance is the chance of the first state "
+     "of a node without parents. Equation holds a regression or any other formula, for example "
+     "logistic(-3.5 + 2.4*late_delivery + 0.012*distance); the names in it are the IDs of the parents.", TB.STYLE_WRAP),
+    ("Connections: one row per arrow, From one node To another. Used in calculation = no keeps the arrow for reference: "
+     "it holds studies and changes no result. Relationship says in words how the two relate.", TB.STYLE_WRAP),
+    ("Sources: where the information comes from, one row per study. Fill Node for a study about one node, "
+     "From and To for a study about the link between two, or Section for one about a whole section. Several rows may "
+     "name the same node or the same pair, and one study may be repeated on several rows to file it in several places. "
+     "Values are kept exactly as typed.", TB.STYLE_WRAP),
+    ("Probabilities: the numbers of each table, one row per number. When names the situation (Rain = yes; Rush hour = no) "
+     "and is left empty for a node without parents. A parent that is not named stands for all of its states. "
+     "Leave the last state of a node out and it gets what is left over to 1. 20%, 0.2 and 1/5 all work.", TB.STYLE_WRAP),
+    ("Model numbers: for nodes defined by independent causes or by risk factors, their baseline and one number per parent.", TB.STYLE_WRAP),
+    ("Files: pictures and files that belong to a node, an arrow, a section or one of their studies (Source ID). "
+     "The files themselves are in the folder next to this workbook, named like the workbook with the word files; "
+     "a full path works too.", TB.STYLE_WRAP),
+    ("Program data: settings the other sheets have no column for. Leave it as it is, or delete the sheet.", TB.STYLE_WRAP),
+    ("", None),
+    ("Starting from nothing", TB.STYLE_KEY),
+    ("A workbook with one sheet and two columns, From and To, is enough: the nodes are made from the names and every row "
+     "becomes an arrow. Add Citation, Measure, Value, 95% low and 95% high to those rows and each row also becomes a study "
+     "on its arrow. Columns are found by their header, in any order.", TB.STYLE_WRAP),
+    ("A column the program does not know (for example Reviewer) is kept as a field of your own on that node or arrow.", TB.STYLE_WRAP),
+    ("", None),
+    ("Words the program understands", TB.STYLE_KEY),
+    ("Kind: chance, decision, utility.   Defined by: table, independent causes, risk factors, equation.", TB.STYLE_WRAP),
+    ("Model numbers, What: baseline chance, background chance, odds ratio, relative risk, chance alone.", TB.STYLE_WRAP),
+    ("Yes or no columns: yes, no.   Lists (states, tags, files): separated by semicolons.", TB.STYLE_WRAP),
+]
+
+
+def _section_path(net: Network, sid: str) -> str:
+    names = []
+    seen = set()
+    while sid and sid in net.submodels and sid not in seen:
+        seen.add(sid)
+        names.append(net.submodels[sid].name)
+        sid = net.submodels[sid].parent
+    return " / ".join(reversed(names))
+
+
+def _state_numbers(n) -> str:
+    out = []
+    any_ = False
+    for s in n.states:
+        if s.lo is not None and s.hi is not None:
+            out.append(f"{_n(s.lo)} to {_n(s.hi)}")
+            any_ = True
+        elif s.value is not None:
+            out.append(str(_n(s.value)))
+            any_ = True
+        else:
+            out.append("")
+    return "; ".join(out) if any_ else ""
+
+
+def _when(net: Network, parents, idx) -> str:
+    return "; ".join(f"{net.nodes[p].name} = {net.nodes[p].states[i].name}" for p, i in zip(parents, idx))
+
+
+def _source_row(s: Source, files: str = "") -> dict:
+    return {"citation": s.citation, "paper_id": s.paper_id, "doi": s.doi, "pmid": s.pmid, "url": s.url, "year": s.year,
+            "study_type": s.study_type, "measure": s.measure, "value": s.value, "ci_low": s.ci_low, "ci_high": s.ci_high,
+            "p_value": s.p_value, "adjustment": s.adjustment, "comparator": s.comparator, "population": s.population,
+            "n": s.n, "followup": s.followup, "location": s.location, "quote": s.quote, "src_notes": s.notes,
+            "src_used": "yes" if s.used else "", "files": files, "row_id": s.row_id, "uid": s.uid}
+
+
+def _sheet(name, cols, dict_rows, extra_headers=(), wrap_keys=(), lists=None):
+    keys = [c[0] for c in cols]
+    header = [c[1] for c in cols] + list(extra_headers)
+    rows = [header]
+    for d in dict_rows:
+        rows.append([d.get(k, "") for k in keys] + [d.get(("custom", h), "") for h in extra_headers])
+    widths = [c[2] for c in cols] + [22] * len(extra_headers)
+    return {"name": name, "rows": rows, "widths": widths, "wrap": [keys.index(k) for k in wrap_keys if k in keys],
+            "lists": {keys.index(k): v for k, v in (lists or {}).items() if k in keys}}
+
+
+def save(net: Network, path: str, title: str | None = None) -> list[str]:
+    """Write the network as a workbook. Embedded pictures and files go into a folder next to it."""
+    notes: list[str] = []
+    stem = os.path.splitext(os.path.basename(path))[0]
+    files_dir = os.path.join(os.path.dirname(os.path.abspath(path)), stem + " files")
+    used_names: dict[str, int] = {}
+    written: dict[tuple, str] = {}           # (name, content) -> name on disk, so one file is written once
+    file_rows = []
+    file_of: dict[str, str] = {}             # attachment uid -> name written in the workbook
+    to_write: list[tuple[str, bytes]] = []
+
+    def take(holder, where: dict):
+        for a in holder.attachments:
+            embed = ""
+            if a.blob and a.blob in net.blobs:
+                base = re.sub(r'[\\/:*?"<>|]', "_", a.name) or "file"
+                name = written.get((base.lower(), a.blob))
+                if name is None:
+                    k = used_names.get(base.lower(), 0)
+                    used_names[base.lower()] = k + 1
+                    name = base
+                    if k:
+                        root, ext = os.path.splitext(base)
+                        name = f"{root} ({k + 1}){ext}"
+                    written[(base.lower(), a.blob)] = name
+                    to_write.append((name, net.blobs[a.blob]))
+            elif a.path:
+                name, embed = a.path, "no"
+            else:
+                continue
+            file_of[a.uid] = name
+            shown = a.name if a.name and a.name != os.path.basename(name.replace("\\", "/")) else ""
+            file_rows.append({"file": name, **where, "source": a.source, "caption": a.caption, "shown": shown,
+                              "embed": embed})
+
+    take(net, {})
+    for n in net.nodes.values():
+        take(n, {"node": n.name})
+    for a in net.arcs.values():
+        take(a, {"from": net.nodes[a.parent].name, "to": net.nodes[a.child].name})
+    for sub in net.submodels.values():
+        take(sub, {"about_section": _section_path(net, sub.id)})
+
+    def files_for(holder, s: Source) -> str:
+        return "; ".join(file_of[a.uid] for a in holder.attachments
+                         if (a.source == s.uid or a.uid in s.figures) and a.uid in file_of)
+
+    # ---- nodes
+    node_custom = sorted({k for n in net.nodes.values() for k in n.custom})
+    node_rows = []
+    for n in net.nodes.values():
+        d = {"name": n.name, "id": n.id, "section": _section_path(net, n.submodel), "kind": n.kind,
+             "states": "; ".join(s.name for s in n.states), "numbers": _state_numbers(n),
+             "scale": "yes" if n.ordered else "", "defined": DEFINED_LABEL.get(n.def_type, "") if n.kind == CHANCE else "",
+             "equation": n.expression if n.def_type == DEF_EXPR else "", "description": n.description, "notes": n.notes,
+             "tags": "; ".join(n.tags), "status": n.status, "grade": n.grade, "code": n.icd10,
+             "target": "yes" if n.target else "", "x": _n(n.x), "y": _n(n.y), "color": n.color}
+        if n.kind == CHANCE and n.def_type == DEF_TABLE and not n.parents and n.table is not None:
+            d["baseline"] = _n(n.table[0]) if n.n == 2 else "; ".join(str(_n(v)) for v in n.table)
+        for k, v in n.custom.items():
+            d[("custom", k)] = v
+        node_rows.append(d)
+
+    # ---- connections
+    arc_custom = sorted({k for a in net.arcs.values() for k in a.custom})
+    conn_rows = []
+    for a in net.arcs.values():
+        d = {"from": net.nodes[a.parent].name, "to": net.nodes[a.child].name, "used": "yes" if a.used else "no",
+             "relation": a.relation, "description": a.description, "label": a.label, "notes": a.notes,
+             "tags": "; ".join(a.tags), "status": a.status, "grade": a.grade, "color": a.color,
+             "width": _n(a.width) if a.width else "", "style": a.style}
+        for k, v in a.custom.items():
+            d[("custom", k)] = v
+        conn_rows.append(d)
+
+    # ---- sources
+    src_rows = []
+    for s in net.sources:
+        src_rows.append({**_source_row(s, files_for(net, s))})
+    for n in net.nodes.values():
+        for s in n.sources:
+            src_rows.append({"node": n.name, **_source_row(s, files_for(n, s))})
+    for a in net.arcs.values():
+        for s in a.sources:
+            src_rows.append({"from": net.nodes[a.parent].name, "to": net.nodes[a.child].name, **_source_row(s, files_for(a, s))})
+    for sub in net.submodels.values():
+        for s in sub.sources:
+            src_rows.append({"about_section": _section_path(net, sub.id), **_source_row(s, files_for(sub, s))})
+
+    # ---- probabilities and model numbers
+    prob_rows, model_rows = [], []
+    skipped = []
+    for n in net.nodes.values():
+        if n.kind == UTILITY and n.table is not None:
+            cards = net.parent_cards(n)
+            for flat in range(int(np.prod(cards)) if cards else 1):
+                idx = tuple(int(i) for i in np.unravel_index(flat, cards)) if cards else ()
+                prob_rows.append({"node": n.name, "when": _when(net, n.parents, idx), "state": "",
+                                  "p": _n(n.table[idx] if idx else float(n.table))})
+            continue
+        if n.kind != CHANCE:
+            continue
+        if n.def_type == DEF_TABLE and n.table is not None:
+            cards = net.parent_cards(n)
+            total = int(np.prod(cards)) if cards else 1
+            if total * n.n > 200_000:
+                skipped.append(n.name)
+                continue
+            if not n.parents and (n.table_lo is None or not np.any(~np.isnan(n.table_lo))) and not n.param_sources:
+                continue                    # already on the Nodes sheet as the baseline chance
+            for flat in range(total):
+                idx = tuple(int(i) for i in np.unravel_index(flat, cards)) if cards else ()
+                for j, s in enumerate(n.states):
+                    lo = hi = ""
+                    if n.table_lo is not None and n.table_lo.shape == n.table.shape:
+                        a_, b_ = n.table_lo[idx + (j,)], n.table_hi[idx + (j,)]
+                        if not (np.isnan(a_) or np.isnan(b_)):
+                            lo, hi = _n(a_), _n(b_)
+                    prob_rows.append({"node": n.name, "when": _when(net, n.parents, idx), "state": s.name,
+                                      "p": _n(n.table[idx + (j,)]), "lo": lo, "hi": hi,
+                                      "source": n.param_sources.get(f"{flat}:{j}", "")})
+        elif n.def_type == DEF_NOISY and n.noisy:
+            d = n.noisy
+            leak = list(d.get("leak") or [0.0] * (n.n - 1) + [1.0])
+            lci = d.get("leak_ci") or [None, None]
+            for j, s in enumerate(n.states[:-1]):
+                model_rows.append({"node": n.name, "what": "background chance", "state": s.name if n.n > 2 else "",
+                                   "value": _n(leak[j]), "lo": _n(lci[0]) if n.n == 2 else "", "hi": _n(lci[1]) if n.n == 2 else ""})
+            for pid in n.parents:
+                p = net.nodes[pid]
+                for st in p.states[:-1]:
+                    vec = D.noisy_strength(net, n, pid, st.name)
+                    ci = (d.get("ci", {}).get(pid) or {}).get(st.name) or [None, None]
+                    for j, s in enumerate(n.states[:-1]):
+                        model_rows.append({"node": n.name, "what": "chance alone", "parent": p.name, "level": st.name,
+                                           "state": s.name if n.n > 2 else "", "value": _n(vec[j]),
+                                           "lo": _n(ci[0]) if n.n == 2 else "", "hi": _n(ci[1]) if n.n == 2 else ""})
+        elif n.def_type == DEF_EFFECTS and n.effects:
+            d = n.effects
+            word = "odds ratio" if d.get("scale", "odds") == "odds" else "relative risk"
+            base = list(d.get("baseline") or D.default_effects(net, n)["baseline"])
+            bci = d.get("baseline_ci") or [None, None]
+            for j, s in enumerate(n.states[:-1]):
+                model_rows.append({"node": n.name, "what": "baseline chance", "state": s.name if n.n > 2 else "",
+                                   "value": _n(base[j]), "lo": _n(bci[0]) if n.n == 2 else "", "hi": _n(bci[1]) if n.n == 2 else ""})
+            for pid in n.parents:
+                p = net.nodes[pid]
+                ref = D.effects_ref_index(net, n, pid)
+                for si, st in enumerate(p.states):
+                    if si == ref:
+                        continue
+                    f = (d.get("factors", {}).get(pid) or {}).get(st.name) or {}
+                    v = np.atleast_1d(np.array(f.get("v", [1.0] * (n.n - 1)), dtype=float))
+                    if len(v) != n.n - 1:
+                        v = np.resize(v, n.n - 1)
+                    lo, hi = f.get("lo"), f.get("hi")
+                    for j, s in enumerate(n.states[:-1]):
+                        model_rows.append({"node": n.name, "what": word, "parent": p.name, "level": st.name,
+                                           "ref": p.states[ref].name, "state": s.name if n.n > 2 else "", "value": _n(v[j]),
+                                           "lo": _n(np.atleast_1d(lo)[min(j, len(np.atleast_1d(lo)) - 1)]) if lo is not None else "",
+                                           "hi": _n(np.atleast_1d(hi)[min(j, len(np.atleast_1d(hi)) - 1)]) if hi is not None else ""})
+    if skipped:
+        notes.append("These tables are too large for a sheet and were left out of Probabilities: " + ", ".join(skipped[:12]) +
+                     ("…" if len(skipped) > 12 else "") + ". Everything else about those nodes is in the workbook.")
+
+    # ---- network sheet
+    net_rows = [["Field", "Value"], ["Name", net.name], ["Description", net.description], ["Notes", net.notes],
+                ["Tags", "; ".join(net.tags)], ["Status", net.status], ["Evidence grade", net.grade]]
+    net_rows += [[k, v] for k, v in net.custom.items()]
+
+    # ---- things without a column
+    extra = {"nodes": {}, "arcs": [],
+             "submodels": [{k: v for k, v in s.to_dict().items() if k not in ("sources", "attachments")}
+                           for s in net.submodels.values()],
+             "textboxes": [t.to_dict() for t in net.textboxes], "cases": [c.to_dict() for c in net.cases],
+             "evidence": json.loads(json.dumps(net.evidence, default=_json_default)), "tag_colors": dict(net.tag_colors),
+             "settings": json.loads(json.dumps(net.settings, default=_json_default)), "scripts": dict(net.scripts)}
+    for n in net.nodes.values():
+        d = {k: getattr(n, k) for k in ("w", "display", "watch") if getattr(n, k)}
+        st = [{k: v for k, v in s.to_dict().items() if k in ("label", "description")} for s in n.states]
+        if any(st):
+            d["states"] = st
+        if d:
+            extra["nodes"][n.id] = d
+    blob = json.dumps(extra, ensure_ascii=False, separators=(",", ":"))
+    prog_rows = [["Key", "Value"], ["format", FORMAT_MARK]]
+    for i in range(0, len(blob), 30000):
+        prog_rows.append([f"extra {i // 30000 + 1}", blob[i:i + 30000]])
+
+    readme = [[(text.replace("{title}", title or net.name or "Network"), style)] if style is not None else [""]
+              for text, style in README]
+    sheets = [
+        {"name": "Read me", "rows": readme, "header": False, "widths": [118]},
+        {"name": "Network", "rows": net_rows, "widths": [22, 90], "wrap": [1]},
+        _sheet("Nodes", NODE_COLS, node_rows, node_custom, ("description", "notes", "equation"),
+               {"kind": [CHANCE, DECISION, UTILITY], "defined": list(DEFINED_LABEL.values()), "scale": ["yes", "no"],
+                "target": ["yes", "no"], "status": [s for s in STATUSES if s]}),
+        _sheet("Connections", CONN_COLS, conn_rows, arc_custom, ("description", "notes"),
+               {"used": ["yes", "no"], "relation": [r for r in RELATIONS if r], "status": [s for s in STATUSES if s],
+                "style": ["dash", "dot"]}),
+        _sheet("Sources", SOURCE_ABOUT + SOURCE_FIELDS, src_rows, (), ("citation", "quote", "src_notes"),
+               {"src_used": ["yes", "no"]}),
+        _sheet("Probabilities", PROB_COLS, prob_rows),
+        _sheet("Model numbers", MODEL_COLS, model_rows, (),
+               (), {"what": ["baseline chance", "background chance", "odds ratio", "relative risk", "chance alone"]}),
+        _sheet("Files", FILE_COLS, file_rows, (), ("caption",)),
+        {"name": "Program data", "rows": prog_rows, "widths": [14, 100]},
+    ]
+    TB.write_xlsx(path, sheets)
+    if to_write:
+        os.makedirs(files_dir, exist_ok=True)
+        for name, data in to_write:
+            with open(os.path.join(files_dir, name), "wb") as f:
+                f.write(data)
+        many = len(to_write) != 1
+        notes.append(f"{len(to_write)} {'pictures and files were' if many else 'file was'} written to the folder "
+                     f"“{os.path.basename(files_dir)}” next to the workbook. Keep the two together.")
+    return notes
+
+
+def _json_default(o):
+    if isinstance(o, np.ndarray):
+        return o.tolist()
+    if isinstance(o, (np.floating, np.integer)):
+        return o.item()
+    return str(o)
+
+
+# ------------------------------------------------------------------ reading
+
+def _is_evidence_header(header) -> bool:
+    names = [_norm(h) for h in header]
+    return any(h.startswith("condition a") for h in names) and any(h.startswith("condition b") for h in names)
+
+
+def workbook_kind(path: str) -> str:
+    """"network": sheets this module turns into a network. "evidence": a table of reported associations
+    (Condition A, Condition B, measure, value), the layout the Evidence Library reads. "table": anything else,
+    for example one row per case. "" when the file cannot be read."""
+    try:
+        sheets = _read_all(path)
+    except Exception:       # noqa: BLE001
+        return ""
+    found, _rest = _find_sheets(sheets)
+    if "nodes" in found:
+        return "network"
+    if "connections" in found:
+        return "evidence" if _is_evidence_header(found["connections"][0]) else "network"
+    return "table"
+
+
+def looks_like_network(path: str) -> bool:
+    """Does this workbook hold a network (rather than a table of cases or measurements)?"""
+    try:
+        return bool(_find_sheets(_read_all(path))[0])
+    except Exception:       # noqa: BLE001
+        return False
+
+
+def _read_all(path: str) -> dict:
+    out = {}
+    if os.path.splitext(path)[1].lower() in (".xlsx", ".xlsm"):
+        for name in TB.xlsx_sheets(path):
+            out[name] = TB.read_table(path, name)
+    else:
+        out[os.path.splitext(os.path.basename(path))[0]] = TB.read_table(path)
+    return out
+
+
+def _find_sheets(all_sheets: dict):
+    """-> ({role: (header, rows)}, [names of sheets nothing was done with])."""
+    found, rest = {}, []
+    for name, (header, rows) in all_sheets.items():
+        role = next((r for r, names in SHEET_NAMES.items() if _norm(name) in names), None)
+        if role and role not in found:
+            found[role] = (header, rows)
+        else:
+            rest.append(name)
+    for name in list(rest):                 # sheets with other names: go by their columns
+        header, rows = all_sheets[name]
+        if _norm(name) in ("read me", "readme", "instructions", "notes"):
+            rest.remove(name)
+            continue
+        t = _Table(header, rows, CONN_COLS)
+        if "connections" not in found and t.has("from") and t.has("to"):
+            found["connections"] = (header, rows)
+            rest.remove(name)
+            continue
+        t = _Table(header, rows, NODE_COLS)
+        if "nodes" not in found and t.has("name") and (t.has("states") or t.has("kind") or t.has("section") or len(all_sheets) == 1):
+            found["nodes"] = (header, rows)
+            rest.remove(name)
+    return found, rest
+
+
+def load(path: str) -> Network:
+    """Read a workbook into a network. What was read and what could not be placed is left in net.import_report."""
+    rep = Report()
+    found, rest = _find_sheets(_read_all(path))
+    if not found.get("nodes") and not found.get("connections"):
+        raise ModelError("This workbook has no sheet the program can turn into a network. It looks for a sheet named "
+                         "Nodes (with a Node column) or Connections (with From and To columns). "
+                         "Help > Save the Excel example shows the layout.")
+    net = Network(os.path.splitext(os.path.basename(path))[0])
+    by_name: dict[str, str] = {}
+
+    def find_node(text, create=True):
+        t = str(text or "").strip()
+        if not t:
+            return None
+        if t in net.nodes:
+            return net.nodes[t]
+        nid = by_name.get(_norm(t))
+        if nid:
+            return net.nodes[nid]
+        if not create:
+            return None
+        n = net.add_node(unique_id(slugify(t) or "node", net.nodes), t)
+        by_name[_norm(t)] = n.id
+        rep.add("nodes")
+        if "nodes" in found:
+            rep.note(f"“{t}” was not on the Nodes sheet, so a yes/no node was made for it.", "auto-node")
+        else:
+            rep.plain_nodes += 1
+        return n
+
+    # ---- the network itself
+    if "network" in found:
+        header, rows = found["network"]
+        for r in [header] + rows:
+            if len(r) < 2:
+                continue
+            k, v = _norm(r[0]), str(r[1]).strip()
+            if k in ("field", "") or (k == "name" and not v):
+                continue
+            if k == "name":
+                net.name = v
+            elif k == "description":
+                net.description = v
+            elif k == "notes":
+                net.notes = v
+            elif k == "tags":
+                net.tags = _items(v)
+            elif k == "status":
+                net.status = v
+            elif k == "evidence grade":
+                net.grade = v
+            elif v:
+                net.custom[str(r[0]).strip()] = v
+
+    # ---- nodes
+    sections: dict[tuple, str] = {}
+
+    def section_id(path_text: str) -> str:
+        parts = tuple(p.strip() for p in re.split(r"\s*/\s*|\s*>\s*", path_text) if p.strip())
+        parent = ""
+        for i in range(len(parts)):
+            key = tuple(_norm(p) for p in parts[:i + 1])
+            if key not in sections:
+                sections[key] = net.add_submodel(parts[i], parent).id
+            parent = sections[key]
+        return parent
+
+    defined: dict[str, str] = {}
+    baseline: dict[str, str] = {}
+    if "nodes" in found:
+        t = _Table(*found["nodes"], NODE_COLS)
+        if not t.has("name"):
+            raise ModelError("The Nodes sheet needs a column named Node with the name of each node.")
+        for row in t.rows:
+            name = t.get(row, "name")
+            if not name:
+                continue
+            if _norm(name) in by_name:
+                rep.note(f"The node “{name}” is listed twice on the Nodes sheet; the first row was used.", "dup-node")
+                continue
+            want = t.get(row, "id")
+            nid = want if want and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", want) and want not in net.nodes else \
+                unique_id(slugify(want or name) or "node", net.nodes)
+            kind = next((k for k, words in KIND_WORDS.items() if _norm(t.get(row, "kind")) in words), CHANCE)
+            states = _items(t.get(row, "states")) or (["yes", "no"] if kind != UTILITY else ["value"])
+            if kind == UTILITY:
+                states = ["value"]
+            if len(set(states)) != len(states):
+                rep.note(f"“{name}” names a state twice; the repeats were numbered.", "dup-state")
+                seen: dict[str, int] = {}
+                fixed = []
+                for s in states:
+                    seen[s] = seen.get(s, 0) + 1
+                    fixed.append(s if seen[s] == 1 else f"{s} {seen[s]}")
+                states = fixed
+            n = net.add_node(nid, name, kind, states, submodel=section_id(t.get(row, "section")) if t.get(row, "section") else "")
+            by_name[_norm(name)] = n.id
+            rep.add("nodes")
+            nums = [x.strip() for x in re.split(r"[;\n]", t.get(row, "numbers"))] if t.get(row, "numbers") else []
+            for s, text in zip(n.states, nums):
+                m = re.fullmatch(r"(-?\d+(?:\.\d+)?)\s*(?:to|\.\.|–|-|,)\s*(-?\d+(?:\.\d+)?)", text.replace("−", "-"))
+                if m:
+                    s.lo, s.hi = float(m.group(1)), float(m.group(2))
+                elif _num(text) is not None:
+                    s.value = _num(text)
+            n.ordered = bool(_yes(t.get(row, "scale"), False))
+            n.description, n.notes = t.get(row, "description"), t.get(row, "notes")
+            n.tags = _items(t.get(row, "tags"))
+            n.status, n.grade, n.icd10 = t.get(row, "status").lower() if t.get(row, "status").lower() in STATUSES else t.get(row, "status"), \
+                t.get(row, "grade"), t.get(row, "code")
+            n.target = bool(_yes(t.get(row, "target"), False))
+            n.color = t.get(row, "color")
+            x, y = _num(t.get(row, "x")), _num(t.get(row, "y"))
+            if x is not None and y is not None:
+                n.x, n.y = float(x), float(y)
+            if t.get(row, "equation"):
+                n.expression = t.get(row, "equation")
+            d = _norm(t.get(row, "defined"))
+            defined[n.id] = next((k for k, words in DEFINED_WORDS.items() if d in words), DEF_TABLE) if d else ""
+            if t.get(row, "baseline"):
+                baseline[n.id] = t.get(row, "baseline")
+            for i, title in t.extra:
+                if i < len(row) and str(row[i]).strip():
+                    n.custom[title] = str(row[i]).strip()
+
+    # ---- connections (and the studies written on their rows)
+    quick: list[tuple] = []
+    if "connections" in found:
+        t = _Table(*found["connections"], CONN_COLS + QUICK_COLS + SOURCE_FIELDS)
+        if not (t.has("from") and t.has("to")):
+            raise ModelError("The Connections sheet needs two columns, From and To, with the names of the two nodes of each arrow.")
+        evidence_table = "nodes" not in found and not t.has("used") and _is_evidence_header(found["connections"][0])
+        if evidence_table:
+            rep.note("This is a table of reported associations (Condition A, Condition B), so every arrow was added for "
+                     "reference only: it holds its studies and changes no result. Turn on “Used in the calculation” on the "
+                     "arrows you want in the model.")
+        for row in t.rows:
+            a_name, b_name = t.get(row, "from"), t.get(row, "to")
+            if not a_name or not b_name:
+                if a_name or b_name:
+                    rep.note(f"A row names only one node (“{a_name or b_name}”); an arrow needs both From and To, so it was skipped.", "half-arc")
+                continue
+            p, c = find_node(a_name), find_node(b_name)
+            if p.id == c.id:
+                rep.note(f"A row connects “{a_name}” to itself and was skipped.", "self-arc")
+                continue
+            used = _yes(t.get(row, "used"), not evidence_table)
+            arc = net.arcs.get((p.id, c.id))
+            first = arc is None
+            if first:
+                arc = _add_arc(net, p, c, used, rep, asked=_yes(t.get(row, "used")) is True)
+                if arc is None:
+                    continue
+                rep.add("connections")
+            if first or not arc.relation:
+                arc.relation = arc.relation or t.get(row, "relation")
+            if first:
+                arc.description, arc.label, arc.notes = t.get(row, "description"), t.get(row, "label"), t.get(row, "notes")
+                arc.tags = _items(t.get(row, "tags"))
+                arc.status, arc.grade = t.get(row, "status"), t.get(row, "grade")
+                arc.color, arc.style = t.get(row, "color"), t.get(row, "style")
+                arc.width = float(_num(t.get(row, "width")) or 0.0)
+                for i, title in t.extra:
+                    if i < len(row) and str(row[i]).strip():
+                        arc.custom[title] = str(row[i]).strip()
+            s = _source_from(t, row)
+            if s is not None:
+                arc.sources.append(s)
+                rep.add("sources")
+            if t.get(row, "q_ratio") or t.get(row, "q_alone"):
+                quick.append((c.id, p.id, t.get(row, "q_kind"), t.get(row, "q_ratio"), t.get(row, "q_lo"), t.get(row, "q_hi"), t.get(row, "q_alone")))
+
+    # ---- how each node is defined
+    model_rows = []
+    if "model" in found:
+        mt = _Table(*found["model"], MODEL_COLS)
+        for row in mt.rows:
+            n = find_node(mt.get(row, "node"), create=False)
+            if n is None:
+                if mt.get(row, "node"):
+                    rep.note(f"Model numbers names “{mt.get(row, 'node')}”, which is not a node.", "model-node")
+                continue
+            what = next((k for k, words in WHAT_WORDS.items() if _norm(mt.get(row, "what")) in words), None)
+            if what is None:
+                rep.note(f"Model numbers: “{mt.get(row, 'what')}” is not one of baseline chance, background chance, "
+                         "odds ratio, relative risk, chance alone.", "model-what")
+                continue
+            model_rows.append((n.id, what, mt.get(row, "parent"), mt.get(row, "level"), mt.get(row, "ref"), mt.get(row, "state"),
+                               mt.get(row, "value"), mt.get(row, "lo"), mt.get(row, "hi")))
+    for cid, pid, kind, ratio, lo, hi, alone in quick:
+        p = net.nodes[pid]
+        if ratio:
+            w = "rr" if _norm(kind) in WHAT_WORDS["rr"] else "or"
+            model_rows.append((cid, w, p.id, p.states[0].name, "", "", ratio, lo, hi))
+        if alone:
+            model_rows.append((cid, "alone", p.id, p.states[0].name, "", "", alone, "", ""))
+    kinds_seen: dict[str, set] = {}
+    for nid, what, *_rest in model_rows:
+        kinds_seen.setdefault(nid, set()).add(what)
+    for n in net.nodes.values():
+        if n.kind != CHANCE:
+            continue
+        want = defined.get(n.id, "")
+        if not want:
+            seen = kinds_seen.get(n.id, set())
+            if n.expression:
+                want = DEF_EXPR
+            elif seen & {"or", "rr"} or ("baseline" in seen and n.parents and "alone" not in seen):
+                want = DEF_EFFECTS
+            elif seen & {"alone", "background"}:
+                want = DEF_NOISY
+            else:
+                want = DEF_TABLE
+        if want == DEF_EXPR and not n.expression:
+            rep.note(f"“{n.name}” is marked as defined by an equation but has none; it keeps a table.", "no-equation")
+            want = DEF_TABLE
+        if want == DEF_NOISY:
+            n.noisy = D.default_noisy(net, n)
+            n.def_type = DEF_NOISY
+        elif want == DEF_EFFECTS:
+            n.effects = D.default_effects(net, n, "risk" if "rr" in kinds_seen.get(n.id, set()) else "odds")
+            n.def_type = DEF_EFFECTS
+        elif want == DEF_EXPR:
+            n.def_type = DEF_EXPR
+        n.invalidate()
+    for nid, what, parent, level, ref, state, value, lo, hi in model_rows:
+        _apply_model_number(net, net.nodes[nid], what, parent, level, ref, state, value, lo, hi, find_node, rep)
+    _tidy_intervals(net)
+    for nid, text in baseline.items():
+        _apply_baseline(net, net.nodes[nid], text, rep)
+
+    # ---- tables
+    if "probabilities" in found:
+        _read_probabilities(net, _Table(*found["probabilities"], PROB_COLS), find_node, rep)
+
+    # ---- sources
+    by_uid: dict[str, tuple] = {}
+    for h in [net] + list(net.nodes.values()) + list(net.arcs.values()) + list(net.submodels.values()):
+        for s in h.sources:
+            by_uid[s.uid] = (h, s)
+    pending_files: list[tuple] = []          # (holder, source or None, file text, caption)
+    if "sources" in found:
+        t = _Table(*found["sources"], SOURCE_ABOUT + SOURCE_FIELDS)
+        for row in t.rows:
+            s = _source_from(t, row, need_content=False)
+            if s is None:
+                continue
+            a_name, b_name, n_name = t.get(row, "from"), t.get(row, "to"), t.get(row, "node")
+            holder = None
+            if a_name and b_name:
+                p, c = find_node(a_name), find_node(b_name)
+                if p.id != c.id:
+                    holder = net.arcs.get((p.id, c.id))
+                    if holder is None:
+                        holder = _add_arc(net, p, c, False, rep)
+                        if holder is not None:
+                            rep.add("connections")
+                            rep.note(f"A study names {p.name} and {c.name}, which had no arrow; an arrow for reference was added.", "src-arc")
+            elif n_name or a_name or b_name:
+                holder = find_node(n_name or a_name or b_name)
+            elif t.get(row, "about_section"):
+                holder = net.submodels[section_id(t.get(row, "about_section"))]
+            else:
+                holder = net
+            if holder is None:
+                continue
+            if s.uid in by_uid:
+                s.uid = Source().uid
+            holder.sources.append(s)
+            by_uid[s.uid] = (holder, s)
+            rep.add("sources")
+            for f in _items(t.get(row, "files")):
+                pending_files.append((holder, s, f, "", "", ""))
+    if "connections" in found:
+        t = _Table(*found["connections"], CONN_COLS + QUICK_COLS + SOURCE_FIELDS)
+        if t.has("files"):
+            for row in t.rows:
+                p, c = find_node(t.get(row, "from"), False), find_node(t.get(row, "to"), False)
+                arc = net.arcs.get((p.id, c.id)) if p is not None and c is not None else None
+                if arc is None or not t.get(row, "files"):
+                    continue
+                src = next((s for s in arc.sources if s.uid == t.get(row, "uid")), arc.sources[-1] if arc.sources else None)
+                for f in _items(t.get(row, "files")):
+                    pending_files.append((arc, src, f, "", "", ""))
+
+    # ---- files
+    if "files" in found:
+        t = _Table(*found["files"], FILE_COLS)
+        for row in t.rows:
+            f = t.get(row, "file")
+            if not f:
+                continue
+            a_name, b_name, n_name = t.get(row, "from"), t.get(row, "to"), t.get(row, "node")
+            holder = net
+            if a_name and b_name:
+                p, c = find_node(a_name, False), find_node(b_name, False)
+                holder = net.arcs.get((p.id, c.id)) if p is not None and c is not None else None
+            elif n_name:
+                holder = find_node(n_name, False)
+            elif t.get(row, "about_section"):
+                holder = net.submodels[section_id(t.get(row, "about_section"))]
+            if holder is None:
+                rep.note(f"The file “{f}” names a node or arrow that is not in the workbook.", "file-holder")
+                continue
+            src = by_uid.get(t.get(row, "source"), (None, None))[1] if t.get(row, "source") else None
+            if src is not None and src not in holder.sources:
+                src = None
+            pending_files.append((holder, src, f, t.get(row, "caption"), t.get(row, "shown"), t.get(row, "embed")))
+    _attach_files(net, path, pending_files, rep)
+
+    # ---- things without a column
+    if "program" in found:
+        _apply_program_data(net, found["program"], rep)
+
+    for n in net.nodes.values():
+        if n.kind == CHANCE:
+            try:
+                msgs = D.validate(net, n)
+            except Exception as e:      # noqa: BLE001
+                msgs = [str(e)]
+            if msgs and n.def_type == DEF_EXPR:
+                # the network must calculate after an import: keep the text, use an even table for now
+                n.notes = (n.notes + "\n" if n.notes else "") + f"Equation from the workbook (not in use): {n.expression}"
+                n.expression = ""
+                n.def_type = DEF_TABLE
+                n.table_lo = n.table_hi = None
+                net._reset_table(n)
+                n.invalidate()
+                rep.note(f"{n.name}: its equation could not be used ({msgs[0]}). The node has an even table for now and "
+                         "the equation text is in its notes.", "bad-equation")
+            elif msgs:
+                rep.note(f"{n.name}: {msgs[0]}", "validate")
+    if rep.plain_nodes:
+        rep.note(f"There is no Nodes sheet, so {'each of the ' + str(rep.plain_nodes) + ' names' if rep.plain_nodes > 1 else 'the one name'} "
+                 "on the connections became a yes/no node with an even table.")
+    if rest:
+        rep.note("These sheets were not used: " + ", ".join(rest) + ".")
+    net.import_report = rep
+    return net
+
+
+MAX_CELLS = 1 << 22          # the largest table a workbook may ask for in so many words
+SOFT_CELLS = 1 << 12         # and the largest one made without being asked (no "Used in calculation" column)
+
+
+def _add_arc(net: Network, p, c, used: bool, rep: Report, asked: bool = False):
+    if used and c.kind != DECISION:
+        cells = c.n * p.n
+        for pid in c.parents:
+            cells *= net.nodes[pid].n
+        if cells > (MAX_CELLS if asked else SOFT_CELLS):
+            try:
+                arc = net.add_arc(p.id, c.id, used=False)
+            except ModelError as e:
+                rep.note(f"{p.name} → {c.name} could not be added: {e}", "arc-fail")
+                return None
+            rep.note(f"{c.name} already has {len(c.parents)} arrows that count in the calculation; one more would make its "
+                     f"table too large, so {p.name} → {c.name} was added for reference only.", "arc-many")
+            return arc
+    try:
+        return net.add_arc(p.id, c.id, used=bool(used))
+    except ModelError as e:
+        if used:
+            try:
+                arc = net.add_arc(p.id, c.id, used=False)
+                rep.note(f"{p.name} → {c.name} would close a loop, so it was added for reference only (it holds its studies "
+                         "and changes no result).", "loop")
+                return arc
+            except ModelError:
+                pass
+        rep.note(f"{p.name} → {c.name} could not be added: {e}", "arc-fail")
+        return None
+
+
+def _source_from(t: _Table, row, need_content: bool = True) -> Source | None:
+    s = Source()
+    any_ = False
+    for key, _title, _w, _al in SOURCE_FIELDS:
+        v = t.get(row, key)
+        if not v:
+            continue
+        if key == "src_notes":
+            s.notes = v
+        elif key == "src_used":
+            s.used = bool(_yes(v, False))
+            continue
+        elif key in ("files",):
+            continue
+        elif key == "uid":
+            s.uid = v
+            continue
+        else:
+            setattr(s, key, v)
+        if key != "row_id":
+            any_ = True
+    if not any_ and (need_content or not t.get(row, "files")):
+        return None
+    return s
+
+
+def _state_of(node, text, default=None):
+    t = _norm(text)
+    if not t:
+        return default
+    for i, s in enumerate(node.states):
+        if _norm(s.name) == t or (s.label and _norm(s.label) == t):
+            return i
+    return None
+
+
+def _apply_model_number(net, n, what, parent, level, ref, state, value, lo, hi, find_node, rep):
+    k = n.n
+    j = _state_of(n, state, 0)
+    if j is None or j >= k - 1 and k > 1 and _norm(state):
+        j = 0 if j is None else j
+    j = min(j or 0, max(0, k - 2))
+    if what in ("baseline", "background"):
+        v = _prob(value)
+        if v is None:
+            rep.note(f"{n.name}: the {what} chance “{value}” is not a probability.", "model-value")
+            return
+        if n.def_type == DEF_EFFECTS:
+            base = list(n.effects.get("baseline") or D.default_effects(net, n)["baseline"])
+            base[j] = v
+            base[-1] = max(0.0, 1.0 - sum(base[:-1]))
+            n.effects["baseline"] = base
+            a, b = _prob(lo), _prob(hi)
+            if k == 2 and a is not None and b is not None and a < b:
+                n.effects["baseline_ci"] = [a, b]
+        elif n.def_type == DEF_NOISY:
+            leak = list(n.noisy.get("leak") or [0.0] * (k - 1) + [1.0])
+            leak[j] = v
+            leak[-1] = max(0.0, 1.0 - sum(leak[:-1]))
+            n.noisy["leak"] = leak
+            a, b = _prob(lo), _prob(hi)
+            if k == 2 and a is not None and b is not None and a < b:
+                n.noisy["leak_ci"] = [a, b]
+        n.invalidate()
+        return
+    p = find_node(parent, create=False)
+    if p is None or p.id not in n.parents:
+        rep.note(f"{n.name}: “{parent}” is not one of its parents, so its number was skipped.", "model-parent")
+        return
+    li = _state_of(p, level, 0)
+    if li is None:
+        rep.note(f"{n.name}: {p.name} has no state “{level}”.", "model-level")
+        return
+    if what == "alone" and n.def_type == DEF_NOISY:
+        v = _prob(value)
+        if v is None:
+            rep.note(f"{n.name}: “{value}” is not a probability.", "model-value")
+            return
+        vec = list(D.noisy_strength(net, n, p.id, p.states[li].name))
+        vec[j] = v
+        vec[-1] = max(0.0, 1.0 - sum(vec[:-1]))
+        n.noisy.setdefault("strengths", {}).setdefault(p.id, {})[p.states[li].name] = vec
+        a, b = _prob(lo), _prob(hi)
+        if k == 2 and a is not None and b is not None and a < b:
+            n.noisy.setdefault("ci", {}).setdefault(p.id, {})[p.states[li].name] = [a, b]
+    elif what in ("or", "rr") and n.def_type == DEF_EFFECTS:
+        v = _num(value)
+        if v is None or v <= 0:
+            rep.note(f"{n.name}: the ratio “{value}” for {p.name} is not a number above zero.", "model-value")
+            return
+        n.effects["scale"] = "odds" if what == "or" else "risk"
+        ri = _state_of(p, ref)
+        if ri is not None and (ri != p.n - 1 or p.id in n.effects.get("ref", {})):
+            n.effects.setdefault("ref", {})[p.id] = p.states[ri].name
+        f = n.effects.setdefault("factors", {}).setdefault(p.id, {}).setdefault(p.states[li].name, {"v": [1.0] * (k - 1)})
+        vs = list(np.resize(np.atleast_1d(np.array(f.get("v", [1.0] * (k - 1)), dtype=float)), k - 1))
+        vs[j] = float(v)
+        f["v"] = vs
+        a, b = _num(lo), _num(hi)
+        if a is not None and b is not None and 0 < a < b:
+            los = list(np.resize(np.atleast_1d(np.array(f.get("lo", [np.nan] * (k - 1)), dtype=float)), k - 1))
+            his = list(np.resize(np.atleast_1d(np.array(f.get("hi", [np.nan] * (k - 1)), dtype=float)), k - 1))
+            los[j], his[j] = float(a), float(b)
+            f["lo"], f["hi"] = los, his           # incomplete sets are dropped by _tidy_intervals
+    else:
+        rep.note(f"{n.name}: a “{what}” number does not fit how the node is defined ({DEFINED_LABEL.get(n.def_type, n.def_type)}).", "model-fit")
+    n.invalidate()
+
+
+def _tidy_intervals(net):
+    """A ratio's interval is kept only when every outcome state got one."""
+    for n in net.nodes.values():
+        if n.def_type != DEF_EFFECTS or not n.effects:
+            continue
+        for sts in (n.effects.get("factors") or {}).values():
+            for f in sts.values():
+                if isinstance(f, dict) and f.get("lo") is not None:
+                    if np.isnan(np.array(f["lo"], dtype=float)).any() or np.isnan(np.array(f["hi"], dtype=float)).any():
+                        f.pop("lo", None)
+                        f.pop("hi", None)
+
+
+def _apply_baseline(net, n, text, rep):
+    if n.kind != CHANCE:
+        return
+    vals = [_prob(x) for x in _items(text)] if re.search(r"[;\n]", text) else [_prob(text)]
+    if any(v is None for v in vals):
+        rep.note(f"{n.name}: the baseline chance “{text}” is not a probability.", "baseline")
+        return
+    if n.def_type == DEF_EFFECTS:
+        base = vals + [max(0.0, 1.0 - sum(vals))] if len(vals) == n.n - 1 else vals
+        if len(base) == n.n:
+            n.effects["baseline"] = base
+    elif n.def_type == DEF_NOISY:
+        leak = vals + [max(0.0, 1.0 - sum(vals))] if len(vals) == n.n - 1 else vals
+        if len(leak) == n.n:
+            n.noisy["leak"] = leak
+    elif n.def_type == DEF_TABLE and not n.parents:
+        row = vals + [max(0.0, 1.0 - sum(vals))] if len(vals) == n.n - 1 else vals
+        if len(row) == n.n and sum(row) > 0:
+            n.table = np.array(row, dtype=float)
+        else:
+            rep.note(f"{n.name}: the baseline chance needs {n.n - 1} or {n.n} numbers.", "baseline")
+    n.invalidate()
+
+
+_WHEN_PART = re.compile(r"(.+?)\s*(?:=|:|\bis\b)\s*(.+)")
+
+
+def _when_parts(n, text: str, find_node) -> list[str]:
+    """Split "Rain = yes; Rush hour = no" into its parts. Semicolons and new lines always separate; "and",
+    "&" and commas do too when every part then names a parent and one of its states (names may hold commas)."""
+    first = None
+    for seps in (r";|\n", r";|\n|&|\band\b", r";|\n|&|\band\b|,"):
+        parts = [p.strip() for p in re.split(rf"\s*(?:{seps})\s*", text or "") if p.strip()]
+        if first is None:
+            first = parts
+        good = True
+        for part in parts:
+            m = _WHEN_PART.fullmatch(part)
+            pn = find_node(m.group(1), create=False) if m else None
+            if pn is None or pn.id not in n.parents or _state_of(pn, m.group(2)) is None:
+                good = False
+                break
+        if good:
+            return parts
+    return first or []
+
+
+def _read_probabilities(net, t: _Table, find_node, rep: Report):
+    touched: dict[str, np.ndarray] = {}
+    todo = []
+    for row in t.rows:
+        n = find_node(t.get(row, "node"), create=False)
+        if n is None:
+            if t.get(row, "node"):
+                rep.note(f"Probabilities names “{t.get(row, 'node')}”, which is not a node.", "prob-node")
+            continue
+        if n.kind == DECISION or (n.kind == CHANCE and n.def_type != DEF_TABLE):
+            rep.note(f"{n.name} is not defined by a table, so its rows on Probabilities were skipped.", "prob-def")
+            continue
+        parents = [net.nodes[p] for p in n.parents]
+        choice: list = [None] * len(parents)
+        ok = True
+        said = False
+        for part in _when_parts(n, t.get(row, "when"), find_node):
+            m = _WHEN_PART.fullmatch(part)
+            if not m:
+                ok = False
+                break
+            said = True
+            pn = find_node(m.group(1), create=False)
+            if pn is None or pn.id not in n.parents:
+                rep.note(f"{n.name}: “{m.group(1).strip()}” in the When column is not one of its parents.", "prob-parent")
+                ok = False
+                break
+            si = _state_of(pn, m.group(2))
+            if si is None:
+                rep.note(f"{n.name}: {pn.name} has no state “{m.group(2).strip()}”.", "prob-state")
+                ok = False
+                break
+            choice[n.parents.index(pn.id)] = si
+        if not ok:
+            if not said:
+                rep.note(f"{n.name}: the When text “{t.get(row, 'when')}” was not understood. Write it as Parent = state; Other = state.", "prob-when")
+            continue
+        todo.append((sum(c is not None for c in choice), len(todo), n, parents, choice, row))
+    # a row that names every parent wins over one that leaves a parent open, wherever it stands on the sheet
+    for _named, _i, n, parents, choice, row in sorted(todo, key=lambda x: x[:2]):
+        idx = tuple(slice(None) if c is None else c for c in choice)
+        if n.kind == UTILITY:
+            v = _num(t.get(row, "p"))
+            if v is None:
+                continue
+            if idx:
+                n.table[idx] = v
+            else:
+                n.table = np.array(float(v))
+            rep.add("numbers")
+            continue
+        j = _state_of(n, t.get(row, "state"))
+        if j is None:
+            rep.note(f"{n.name} has no state “{t.get(row, 'state')}”.", "prob-own-state")
+            continue
+        v = _prob(t.get(row, "p"))
+        if v is None:
+            if t.get(row, "p"):
+                rep.note(f"{n.name}: “{t.get(row, 'p')}” is not a probability.", "prob-value")
+            continue
+        if n.id not in touched:
+            touched[n.id] = np.zeros(n.table.shape, dtype=bool)
+        n.table[idx + (j,)] = v
+        touched[n.id][idx + (j,)] = True
+        rep.add("numbers")
+        lo, hi = _prob(t.get(row, "lo")), _prob(t.get(row, "hi"))
+        has = lo is not None and hi is not None and lo <= v <= hi and lo < hi
+        if (lo is not None or hi is not None) and not has:
+            rep.note(f"{n.name}: the interval {t.get(row, 'lo')} to {t.get(row, 'hi')} does not hold the value "
+                     f"{t.get(row, 'p')}, so the interval was left out.", "prob-interval")
+        if has and (n.table_lo is None or n.table_lo.shape != n.table.shape):
+            n.table_lo = np.full(n.table.shape, np.nan)
+            n.table_hi = np.full(n.table.shape, np.nan)
+        if n.table_lo is not None and n.table_lo.shape == n.table.shape:
+            n.table_lo[idx + (j,)] = lo if has else np.nan
+            n.table_hi[idx + (j,)] = hi if has else np.nan
+        src = t.get(row, "source")
+        if src and all(c is not None for c in choice):
+            flat = int(np.ravel_multi_index(tuple(choice), tuple(p.n for p in parents))) if parents else 0
+            n.param_sources[f"{flat}:{j}"] = src
+    for nid, mask in touched.items():
+        n = net.nodes[nid]
+        # a row with one state left out gets the remainder there; a row never mentioned keeps its even split
+        given = mask.sum(axis=-1)
+        part = np.where(mask, n.table, 0.0).sum(axis=-1)
+        one_missing = (given == n.n - 1) & (part <= 1 + 1e-9)
+        if np.any(one_missing):
+            fill = np.clip(1.0 - part, 0.0, 1.0)
+            n.table = np.where(~mask & one_missing[..., None], fill[..., None], n.table)
+        some = (given > 0) & (given < n.n - 1)
+        if np.any(some):
+            rest = np.clip(1.0 - part, 0.0, 1.0) / np.maximum(1, n.n - given)
+            n.table = np.where(~mask & some[..., None], rest[..., None], n.table)
+        n.invalidate()
+        net.touch_params(n)
+
+
+def _attach_files(net, workbook_path, pending, rep: Report):
+    """Bring in the pictures and files the workbook names. A plain file name is looked for in the folder
+    "<workbook name> files", then beside the workbook; a full path is used as it is."""
+    folder = os.path.dirname(os.path.abspath(workbook_path))
+    stem = os.path.splitext(os.path.basename(workbook_path))[0]
+    done: dict[tuple, Attachment | None] = {}
+    for holder, src, text, caption, shown, embed in pending:
+        name = text.strip().strip('"')
+        if not name:
+            continue
+        leaf = re.split(r"[\\/]", name)[-1]
+        key = (id(holder), src.uid if src is not None else "", leaf.lower())
+        if key in done:                       # named on a Sources row and again on the Files sheet
+            a = done[key]
+            if a is not None:
+                a.caption = a.caption or caption
+                if shown:
+                    a.name = shown
+            continue
+        absolute = os.path.isabs(name) or bool(re.match(r"^[A-Za-z]:[\\/]|^\\\\", name))
+        tries = [name] if absolute else [os.path.join(folder, stem + " files", name), os.path.join(folder, name),
+                                         os.path.join(folder, "files", name)]
+        full = next((p for p in tries if os.path.isfile(p)), None)
+        mime = mimetypes.guess_type(leaf)[0] or "application/octet-stream"
+        link = _yes(embed) is False
+        if full is None and not absolute:
+            rep.note(f"The file “{name}” was not found next to the workbook, so it was not attached.", "file-missing")
+            done[key] = None
+            continue
+        if full is None or link:
+            a = Attachment(name=shown or leaf, mime=mime, path=full or name, caption=caption)
+            if full is None and not link:
+                rep.note(f"The file “{name}” was not found, so the network keeps a link to it and no copy.", "file-link")
+        elif os.path.getsize(full) > EMBED_LIMIT:
+            a = Attachment(name=shown or leaf, mime=mime, path=full, caption=caption)
+            rep.note(f"The file “{leaf}” is large, so the network keeps a link to it and no copy.", "file-large")
+        else:
+            with open(full, "rb") as f:
+                a = Attachment(name=shown or leaf, mime=mime, blob=net.add_blob(f.read()), caption=caption)
+        if src is not None:
+            a.source = src.uid
+            src.figures.append(a.uid)
+        holder.attachments.append(a)
+        done[key] = a
+        rep.add("files")
+
+
+def _apply_program_data(net, sheet, rep: Report):
+    header, rows = sheet
+    chunks = []
+    for r in [header] + rows:
+        if len(r) >= 2 and _norm(r[0]).startswith("extra"):
+            chunks.append((int(re.sub(r"\D", "", str(r[0])) or 0), str(r[1])))
+    if not chunks:
+        return
+    try:
+        extra = json.loads("".join(text for _i, text in sorted(chunks)))
+    except ValueError:
+        rep.note("The Program data sheet was changed and could not be read; colors, sizes and saved scenarios were left out.")
+        return
+    for nid, d in (extra.get("nodes") or {}).items():
+        n = net.nodes.get(nid)
+        if n is None:
+            continue
+        for k in ("w", "display", "watch"):
+            if k in d:
+                setattr(n, k, d[k])
+        for s, sd in zip(n.states, d.get("states") or []):
+            s.label, s.description = sd.get("label", ""), sd.get("description", "")
+    by_name = {}
+    for s in net.submodels.values():
+        by_name[(s.parent, _norm(s.name))] = s
+    old = {d.get("id"): d for d in extra.get("submodels") or []}
+
+    def new_parent(old_id, depth=0):
+        """The section of this workbook that stands for a section of the saved network; a section with
+        no nodes in it is made again here."""
+        d = old.get(old_id)
+        if d is None or depth > 50:
+            return None
+        up_id = ""
+        if d.get("parent"):
+            up = new_parent(d["parent"], depth + 1)
+            if up is None:
+                return None
+            up_id = up.id
+        key = (up_id, _norm(d.get("name", "")))
+        if key not in by_name:
+            by_name[key] = net.add_submodel(d.get("name") or "Section", up_id)
+        return by_name[key]
+    for oid, d in old.items():
+        s = new_parent(oid)
+        if s is None:
+            continue
+        s.x, s.y, s.color = float(d.get("x", 0)), float(d.get("y", 0)), d.get("color", "")
+        keep = s.id, s.name, s.parent, s.sources, s.attachments
+        s._info_from_dict(d)
+        s.id, s.name, s.parent, s.sources, s.attachments = keep
+    for t in extra.get("textboxes") or []:
+        tb = TextBox.from_dict(t)
+        if tb.submodel and tb.submodel in old:
+            s = new_parent(tb.submodel)
+            tb.submodel = s.id if s is not None else ""
+        net.textboxes.append(tb)
+    for c in extra.get("cases") or []:
+        try:
+            net.cases.append(Case.from_dict(c))
+        except Exception:       # noqa: BLE001
+            pass
+    for nid, ev in (extra.get("evidence") or {}).items():
+        n = net.nodes.get(nid)
+        if n is None or not isinstance(ev, dict):
+            continue
+        if ev.get("kind", "hard") == "soft" and len(ev.get("likelihood") or []) != n.n:
+            continue
+        if ev.get("kind", "hard") != "soft" and ev.get("state") not in [s.name for s in n.states]:
+            continue
+        net.evidence[nid] = ev
+    net.tag_colors.update(extra.get("tag_colors") or {})
+    net.settings.update(extra.get("settings") or {})
+    net.scripts.update(extra.get("scripts") or {})
+    net.touch_structure()

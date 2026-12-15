@@ -1,0 +1,464 @@
+"""Regression in a node, and the picture of how one parent changes a node."""
+from __future__ import annotations
+
+import math
+
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt
+from PySide6.QtGui import QPainterPath, QPen
+from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QGridLayout, QLabel, QRadioButton, QVBoxLayout,
+                               QWidget)
+
+from ..core import analysis as A
+from ..core import definitions as D
+from ..core.model import CHANCE, DEF_EXPR, ModelError
+from . import theme as T
+from .charts import ChartWidget, _ticks, num, pct
+from .widgets import HelpButton, NumberEdit, beep, fmt, heading, hint, reading, row
+
+
+class ResponseChart(ChartWidget):
+    """A node's answer along the states of one parent: one line per series, and the equation's own curve if there is one."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.x_names, self.x_values = [], None
+        self.series = []            # (name, [y per parent state], color)
+        self.curve = None           # (xs, ys)
+        self.prob = True
+        self.xlabel = ""
+        self.setFixedHeight(190)
+
+    def set_data(self, x_names, x_values, series, curve=None, prob=True, xlabel=""):
+        self.x_names, self.x_values, self.series, self.curve, self.prob, self.xlabel = (
+            list(x_names), x_values, list(series), curve, prob, xlabel)
+        self.update()
+
+    def sizeHint(self):
+        return QSize(320, 190)
+
+    def paint(self, p, r):
+        f = T.font(8.5)
+        p.setFont(f)
+        fm = p.fontMetrics()
+        if not self.series or not self.x_names:
+            p.setPen(T.qc(T.TEXT_3))
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, "Nothing to draw yet")
+            return
+        legend = len(self.series) > 1
+        top = r.top() + (18 if legend else 4)
+        plot = QRectF(r.left() + 44, top, r.width() - 56, r.bottom() - top - 34)
+        ys = [y for _n, vals, _c in self.series for y in vals if y == y]
+        if self.curve:
+            ys += [y for y in self.curve[1] if y == y]
+        lo, hi = (min(ys), max(ys)) if ys else (0.0, 1.0)
+        if self.prob:
+            lo = 0.0
+            hi = min(1.0, max(hi * 1.15, 0.02))
+            if hi > 0.6:
+                hi = 1.0
+        else:
+            pad = (hi - lo) * 0.12 or max(1.0, abs(hi) * 0.1)
+            lo, hi = lo - pad, hi + pad
+        numeric = self.x_values is not None and len(set(self.x_values)) == len(self.x_values) and len(self.x_values) > 1
+        if numeric:
+            xs_all = list(self.x_values) + (list(self.curve[0]) if self.curve else [])
+            xa, xb = min(xs_all), max(xs_all)
+            span = (xb - xa) or 1.0
+            X = lambda v: plot.left() + 8 + (v - xa) / span * (plot.width() - 16)
+            xpos = [X(v) for v in self.x_values]
+        else:
+            k = len(self.x_names)
+            xpos = [plot.left() + plot.width() * (i + 0.5) / k for i in range(k)]
+            X = None
+        Y = lambda v: plot.bottom() - (v - lo) / ((hi - lo) or 1.0) * plot.height()
+        for t in _ticks(lo, hi, 4):
+            p.setPen(QPen(T.qc(T.GRID), 1))
+            p.drawLine(QPointF(plot.left(), Y(t)), QPointF(plot.right(), Y(t)))
+            p.setPen(T.qc(T.TEXT_3))
+            p.drawText(QRectF(r.left(), Y(t) - 8, 40, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                       pct(t, 0 if hi > 0.2 else 1) if self.prob else num(t))
+        # x labels: thin them out when they would collide
+        widest = max(fm.horizontalAdvance(n) for n in self.x_names) + 8
+        room = (plot.width() / max(1, len(self.x_names)))
+        every = max(1, math.ceil(widest / max(1.0, room)))
+        for i, (x, name) in enumerate(zip(xpos, self.x_names)):
+            if i % every:
+                continue
+            p.setPen(T.qc(T.TEXT_3))
+            w = max(room * every - 4, 30)
+            p.drawText(QRectF(x - w / 2, plot.bottom() + 3, w, 14), Qt.AlignmentFlag.AlignCenter,
+                       fm.elidedText(name, Qt.TextElideMode.ElideRight, int(w)))
+        p.setPen(T.qc(T.TEXT_2))
+        p.drawText(QRectF(plot.left(), plot.bottom() + 17, plot.width(), 15), Qt.AlignmentFlag.AlignCenter,
+                   fm.elidedText(self.xlabel, Qt.TextElideMode.ElideRight, int(plot.width())))
+        if self.curve and numeric:
+            path = QPainterPath()
+            for i, (x, y) in enumerate(zip(*self.curve)):
+                pt = QPointF(X(x), Y(y))
+                path.lineTo(pt) if i else path.moveTo(pt)
+            p.setPen(QPen(T.qc(T.ACCENT, 110), 1.6))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(path)
+        lx = plot.left()
+        for name, vals, color in self.series:
+            col = T.qc(color)
+            pts = [QPointF(x, Y(v)) for x, v in zip(xpos, vals) if v == v]
+            if not (self.curve and numeric and len(self.series) == 1):
+                p.setPen(QPen(col, 1.8))
+                for a, b in zip(pts, pts[1:]):
+                    p.drawLine(a, b)
+            p.setPen(QPen(T.qc(T.PANEL), 1.2))
+            p.setBrush(col)
+            for i, pt in enumerate(pts):
+                p.drawEllipse(pt, 4, 4)
+                v = vals[i]
+                self._hit.append((QRectF(pt.x() - 9, pt.y() - 9, 18, 18), i,
+                                  f"{self.xlabel} = {self.x_names[i]}\n{name}: {pct(v, 2) if self.prob else num(v, 4)}"))
+            if legend:
+                w = fm.horizontalAdvance(name) + 22
+                if lx + w <= r.right():
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.setBrush(col)
+                    p.drawEllipse(QPointF(lx + 5, r.top() + 7), 3.5, 3.5)
+                    p.setPen(T.qc(T.TEXT_2))
+                    p.drawText(QRectF(lx + 12, r.top(), w, 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, name)
+                    lx += w + 4
+
+
+class ResponsePanel(QWidget):
+    """Under a node's numbers: pick one of its parents and see how the node answers to each of that parent's states."""
+
+    def __init__(self, doc, nid: str, parent=None):
+        super().__init__(parent)
+        self.doc, self.nid = doc, nid
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 6, 0, 0)
+        lay.setSpacing(6)
+        self.head = heading("How a parent changes this node", "response")
+        lay.addWidget(self.head)
+        self.pick = QComboBox()
+        self.pick.setToolTip("The parent to follow. The other parents are averaged at their current probabilities.")
+        self.pick.activated.connect(lambda _i: self.refresh())
+        lay.addWidget(self.pick)
+        self.chart = ResponseChart()
+        lay.addWidget(self.chart)
+        self.text = reading("")
+        lay.addWidget(self.text)
+        self.note = hint("")
+        lay.addWidget(self.note)
+        self.refresh()
+
+    def refresh(self):
+        net = self.doc.net
+        n = net.nodes.get(self.nid)
+        show = n is not None and n.kind == CHANCE and bool(n.parents)
+        self.setVisible(show)
+        if not show:
+            return
+        cur = self.pick.currentData()
+        self.pick.blockSignals(True)
+        self.pick.clear()
+        for pid in n.parents:
+            self.pick.addItem(net.nodes[pid].name, pid)
+        i = self.pick.findData(cur)
+        self.pick.setCurrentIndex(i if i >= 0 else 0)
+        self.pick.blockSignals(False)
+        self.pick.setVisible(len(n.parents) > 1)
+        pid = self.pick.currentData()
+        p = net.nodes[pid]
+        try:
+            weights = {q: self.doc.marginal(q) for q in n.parents}
+            res = A.response(net, n.id, pid, weights=weights)
+        except Exception as e:      # noqa: BLE001 - shown to the user
+            self.chart.set_data([], None, [])
+            self.text.setText("This could not be worked out: " + str(e))
+            self.note.setText("")
+            return
+        dist, exp = res["dist"], res["expected"]
+        names = res["x_names"]
+        curve = (res["curve"]["x"], res["curve"]["y"]) if res["curve"] else None
+        if n.n == 2:
+            first = n.states[0].label or n.states[0].name
+            vals = [float(v) for v in dist[:, 0]]
+            self.chart.set_data(names, res["x_values"], [(f"{n.name} = {first}", vals, T.ACCENT)], curve, True, p.name)
+            what = f"the chance that {n.name} is {first}"
+            show_v = lambda v: pct(v)
+        elif exp is not None:
+            vals = [float(v) for v in exp]
+            self.chart.set_data(names, res["x_values"], [(f"Average {n.name}", vals, T.ACCENT)], curve, False, p.name)
+            what = f"the average of {n.name}"
+            show_v = lambda v: num(v, 4)
+        else:
+            series = [(s.label or s.name, [float(v) for v in dist[:, j]], T.SERIES[j % len(T.SERIES)])
+                      for j, s in enumerate(n.states[:8])]
+            self.chart.set_data(names, res["x_values"], series, None, True, p.name)
+            vals = [float(v) for v in dist[:, 0]]
+            what = f"the chance that {n.name} is {n.states[0].label or n.states[0].name}"
+            show_v = lambda v: pct(v)
+        a, b = vals[0], vals[-1]
+        if max(vals) - min(vals) < 1e-9:
+            self.text.setText(f"{p.name} makes no difference here: {what} is {show_v(a)} at every one of its states.")
+        elif len(vals) == 2:
+            change = f"{fmt(abs(a - b) * 100, 3)} points" if (n.n == 2 or exp is None) else num(abs(a - b), 3)
+            self.text.setText(f"With {p.name} = {names[0]}, {what} is {show_v(a)}. With {names[1]} it is {show_v(b)}: "
+                              f"{change} {'higher' if a > b else 'lower' if a < b else 'apart'} with {names[0]}.")
+        else:
+            k_hi = max(range(len(vals)), key=lambda i: vals[i])
+            k_lo = min(range(len(vals)), key=lambda i: vals[i])
+            self.text.setText(f"Across {p.name}, {what} runs from {show_v(vals[k_lo])} (at {names[k_lo]}) to "
+                              f"{show_v(vals[k_hi])} (at {names[k_hi]}).")
+        others = len(n.parents) - 1
+        bits = []
+        if others:
+            bits.append(f"The other {'parent is' if others == 1 else str(others) + ' parents are'} averaged at "
+                        f"{'its' if others == 1 else 'their'} current probabilities.")
+        if curve:
+            bits.append("The line follows the equation between the states; the dots are the states themselves.")
+        self.note.setText(" ".join(bits))
+        self.note.setVisible(bool(bits))
+
+
+# ------------------------------------------------------------------ building a regression
+
+class RegressionDialog(QDialog):
+    """Fill in the coefficients of a regression; the node then works from that one equation instead of a table."""
+
+    def __init__(self, doc, nid: str, parent=None):
+        super().__init__(parent)
+        self.doc, self.nid = doc, nid
+        net = doc.net
+        n = net.nodes[nid]
+        self.setWindowTitle(f"Regression for {n.name}")
+        self.setMinimumWidth(560)
+        lay = QVBoxLayout(self)
+        lay.setSpacing(9)
+        vals = n.state_values()
+        self.kind = "logistic" if n.n == 2 else ("linear" if vals is not None else "")
+        old = D.parse_regression(n.expression) if n.def_type == DEF_EXPR else None
+        if old and old.get("kind") != self.kind:
+            old = None
+        self.terms = []         # (parent id, state or None, NumberEdit)
+        self.ok_button = None
+        if not self.kind:
+            lay.addWidget(reading(f"{n.name} has {n.n} states without numbers. A regression needs either a yes/no node "
+                                  "(logistic regression) or a node whose states are number ranges (linear regression). "
+                                  "Give the states ranges under States, or use two states."))
+            bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+            bb.rejected.connect(self.reject)
+            lay.addWidget(bb)
+            return
+        first = n.states[0].label or n.states[0].name
+        if self.kind == "logistic":
+            lay.addWidget(row(reading(f"Logistic regression: the chance that {n.name} is {first} is worked out from a score, "
+                                      "score = intercept + coefficient × each parent."), HelpButton("regression"), spacing=4))
+        else:
+            lay.addWidget(row(reading(f"Linear regression: {n.name} is spread around a line, "
+                                      "average = intercept + coefficient × each parent, with the spread you give below."),
+                              HelpButton("regression"), spacing=4))
+        g = QGridLayout()
+        g.setHorizontalSpacing(10)
+        g.setVerticalSpacing(6)
+        self.as_or = QRadioButton("Odds ratios")
+        self.as_b = QRadioButton("Coefficients")
+        self.as_b.setChecked(True)
+        r = 0
+        if self.kind == "logistic":
+            g.addWidget(row(QLabel("I am typing"), self.as_b, self.as_or, None), r, 0, 1, 3)
+            self.as_or.setToolTip("An odds ratio per unit of the parent, as papers often report it. The coefficient is its natural logarithm.")
+            self.as_b.toggled.connect(self._switch_scale)
+            r += 1
+        g.addWidget(_small("Term"), r, 0)
+        self.col_title = _small("Coefficient")
+        g.addWidget(self.col_title, r, 1)
+        g.addWidget(_small("What one step means"), r, 2)
+        r += 1
+        self.intercept = NumberEdit(False, width=90)
+        g.addWidget(QLabel("Intercept"), r, 0)
+        g.addWidget(self.intercept, r, 1)
+        self.base = None
+        if self.kind == "logistic":
+            self.base = NumberEdit(True, "or a chance", 90)
+            self.base.setToolTip(f"Instead of an intercept: the chance of {first} when every term below is zero")
+            g.addWidget(row(_small("or the chance when every term is zero:"), self.base, None), r, 2)
+            self.base.committed.connect(self._base_typed)
+            self.intercept.committed.connect(self._intercept_typed)
+        else:
+            g.addWidget(_small(f"the average of {n.name} when every term is zero"), r, 2)
+        r += 1
+        coef = {(t["parent"], t.get("state")): t["coef"] for t in (old or {}).get("terms", [])}
+        for pid in n.parents:
+            p = net.nodes[pid]
+            pv = p.state_values()
+            if p.n == 2 or pv is not None:
+                e = NumberEdit(False, width=90)
+                e.set_value(coef.get((pid, None), 0.0), 6)
+                if p.n == 2 and pv is None:
+                    step = f"{p.states[0].label or p.states[0].name} against {p.states[1].label or p.states[1].name}"
+                else:
+                    step = "one more of its number (" + ", ".join(fmt(v, 4) for v in pv[:6]) + ("…" if len(pv) > 6 else "") + ")"
+                g.addWidget(_name(p.name), r, 0)
+                g.addWidget(e, r, 1)
+                g.addWidget(_small(step), r, 2)
+                self.terms.append((pid, None, e))
+                r += 1
+            else:
+                ref = p.states[-1]
+                for s in p.states[:-1]:
+                    e = NumberEdit(False, width=90)
+                    e.set_value(coef.get((pid, s.name), 0.0), 6)
+                    g.addWidget(_name(f"{p.name} = {s.label or s.name}"), r, 0)
+                    g.addWidget(e, r, 1)
+                    g.addWidget(_small(f"against {ref.label or ref.name}"), r, 2)
+                    self.terms.append((pid, s.name, e))
+                    r += 1
+        self.sd = None
+        if self.kind == "linear":
+            self.sd = NumberEdit(False, width=90)
+            self.sd.set_value((old or {}).get("sd", max(1e-6, float(vals.max() - vals.min()) / 6 or 1.0)))
+            g.addWidget(QLabel("Spread"), r, 0)
+            g.addWidget(self.sd, r, 1)
+            g.addWidget(_small("standard deviation around the line"), r, 2)
+            r += 1
+        g.setColumnStretch(2, 1)
+        lay.addLayout(g)
+        self.intercept.set_value((old or {}).get("intercept", 0.0), 6)
+        if self.base is not None:
+            self._intercept_typed()
+        if not n.parents:
+            lay.addWidget(hint("This node has no parents yet, so the equation is only its intercept. Draw arrows into it first."))
+        self.preview = QLabel()
+        self.preview.setWordWrap(True)
+        self.preview.setFont(T.font(9.5, mono=True))
+        self.preview.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.preview.setStyleSheet(f"background: {T.BG}; border: 1px solid {T.BORDER}; border-radius: 5px; padding: 7px;")
+        self.preview.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.preview.setMinimumHeight(64)
+        lay.addWidget(_small("The equation the node will use"))
+        lay.addWidget(self.preview)
+        self.says = hint("")
+        lay.addWidget(self.says)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self.ok_button = bb.button(QDialogButtonBox.StandardButton.Ok)
+        self.ok_button.setText("Use this equation")
+        bb.accepted.connect(self._accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        for _pid, _st, e in self.terms:
+            e.textChanged.connect(lambda _t: self._update())
+        for e in (self.intercept, self.sd, self.base):
+            if e is not None:
+                e.textChanged.connect(lambda _t: self._update())
+        self._update()
+
+    # ---- reading the fields as they stand (also while typing)
+    @staticmethod
+    def _read(edit):
+        from ..core.measures import parse_number
+        if edit.text() == getattr(edit, "_shown", None) and edit.value() is not None:
+            return edit.value()         # untouched since it was filled in: the exact number, not the rounded text
+        t = edit.text().strip()
+        return None if not t else parse_number(t)
+
+    def _coef(self, edit):
+        v = self._read(edit)
+        if v is None:
+            return 0.0 if not edit.text().strip() else None
+        if self.kind == "logistic" and self.as_or.isChecked():
+            return math.log(v) if v > 0 else None
+        return v
+
+    def _switch_scale(self, _on=None):
+        to_or = self.as_or.isChecked()
+        self.col_title.setText("Odds ratio" if to_or else "Coefficient")
+        for _pid, _st, e in self.terms:
+            v = self._read(e)
+            if v is None:
+                continue
+            if to_or:
+                e.set_value(math.exp(v), 6)
+            elif v > 0:
+                e.set_value(math.log(v), 6)
+        self._update()
+
+    def _base_typed(self, _v=None):
+        p = self.base.value()
+        if p is not None and 0 < p < 1:
+            self.intercept.set_value(math.log(p / (1 - p)), 6)
+        self._update()
+
+    def _intercept_typed(self, _v=None):
+        b = self._read(self.intercept)
+        if b is not None and self.base is not None:
+            self.base.set_value(1 / (1 + math.exp(-b)), 4)
+        self._update()
+
+    def spec(self) -> dict | None:
+        b0 = self._read(self.intercept)
+        if b0 is None:
+            b0 = 0.0 if not self.intercept.text().strip() else None
+        if b0 is None:
+            return None
+        terms = []
+        for pid, st, e in self.terms:
+            c = self._coef(e)
+            if c is None:
+                return None
+            if c != 0:
+                terms.append({"parent": pid, "state": st, "coef": c})
+        spec = {"kind": self.kind, "intercept": b0, "terms": terms}
+        if self.kind == "linear":
+            sd = self._read(self.sd)
+            if sd is None or sd <= 0:
+                return None
+            spec["sd"] = sd
+        return spec
+
+    def _update(self):
+        if self.ok_button is None:
+            return
+        spec = self.spec()
+        self.ok_button.setEnabled(spec is not None)
+        if spec is None:
+            self.preview.setText("")
+            self.says.setText("One of the numbers cannot be read yet. An odds ratio must be above zero; the spread must be above zero.")
+            return
+        self.preview.setText(D.regression_formula(spec))
+        n = self.doc.net.nodes[self.nid]
+        if self.kind == "logistic":
+            p0 = 1 / (1 + math.exp(-spec["intercept"]))
+            self.says.setText(f"With every term at zero the chance of {n.states[0].label or n.states[0].name} is {pct(p0)}. "
+                              "A coefficient of 0.69 doubles the odds for each step; 0 leaves them unchanged.")
+        else:
+            self.says.setText(f"With every term at zero the average of {n.name} is {num(spec['intercept'], 4)}.")
+
+    def _accept(self):
+        spec = self.spec()
+        if spec is None:
+            beep()
+            return
+        net = self.doc.net
+        n = net.nodes[self.nid]
+        changed_type = n.def_type != DEF_EXPR
+        try:
+            if changed_type:
+                net.set_def_type(self.nid, DEF_EXPR)
+            n.expression = D.regression_formula(spec)
+            net.touch_params(n)
+        except ModelError as e:
+            self.doc.message.emit(str(e))
+            return
+        self.doc.commit("Build regression", "structure" if changed_type else "params")
+        self.accept()
+
+
+def _small(text: str) -> QLabel:
+    lab = QLabel(text)
+    lab.setProperty("role", "hint")
+    lab.setWordWrap(True)
+    return lab
+
+
+def _name(text: str) -> QLabel:
+    lab = QLabel(text)
+    lab.setWordWrap(True)
+    return lab

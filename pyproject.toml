@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "open-source-bayesian-network"
+dynamic = ["version"]
+description = "A desktop program for Bayesian networks where every number can carry the evidence behind it."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = ["numpy>=2.0", "PySide6-Essentials>=6.7"]
+keywords = ["bayesian network", "probabilistic graphical model", "inference", "evidence", "decision analysis"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Mathematics",
+    "Environment :: X11 Applications :: Qt",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.urls]
+Homepage = "https://github.com/IWannaBeData/Open-Source-Bayesian-Network"
+
+[project.gui-scripts]
+open-source-bayesian-network = "dwm.app:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "dwm.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["dwm*"]

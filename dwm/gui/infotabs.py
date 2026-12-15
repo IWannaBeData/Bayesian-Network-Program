@@ -1,0 +1,1421 @@
+"""Embedded information: sources, figures and files, notes and custom fields.
+
+These tabs work on anything that carries information (a node, an arrow, a submodel, the network).
+They never hold on to the object itself, only to a function that finds it again, because undo
+replaces every object in the network."""
+from __future__ import annotations
+
+import json
+import mimetypes
+import os
+import re
+import tempfile
+
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QMimeData, QSize, Qt, QUrl, Signal
+from PySide6.QtGui import QColor, QCursor, QDesktopServices, QGuiApplication, QIcon, QImage, QKeySequence, QPainter, QPixmap
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
+                               QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+                               QListView, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QRadioButton, QScrollArea,
+                               QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+
+from ..core.model import MEASURES, STATUSES, Attachment, ModelError, Source, new_uid
+from . import theme as T
+from .widgets import (Card, ElidedLabel, FlowLayout, HelpButton, TagBar, ask_text, button, clear_layout, confirm, heading,
+                      hint, link, natural_key, row, tool)
+
+SOURCE_MIME = "application/x-dwm-source"
+GRADES = ["", "High", "Moderate", "Low", "Very low"]
+EMBED_LIMIT = 25 * 1024 * 1024
+
+
+class TextBox(QPlainTextEdit):
+    """A multi-line field that reports its text when you leave it."""
+    committed = Signal(str)
+
+    def __init__(self, text: str = "", height: int = 70, placeholder: str = ""):
+        super().__init__()
+        self.setPlainText(text)
+        self._last = text
+        self.setFixedHeight(height)
+        self.setPlaceholderText(placeholder)
+        self.setTabChangesFocus(True)
+
+    def set_text(self, text):
+        if text != self.toPlainText():
+            self.blockSignals(True)
+            self.setPlainText(text)
+            self.blockSignals(False)
+        self._last = text
+
+    def focusOutEvent(self, ev):
+        super().focusOutEvent(ev)
+        t = self.toPlainText()
+        if t != self._last:
+            self._last = t
+            self.committed.emit(t)
+
+
+def guess_from_text(text: str) -> Source:
+    """Make a source out of pasted text: pick out a DOI, a PMID, a year."""
+    s = Source(citation=" ".join(text.split()))
+    m = re.search(r"\b(10\.\d{4,9}/[^\s\"<>]+)", text)
+    if m:
+        s.doi = m.group(1).rstrip(".,;)")
+    m = re.search(r"PMID:?\s*(\d{5,9})", text, re.I)
+    if m:
+        s.pmid = m.group(1)
+    m = re.search(r"\b(19|20)\d{2}\b", text)
+    if m:
+        s.year = m.group(0)
+    if text.strip().lower().startswith(("http://", "https://")) and " " not in text.strip():
+        s.url = text.strip()
+        s.citation = ""
+    return s
+
+
+# ------------------------------------------------------------------ pictures and files (shared by Sources and Figures)
+
+def attachment_bytes(net, att: Attachment) -> bytes | None:
+    if att.blob and att.blob in net.blobs:
+        return net.blobs[att.blob]
+    if att.path and os.path.exists(att.path):
+        try:
+            with open(att.path, "rb") as f:
+                return f.read()
+        except OSError:
+            return None
+    return None
+
+
+def image_bytes(img: QImage) -> bytes:
+    ba = QByteArray()
+    buf = QBuffer(ba)
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    img.save(buf, "PNG")
+    return bytes(ba)
+
+
+def attach_bytes(net, holder, name: str, data: bytes, mime: str = "", caption: str = "", source: Source | None = None) -> Attachment:
+    """Embed a file in a node, arrow, submodel or the network; with `source` it belongs to that source."""
+    a = Attachment(name=name, mime=mime or mimetypes.guess_type(name)[0] or "application/octet-stream",
+                   blob=net.add_blob(data), caption=caption)
+    holder.attachments.append(a)
+    if source is not None:
+        a.source = source.uid
+        if a.uid not in source.figures:
+            source.figures.append(a.uid)
+    return a
+
+
+def attach_paths(doc, holder, paths, source: Source | None = None) -> list[Attachment]:
+    """Embed files from disk (very large ones are linked instead). Returns what was added."""
+    out = []
+    for path in paths:
+        if not os.path.isfile(path):
+            continue
+        name = os.path.basename(path)
+        mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        if os.path.getsize(path) > EMBED_LIMIT:
+            a = Attachment(name=name, mime=mime, path=path)
+            holder.attachments.append(a)
+            if source is not None:
+                a.source = source.uid
+                source.figures.append(a.uid)
+            doc.message.emit(f"{name} is large, so it was linked instead of embedded.")
+        else:
+            try:
+                with open(path, "rb") as f:
+                    data = f.read()
+            except OSError as e:
+                doc.message.emit(f"{name} could not be read: {e}")
+                continue
+            a = attach_bytes(doc.net, holder, name, data, mime, source=source)
+        out.append(a)
+    return out
+
+
+def source_files(holder, src: Source) -> list[Attachment]:
+    """The pictures and files that belong to one source."""
+    return [a for a in holder.attachments if a.source == src.uid or a.uid in src.figures]
+
+
+def clipboard_files():
+    """What the clipboard holds that can be attached: ("paths", [..]), ("image", QImage) or None."""
+    md = QGuiApplication.clipboard().mimeData()
+    if md is None:
+        return None
+    if md.hasUrls() and any(u.isLocalFile() for u in md.urls()):
+        return "paths", [u.toLocalFile() for u in md.urls() if u.isLocalFile()]
+    if md.hasImage():
+        img = QGuiApplication.clipboard().image()
+        if not img.isNull():
+            return "image", img
+    return None
+
+
+def dropped_files(md: QMimeData):
+    if md.hasUrls() and any(u.isLocalFile() for u in md.urls()):
+        return "paths", [u.toLocalFile() for u in md.urls() if u.isLocalFile()]
+    if md.hasImage():
+        img = md.imageData()
+        if isinstance(img, QImage) and not img.isNull():
+            return "image", img
+    return None
+
+
+def show_attachment(doc, a: Attachment, parent=None):
+    """Open a picture in the viewer, anything else in the program Windows uses for it."""
+    data = attachment_bytes(doc.net, a)
+    if data is None:
+        doc.message.emit(f"{a.name} could not be found" + (f" at {a.path}" if a.path else "") + ".")
+        return
+    if a.is_image and not a.mime.endswith("svg+xml"):
+        pm = QPixmap()
+        if pm.loadFromData(data):
+            ImageViewer(pm, a.name, a.caption, parent).exec()
+            return
+    if a.path and not a.blob:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(a.path))
+        return
+    d = os.path.join(tempfile.gettempdir(), "OpenSourceBayesianNetwork")
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, re.sub(r'[\\/:*?"<>|]', "_", a.name) or "file")
+    with open(path, "wb") as f:
+        f.write(data)
+    QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+
+def save_attachment_copy(doc, a: Attachment, parent=None):
+    data = attachment_bytes(doc.net, a)
+    if data is None:
+        doc.message.emit(f"{a.name} could not be found.")
+        return
+    path, _ = QFileDialog.getSaveFileName(parent, "Save a copy", a.name)
+    if path:
+        with open(path, "wb") as f:
+            f.write(data)
+
+
+FILE_FILTER = "Pictures and documents (*.png *.jpg *.jpeg *.gif *.bmp *.webp *.svg *.pdf *.docx *.xlsx *.csv *.txt);;All files (*)"
+
+
+# ------------------------------------------------------------------ source dialog
+
+class NodePickDialog(QDialog):
+    """Choose another node a study is about, and which way the relationship runs."""
+
+    def __init__(self, net, node_id: str, exclude=(), parent=None):
+        super().__init__(parent)
+        self.net, self.node_id = net, node_id
+        me = net.nodes[node_id].name
+        self.setWindowTitle("Another node")
+        self.setMinimumSize(380, 420)
+        lay = QVBoxLayout(self)
+        lay.addWidget(hint(f"Which other node is the study about, together with {me}? "
+                           "An arrow for reference is drawn between the two; it holds the study and changes no result."))
+        self.filter = QLineEdit()
+        self.filter.setPlaceholderText("Type to find a node")
+        self.filter.setClearButtonEnabled(True)
+        lay.addWidget(self.filter)
+        self.list = QListWidget()
+        for n in sorted(net.nodes.values(), key=lambda n: natural_key(n.name)):
+            if n.id == node_id or n.id in exclude:
+                continue
+            it = QListWidgetItem(n.name)
+            it.setData(Qt.ItemDataRole.UserRole, n.id)
+            self.list.addItem(it)
+        lay.addWidget(self.list, 1)
+        self.to_me = QRadioButton()
+        self.from_me = QRadioButton()
+        self.to_me.setChecked(True)
+        lay.addWidget(self.to_me)
+        lay.addWidget(self.from_me)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        self.ok = bb.button(QDialogButtonBox.StandardButton.Ok)
+        lay.addWidget(bb)
+        self.filter.textChanged.connect(self._filter)
+        self.list.currentItemChanged.connect(lambda *_: self._sync())
+        self.list.itemDoubleClicked.connect(lambda _it: self.accept())
+        self._sync()
+
+    def _filter(self, text):
+        t = text.strip().lower()
+        for i in range(self.list.count()):
+            it = self.list.item(i)
+            it.setHidden(bool(t) and t not in it.text().lower())
+
+    def _sync(self):
+        it = self.list.currentItem()
+        other = it.text() if it else "the other node"
+        me = self.net.nodes[self.node_id].name
+        self.to_me.setText(f"{other}  →  {me}")
+        self.from_me.setText(f"{me}  →  {other}")
+        self.ok.setEnabled(it is not None)
+
+    def result_pair(self):
+        it = self.list.currentItem()
+        if it is None:
+            return None
+        other = it.data(Qt.ItemDataRole.UserRole)
+        return (other, self.node_id) if self.to_me.isChecked() else (self.node_id, other)
+
+
+class SourceDialog(QDialog):
+    """One study (or other piece of evidence): the paper, what it reports, and the pictures or files that go with it.
+
+    about: on a node's page, the places the study can be filed under, as [(key, label)]; key None is the node itself and
+    ("arc", parent, child) one of its arrows. files: the attachments this source already has."""
+
+    def __init__(self, source: Source, parent=None, title="Source", net=None, files=(), about=None, about_default=None,
+                 node_id: str | None = None):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setMinimumWidth(900)
+        self.setAcceptDrops(True)
+        self.net = net
+        self.node_id = node_id
+        self.src = Source.from_dict(source.to_dict())
+        self.files = list(files)             # attachments kept
+        self.removed: set[str] = set()       # uids of attachments taken off
+        self.new_files: list[tuple] = []     # (name, bytes, mime) to add
+        outer = QVBoxLayout(self)
+        outer.setSpacing(10)
+        cols = QHBoxLayout()
+        cols.setSpacing(18)
+        outer.addLayout(cols)
+        left, right = QVBoxLayout(), QVBoxLayout()
+        left.setSpacing(7)
+        right.setSpacing(7)
+        cols.addLayout(left, 1)
+        cols.addLayout(right, 1)
+
+        # ---- left: the paper
+        left.addWidget(heading("Where it comes from", "sources"))
+        self.citation = QPlainTextEdit(self.src.citation)
+        self.citation.setFixedHeight(58)
+        self.citation.setPlaceholderText("Citation: authors, title, journal, year")
+        self.citation.setTabChangesFocus(True)
+        left.addWidget(self.citation)
+        g = QGridLayout()
+        g.setHorizontalSpacing(8)
+        g.setVerticalSpacing(6)
+        self.f = {}
+
+        def field(key, label, r, c, span=1, placeholder=""):
+            g.addWidget(QLabel(label), r, c * 2)
+            e = QLineEdit(str(getattr(self.src, key) or ""))
+            e.setPlaceholderText(placeholder)
+            g.addWidget(e, r, c * 2 + 1, 1, span * 2 - 1)
+            self.f[key] = e
+        field("paper_id", "Paper ID", 0, 0)
+        field("year", "Year", 0, 1)
+        field("doi", "DOI", 1, 0, placeholder="10.xxxx/…")
+        field("pmid", "PMID", 1, 1)
+        field("url", "Link", 2, 0, 2, "https://…")
+        field("study_type", "Study type", 3, 0, placeholder="cohort, survey, meta-analysis…")
+        field("n", "N", 3, 1)
+        field("population", "Population", 4, 0, 2, "who or what was studied")
+        field("followup", "Follow-up", 5, 0)
+        field("comparator", "Comparator", 5, 1)
+        left.addLayout(g)
+        self.about = None
+        if about:
+            left.addWidget(heading("This study is about", "sources"))
+            self.about = QListWidget()
+            self.about.setToolTip("Tick every place this study belongs. It is filed on the node itself, or on the arrow between two nodes.")
+            for key, label in about:
+                self._about_item(key, label, key == about_default)
+            self.about.setFixedHeight(min(5, max(2, self.about.count())) * 24 + 6)
+            left.addWidget(self.about)
+            left.addWidget(row(link("Another node…", self._another_node,
+                                    "File the study under the link with a node this one is not connected to yet"), None))
+        left.addStretch(1)
+
+        # ---- right: what it reports
+        right.addWidget(heading("What it reports (exactly as written)"))
+        g2 = QGridLayout()
+        g2.setHorizontalSpacing(8)
+        g2.setVerticalSpacing(6)
+        self.measure = QComboBox()
+        self.measure.setEditable(True)
+        self.measure.addItems(MEASURES)
+        self.measure.setCurrentText(self.src.measure)
+        g2.addWidget(QLabel("Measure"), 0, 0)
+        g2.addWidget(self.measure, 0, 1, 1, 3)
+        for i, (key, label) in enumerate((("value", "Value"), ("ci_low", "95% low"), ("ci_high", "95% high"), ("p_value", "p"))):
+            g2.addWidget(QLabel(label), 1, i * 2)
+            e = QLineEdit(str(getattr(self.src, key) or ""))
+            e.setMinimumWidth(56)
+            g2.addWidget(e, 1, i * 2 + 1)
+            self.f[key] = e
+        g2.addWidget(QLabel("Adjusted for"), 2, 0)
+        e = QLineEdit(self.src.adjustment)
+        g2.addWidget(e, 2, 1, 1, 7)
+        self.f["adjustment"] = e
+        g2.addWidget(QLabel("Where in it"), 3, 0)
+        e = QLineEdit(self.src.location)
+        e.setPlaceholderText("Table 2, row 4; Figure 3; page 7")
+        g2.addWidget(e, 3, 1, 1, 7)
+        self.f["location"] = e
+        right.addLayout(g2)
+        self.quote = QPlainTextEdit(self.src.quote)
+        self.quote.setFixedHeight(52)
+        self.quote.setPlaceholderText("Word-for-word excerpt")
+        self.quote.setTabChangesFocus(True)
+        right.addWidget(self.quote)
+        self.notes = QPlainTextEdit(self.src.notes)
+        self.notes.setFixedHeight(42)
+        self.notes.setPlaceholderText("Your notes about this source")
+        self.notes.setTabChangesFocus(True)
+        right.addWidget(self.notes)
+        right.addWidget(heading("Pictures and files", "figures", extra=[
+            link("Add…", self._add_files, "Attach a picture, a PDF or any other file to this source"),
+            link("Paste", self._paste, "Attach the picture or files on the clipboard (Ctrl+V)")]))
+        self.strip = QListWidget()
+        self.strip.setViewMode(QListView.ViewMode.IconMode)
+        self.strip.setIconSize(QSize(52, 52))
+        self.strip.setGridSize(QSize(84, 78))
+        self.strip.setFlow(QListView.Flow.LeftToRight)
+        self.strip.setWrapping(False)
+        self.strip.setMovement(QListView.Movement.Static)
+        self.strip.setFixedHeight(96)
+        self.strip.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.strip.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.strip.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.strip.customContextMenuRequested.connect(self._strip_menu)
+        self.strip.setToolTip("Drop pictures or files here. Right-click one to take it off.")
+        right.addWidget(self.strip)
+        self.used = QCheckBox("Numbers in the model come from this source")
+        self.used.setChecked(bool(self.src.used))
+        right.addWidget(self.used)
+        right.addStretch(1)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(self._ok)
+        bb.rejected.connect(self.reject)
+        outer.addWidget(bb)
+        self._fill_strip()
+
+    # ---- what it is about
+    def _about_item(self, key, label, checked=False):
+        it = QListWidgetItem(label)
+        it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
+        it.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+        it.setData(Qt.ItemDataRole.UserRole, key)
+        self.about.addItem(it)
+        return it
+
+    def _another_node(self):
+        if self.net is None or self.node_id is None:
+            return
+        dlg = NodePickDialog(self.net, self.node_id, parent=self)
+        if dlg.exec() != QDialog.DialogCode.Accepted or dlg.result_pair() is None:
+            return
+        self.add_pair(*dlg.result_pair())
+
+    def add_pair(self, p: str, c: str):
+        """Tick the arrow p -> c in the list, adding a line for it when the two are not connected yet."""
+        for i in range(self.about.count()):
+            k = self.about.item(i).data(Qt.ItemDataRole.UserRole)
+            if k and tuple(k[1:]) == (p, c):
+                self.about.item(i).setCheckState(Qt.CheckState.Checked)
+                return
+        label = f"{self.net.nodes[p].name}  →  {self.net.nodes[c].name}"
+        exists = (p, c) in self.net.arcs
+        self._about_item(("arc" if exists else "new", p, c), label + ("" if exists else "   (new arrow, for reference)"), True)
+        self.about.setFixedHeight(min(5, max(2, self.about.count())) * 24 + 6)
+        self.about.scrollToBottom()
+
+    def about_keys(self) -> list:
+        """The places ticked. Empty when the dialog has no such list."""
+        if self.about is None:
+            return []
+        return [self.about.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.about.count())
+                if self.about.item(i).checkState() == Qt.CheckState.Checked]
+
+    def _ok(self):
+        if self.about is not None and not self.about_keys():
+            self.about.item(0).setCheckState(Qt.CheckState.Checked)     # nothing ticked: it is about the node itself
+        self.accept()
+
+    # ---- pictures and files
+    def _fill_strip(self):
+        self.strip.clear()
+        for a in self.files:
+            if a.uid in self.removed:
+                continue
+            it = QListWidgetItem(QIcon(thumbnail(self.net, a, 52)) if self.net is not None else QIcon(), a.name)
+            it.setData(Qt.ItemDataRole.UserRole, ("old", a.uid))
+            it.setToolTip(a.caption or a.name)
+            self.strip.addItem(it)
+        for i, (name, data, mime) in enumerate(self.new_files):
+            tmp = Attachment(name=name, mime=mime)
+            pm = QPixmap()
+            icon = QIcon(pm.scaled(52, 52, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)) \
+                if mime.startswith("image/") and pm.loadFromData(data) else QIcon(thumbnail(self.net, tmp, 52))
+            it = QListWidgetItem(icon, name)
+            it.setData(Qt.ItemDataRole.UserRole, ("new", i))
+            it.setToolTip(name)
+            self.strip.addItem(it)
+
+    def add_file_paths(self, paths):
+        for path in paths:
+            if not os.path.isfile(path):
+                continue
+            if os.path.getsize(path) > EMBED_LIMIT:
+                continue
+            with open(path, "rb") as f:
+                name = os.path.basename(path)
+                self.new_files.append((name, f.read(), mimetypes.guess_type(name)[0] or "application/octet-stream"))
+        self._fill_strip()
+
+    def add_image(self, img: QImage):
+        k = len(self.files) - len(self.removed) + len(self.new_files) + 1
+        self.new_files.append((f"picture {k}.png", image_bytes(img), "image/png"))
+        self._fill_strip()
+
+    def _take(self, got) -> bool:
+        if not got:
+            return False
+        if got[0] == "paths":
+            self.add_file_paths(got[1])
+        else:
+            self.add_image(got[1])
+        return True
+
+    def _add_files(self):
+        paths, _ = QFileDialog.getOpenFileNames(self, "Add pictures or files", "", FILE_FILTER)
+        self.add_file_paths(paths)
+
+    def _paste(self):
+        self._take(clipboard_files())
+
+    def _strip_menu(self, pos):
+        it = self.strip.itemAt(pos)
+        if it is None:
+            return
+        m = QMenu(self)
+        m.addAction("Take off this source", lambda: self._remove_item(it.data(Qt.ItemDataRole.UserRole)))
+        m.exec(self.strip.mapToGlobal(pos))
+
+    def _remove_item(self, ref):
+        kind, v = ref
+        if kind == "old":
+            self.removed.add(v)
+        elif 0 <= v < len(self.new_files):
+            self.new_files.pop(v)
+        self._fill_strip()
+
+    def keyPressEvent(self, ev):
+        if ev.matches(QKeySequence.StandardKey.Paste) and not isinstance(self.focusWidget(), (QLineEdit, QPlainTextEdit)):
+            self._paste()
+            return
+        if ev.key() == Qt.Key.Key_Delete and self.strip.hasFocus() and self.strip.currentItem() is not None:
+            self._remove_item(self.strip.currentItem().data(Qt.ItemDataRole.UserRole))
+            return
+        super().keyPressEvent(ev)
+
+    def dragEnterEvent(self, ev):
+        if dropped_files(ev.mimeData()):
+            ev.acceptProposedAction()
+
+    def dropEvent(self, ev):
+        if self._take(dropped_files(ev.mimeData())):
+            ev.acceptProposedAction()
+
+    def result_source(self) -> Source:
+        s = self.src
+        s.citation = " ".join(self.citation.toPlainText().split())
+        for k, e in self.f.items():
+            setattr(s, k, e.text().strip())
+        s.measure = self.measure.currentText().strip()
+        s.quote = self.quote.toPlainText().strip()
+        s.notes = self.notes.toPlainText().strip()
+        s.used = self.used.isChecked()
+        return s
+
+
+# ------------------------------------------------------------------ sources tab
+
+class Thumb(QLabel):
+    """A small picture of one file on a source card. Click to open it; right-click for more."""
+
+    def __init__(self, tab, key, src_uid: str, att: Attachment, size: int = 52):
+        super().__init__()
+        self.tab, self.key, self.src_uid, self.att_uid = tab, key, src_uid, att.uid
+        self.setPixmap(thumbnail(tab.doc.net, att, size))
+        self.setFixedSize(size, size)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip((att.caption or att.name) + "\nClick to open. Right-click for more.")
+
+    def mouseReleaseEvent(self, ev):
+        if ev.button() == Qt.MouseButton.LeftButton and self.rect().contains(ev.position().toPoint()):
+            self.tab.open_file(self.key, self.att_uid)
+
+    def contextMenuEvent(self, ev):
+        m = QMenu(self)
+        m.addAction("Open", lambda: self.tab.open_file(self.key, self.att_uid))
+        m.addAction("Caption…", lambda: self.tab.caption_file(self.key, self.att_uid))
+        m.addAction("Save a copy…", lambda: self.tab.save_file(self.key, self.att_uid))
+        m.addSeparator()
+        m.addAction("Take off this source (keep under Figures)", lambda: self.tab.detach_file(self.key, self.src_uid, self.att_uid))
+        m.addAction("Remove", lambda: self.tab.remove_file(self.key, self.att_uid))
+        m.exec(ev.globalPos())
+
+
+class SourceCard(Card):
+    def __init__(self, src: Source, tab, key=None):
+        super().__init__(padding=9, spacing=4)
+        self.uid = src.uid
+        self.key = key
+        self.tab = tab
+        self.setAcceptDrops(True)
+        top = QHBoxLayout()
+        top.setSpacing(6)
+        title = ElidedLabel(src.label())
+        title.setStyleSheet("font-weight: 600;")
+        top.addWidget(title, 1)
+        if src.short():
+            chip = QLabel(src.short())
+            chip.setStyleSheet(f"background: {T.ACCENT_SOFT}; color: {T.ACCENT_DARK}; border-radius: 8px; padding: 1px 8px;")
+            chip.setToolTip("The measure exactly as reported")
+            top.addWidget(chip)
+        self.lay.addLayout(top)
+        if src.citation:
+            c = QLabel(src.citation)
+            c.setWordWrap(True)
+            c.setStyleSheet(f"color: {T.TEXT_2};")
+            c.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            c.setMaximumHeight(52)
+            self.lay.addWidget(c)
+        meta = [x for x in (src.study_type, src.population, f"N = {src.n}" if src.n else "", src.location) if x]
+        if meta:
+            m = ElidedLabel(" · ".join(meta))
+            m.setProperty("role", "hint")
+            self.lay.addWidget(m)
+        if src.quote:
+            q = QLabel("“" + src.quote[:260] + ("…" if len(src.quote) > 260 else "") + "”")
+            q.setWordWrap(True)
+            q.setStyleSheet(f"color: {T.TEXT_2}; font-style: italic; border-left: 2px solid {T.BORDER_STRONG}; padding-left: 7px;")
+            self.lay.addWidget(q)
+        holder = tab.holder(key)
+        files = source_files(holder, src) if holder is not None else []
+        if files:
+            strip = QWidget()
+            fl = FlowLayout(strip, 6)
+            for a in files:
+                fl.addWidget(Thumb(tab, key, src.uid, a))
+            self.lay.addWidget(strip)
+        elsewhere = tab.doc.net.cited_elsewhere(src)
+        if elsewhere:
+            places = []
+            for where, _s in elsewhere:
+                lab = tab.doc.net.where_label(where)
+                if lab not in places:
+                    places.append(lab)
+            also = link(f"Same paper in {len(places)} other place{'s' if len(places) != 1 else ''}",
+                        lambda: tab.show_elsewhere(self.uid, self.key), "\n".join(places[:25]))
+            self.lay.addWidget(row(also, None))
+        used = QCheckBox("Used in the model")
+        used.setChecked(bool(src.used))
+        used.setToolTip("Tick when numbers in the model were taken from this source")
+        used.toggled.connect(lambda on: tab.set_used(self.uid, on, self.key))
+        btns = [used, None]
+        if src.link():
+            btns.append(link("Open", lambda: QDesktopServices.openUrl(QUrl(src.link())), src.link()))
+        btns += [link("Attach", lambda: tab.attach_dialog(self.key, self.uid),
+                      "Attach a picture, a PDF or any other file to this source. You can also drop it on this card."),
+                 link("Edit", lambda: tab.edit(self.uid, self.key)), link("Remove", lambda: tab.remove(self.uid, self.key))]
+        self.lay.addWidget(row(*btns, spacing=6))
+
+    def mouseDoubleClickEvent(self, ev):
+        self.tab.edit(self.uid, self.key)
+
+    def dragEnterEvent(self, ev):
+        if dropped_files(ev.mimeData()):
+            ev.acceptProposedAction()
+        else:
+            ev.ignore()
+
+    def dropEvent(self, ev):
+        got = dropped_files(ev.mimeData())
+        if got:
+            self.tab.attach_to(self.key, self.uid, got)
+            ev.acceptProposedAction()
+
+
+class SourcesTab(QWidget):
+    """Where the information comes from.
+
+    On a node's page (node_id given) the tab shows the node's own sources and, under a heading per arrow, the studies
+    held by every arrow that touches the node, so one place shows everything known about the node and its connections.
+    Each study still lives where it belongs: on the node, or on the arrow between two nodes."""
+
+    def __init__(self, doc, resolver, node_id: str | None = None, open_arc=None, parent=None):
+        super().__init__(parent)
+        self.doc = doc
+        self.resolver = resolver
+        self.node_id = node_id
+        self.open_arc = open_arc
+        self.setAcceptDrops(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 8, 10, 10)
+        lay.setSpacing(8)
+        lay.addWidget(row(button("Add source", lambda: self.add(), icon="plus",
+                                 tip="Add a study or other source: the citation, what it reports, pictures and files"),
+                          button("Paste citation", self.paste, tip="Make a source from the text on the clipboard"),
+                          button("Picture or file", lambda: self.attach_dialog(), tip="Add a picture, a PDF or any other file to a source here.\n"
+                                 "You can also drop files on this tab, or paste a screenshot with Ctrl+V."),
+                          None, HelpButton("sources")))
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.holder_w = QWidget()
+        self.cards = QVBoxLayout(self.holder_w)
+        self.cards.setContentsMargins(0, 0, 0, 0)
+        self.cards.setSpacing(7)
+        self.scroll.setWidget(self.holder_w)
+        lay.addWidget(self.scroll, 1)
+        self.build()
+
+    # ---- where things live
+    def holder(self, key=None):
+        """The node, arrow, submodel or network a key stands for. None is the page's own object."""
+        if key is None:
+            return self.resolver()
+        if key[0] == "arc":
+            return self.doc.net.arcs.get((key[1], key[2]))
+        return None
+
+    def groups(self) -> list:
+        """[(key, holder, title)]: the page's own object first, then (on a node) each arrow that touches it."""
+        h = self.resolver()
+        if h is None:
+            return []
+        out = [(None, h, "")]
+        if self.node_id is not None and self.node_id in self.doc.net.nodes:
+            net = self.doc.net
+            for a in net.arcs_of(self.node_id):
+                title = (f"From {net.nodes[a.parent].name}" if a.child == self.node_id else f"To {net.nodes[a.child].name}")
+                out.append((("arc", a.parent, a.child), a, title))
+        return out
+
+    def build(self):
+        clear_layout(self.cards)
+        groups = self.groups()
+        if not groups:
+            return
+        own = groups[0][1]
+        arrows = groups[1:]
+        if not own.sources and not any(a.sources for _k, a, _t in arrows):
+            self.cards.addWidget(hint("No sources yet. Add what this is based on: the citation, the measure exactly as "
+                                      "reported, where it is written, a quote, and pictures or files (a screenshot of the "
+                                      "table, the PDF). Sources travel with the file."))
+        if arrows and own.sources:
+            self.cards.addWidget(self._group_head("About this node itself", len(own.sources), None, False))
+        for s in own.sources:
+            self.cards.addWidget(SourceCard(s, self, None))
+        if arrows:
+            self.cards.addWidget(self._section("With other nodes",
+                                               "Studies about the link between this node and another one live on the arrow "
+                                               "between the two. They are all listed here."))
+            for key, a, title in arrows:
+                self.cards.addWidget(self._group_head(title, len(a.sources), key, not a.used))
+                for s in a.sources:
+                    self.cards.addWidget(SourceCard(s, self, key))
+        self.cards.addStretch(1)
+
+    def _section(self, text, tip=""):
+        lab = QLabel(text)
+        lab.setProperty("role", "section")
+        lab.setToolTip(tip)
+        lab.setContentsMargins(0, 8, 0, 0)
+        return lab
+
+    def _group_head(self, title, n, key, reference):
+        lab = ElidedLabel(title)
+        lab.setStyleSheet(f"font-weight: 600; color: {T.TEXT};")
+        full = title
+        if key is not None:
+            net = self.doc.net
+            full = f"The arrow {net.nodes[key[1]].name} → {net.nodes[key[2]].name}"
+        lab.setToolTip(full + ("\nReference-only arrow: it holds studies and changes no result." if reference else ""))
+        count = QLabel(f"{n} stud{'y' if n == 1 else 'ies'}" if n else "none yet")
+        count.setProperty("role", "hint")
+        items = [lab, count]
+        if key is None:
+            items.append(None)
+        if key is not None:
+            if self.open_arc is not None:
+                items.append(link("Open arrow", lambda: self.open_arc((key[1], key[2])), "Everything this arrow holds"))
+            items.append(link("Add", lambda: self.add(key=key), "Add a study about these two nodes"))
+        w = row(*items, spacing=6, margins=(0, 4, 0, 0))
+        lab.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        w.layout().setStretch(0, 1)
+        return w
+
+    def count(self):
+        """Sources held by the page's own object."""
+        h = self.resolver()
+        return len(h.sources) if h is not None else 0
+
+    def total(self):
+        """Everything listed: own sources plus, on a node, those of its arrows."""
+        return sum(len(h.sources) for _k, h, _t in self.groups())
+
+    def _commit(self, label, kind="info"):
+        self.doc.commit(label, kind, origin=self if kind == "info" else None)
+        self.build()
+
+    def _find(self, uid, key=None):
+        h = self.holder(key)
+        return h, (h.source_by_uid(uid) if h is not None else None)
+
+    # ---- adding and editing sources
+    def _about_choices(self):
+        if self.node_id is None or self.node_id not in self.doc.net.nodes:
+            return None
+        return [(k, t if k is not None else f"{self.doc.net.nodes[self.node_id].name} itself") for k, _h, t in self.groups()]
+
+    def add(self, source: Source | None = None, key=None):
+        if self.resolver() is None:
+            return
+        dlg = SourceDialog(source or Source(), self, "Add source", net=self.doc.net, about=self._about_choices(),
+                           about_default=key, node_id=self.node_id)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self.file_source(dlg.result_source(), dlg.about_keys() or [key], dlg.new_files)
+
+    def file_source(self, source: Source, keys, new_files=()):
+        """Put a source in every place it is about. Each place gets its own copy, so the number can differ per arrow."""
+        net = self.doc.net
+        made_arrow = False
+        first = True
+        for key in keys:
+            if key is not None and key[0] == "new":
+                try:
+                    net.add_arc(key[1], key[2], used=False)
+                except ModelError as e:
+                    self.doc.message.emit(str(e))
+                    continue
+                made_arrow = True
+                key = ("arc", key[1], key[2])
+            h = self.holder(key)
+            if h is None:
+                continue
+            s = source if first else Source.from_dict({**source.to_dict(), "uid": new_uid(), "figures": []})
+            first = False
+            h.sources.append(s)
+            for name, data, mime in new_files:
+                attach_bytes(net, h, name, data, mime, source=s)
+        if not first:
+            self._commit("Add source", "structure" if made_arrow else "info")
+
+    def add_direct(self, source: Source):
+        h = self.resolver()
+        if h is None:
+            return
+        h.sources.append(source)
+        self._commit("Add source")
+
+    def paste(self):
+        text = QGuiApplication.clipboard().text().strip()
+        if not text:
+            if clipboard_files():
+                self.attach_dialog(got=clipboard_files())
+                return
+            self.doc.message.emit("The clipboard has no text. Copy a citation first.")
+            return
+        self.add(guess_from_text(text))
+
+    def edit(self, uid, key=None):
+        h, s = self._find(uid, key)
+        if s is None:
+            return
+        dlg = SourceDialog(s, self, "Edit source", net=self.doc.net, files=source_files(h, s))
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            new = dlg.result_source()
+            h.sources[h.sources.index(s)] = new
+            if dlg.removed:
+                for a in h.attachments:
+                    if a.uid in dlg.removed:
+                        a.source = ""
+                new.figures = [u for u in new.figures if u not in dlg.removed]
+            for name, data, mime in dlg.new_files:
+                attach_bytes(self.doc.net, h, name, data, mime, source=new)
+            self._commit("Edit source")
+
+    def remove(self, uid, key=None):
+        h, s = self._find(uid, key)
+        if s is None:
+            return
+        h.sources.remove(s)
+        for a in h.attachments:          # its pictures stay under Figures, no longer tied to a source
+            if a.source == s.uid:
+                a.source = ""
+        self._commit("Remove source")
+
+    def set_used(self, uid, on, key=None):
+        h, s = self._find(uid, key)
+        if s is not None and bool(s.used) != on:
+            s.used = on
+            self.doc.commit("Mark source", "info", origin=self)
+
+    def show_elsewhere(self, uid, key=None):
+        h, s = self._find(uid, key)
+        if s is None:
+            return
+        net = self.doc.net
+        m = QMenu(self)
+        seen = set()
+        for where, other in net.cited_elsewhere(s):
+            if where in seen:
+                continue
+            seen.add(where)
+            text = net.where_label(where) + (f"    {other.short()}" if other.short() else "")
+            act = m.addAction(text)
+            act.setData(where)
+        chosen = m.exec(QCursor.pos())
+        if chosen is not None and chosen.data():
+            self.go_to(chosen.data())
+
+    def go_to(self, where):
+        from .widgets import bus
+        if where[0] == "arc" and self.open_arc is not None:
+            self.open_arc((where[1], where[2]))
+        else:
+            bus.goto.emit(where)
+
+    # ---- pictures and files on a source
+    def all_sources(self) -> list:
+        return [(key, s) for key, h, _t in self.groups() for s in h.sources]
+
+    def attach_to(self, key, uid, got) -> bool:
+        """Attach files ("paths", [...]) or a picture ("image", QImage) to one source."""
+        h, s = self._find(uid, key)
+        if s is None or not got:
+            return False
+        if got[0] == "paths":
+            added = attach_paths(self.doc, h, got[1], s)
+        else:
+            k = len(h.attachments) + 1
+            added = [attach_bytes(self.doc.net, h, f"picture {k}.png", image_bytes(got[1]), "image/png", source=s)]
+        if added:
+            self._commit("Add picture or file to a source")
+        return bool(added)
+
+    def attach_new(self, got, key=None) -> bool:
+        """Make a new source out of dropped files: the file name becomes its title until the citation is typed."""
+        h = self.holder(key)
+        if h is None or not got:
+            return False
+        if got[0] == "paths":
+            names = [os.path.splitext(os.path.basename(p))[0] for p in got[1] if os.path.isfile(p)]
+            if not names:
+                return False
+            title = names[0] + (f" and {len(names) - 1} more" if len(names) > 1 else "")
+        else:
+            title = "Picture"
+        s = Source(citation=title)
+        h.sources.append(s)
+        ok = self.attach_to(key, s.uid, got)
+        if not ok:
+            h.sources.remove(s)
+            return False
+        self.doc.message.emit("Added as a new source. Double-click it to type the citation and what it reports.")
+        return True
+
+    def attach_dialog(self, key=None, uid=None, got=None):
+        """Ask for files (unless given) and for the source they belong to (unless given)."""
+        if got is None:
+            paths, _ = QFileDialog.getOpenFileNames(self, "Add pictures or files", "", FILE_FILTER)
+            if not paths:
+                return
+            got = ("paths", paths)
+        if uid is not None:
+            self.attach_to(key, uid, got)
+            return
+        srcs = self.all_sources()
+        if not srcs:
+            self.attach_new(got)
+            return
+        if len(srcs) == 1:
+            self.attach_to(srcs[0][0], srcs[0][1].uid, got)
+            return
+        m = QMenu(self)
+        m.addSection("Which source does it belong to?")
+        for k, s in srcs:
+            text = (s.label() + ("    " + s.short() if s.short() else ""))[:70]
+            m.addAction(text).setData(("to", k, s.uid))
+        m.addSeparator()
+        m.addAction("A new source").setData(("new",))
+        chosen = m.exec(QCursor.pos())
+        if chosen is None or not chosen.data():
+            return
+        d = chosen.data()
+        if d[0] == "to":
+            self.attach_to(d[1], d[2], got)
+        else:
+            self.attach_new(got)
+
+    def _file(self, key, att_uid):
+        h = self.holder(key)
+        if h is None:
+            return None, None
+        for a in h.attachments:
+            if a.uid == att_uid:
+                return h, a
+        return h, None
+
+    def open_file(self, key, att_uid):
+        _h, a = self._file(key, att_uid)
+        if a is not None:
+            show_attachment(self.doc, a, self)
+
+    def save_file(self, key, att_uid):
+        _h, a = self._file(key, att_uid)
+        if a is not None:
+            save_attachment_copy(self.doc, a, self)
+
+    def caption_file(self, key, att_uid):
+        _h, a = self._file(key, att_uid)
+        if a is None:
+            return
+        t = ask_text(self, "Caption", "What does this show, and where is it from?", a.caption, placeholder="Figure 3, adjusted model")
+        if t is not None:
+            a.caption = t.strip()
+            self._commit("Edit caption")
+
+    def detach_file(self, key, src_uid, att_uid):
+        h, a = self._file(key, att_uid)
+        if a is None:
+            return
+        a.source = ""
+        s = h.source_by_uid(src_uid)
+        if s is not None and att_uid in s.figures:
+            s.figures.remove(att_uid)
+        self._commit("Take file off a source")
+
+    def remove_file(self, key, att_uid):
+        h, a = self._file(key, att_uid)
+        if a is None:
+            return
+        h.attachments.remove(a)
+        for s in h.sources:
+            if att_uid in s.figures:
+                s.figures.remove(att_uid)
+        self._commit("Remove file")
+
+    # ---- paste and drop on the tab
+    def _card_at(self, pos):
+        w = self.childAt(pos)
+        while w is not None and not isinstance(w, SourceCard):
+            w = w.parentWidget()
+        return w
+
+    def keyPressEvent(self, ev):
+        if ev.matches(QKeySequence.StandardKey.Paste):
+            got = clipboard_files()
+            if got:
+                card = self._card_at(self.mapFromGlobal(QCursor.pos()))
+                if card is not None:
+                    self.attach_to(card.key, card.uid, got)
+                else:
+                    self.attach_dialog(got=got)
+            else:
+                self.paste()
+            return
+        super().keyPressEvent(ev)
+
+    def dragEnterEvent(self, ev):
+        md = ev.mimeData()
+        if md.hasFormat(SOURCE_MIME) or dropped_files(md) or md.hasText():
+            ev.acceptProposedAction()
+
+    def dropEvent(self, ev):
+        md = ev.mimeData()
+        if md.hasFormat(SOURCE_MIME):
+            for d in json.loads(bytes(md.data(SOURCE_MIME)).decode("utf-8")):
+                d.pop("uid", None)
+                self.add_direct(Source.from_dict(d))
+            ev.acceptProposedAction()
+            return
+        got = dropped_files(md)
+        if got:
+            self.attach_dialog(got=got)
+            ev.acceptProposedAction()
+        elif md.hasText() and md.text().strip():
+            self.add(guess_from_text(md.text()))
+            ev.acceptProposedAction()
+
+
+# ------------------------------------------------------------------ figures and files
+
+def thumbnail(net, att: Attachment, size: int = 112) -> QPixmap:
+    pm = QPixmap(size, size)
+    pm.fill(QColor(T.PANEL))
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    drawn = False
+    if att.is_image:
+        data = attachment_bytes(net, att)
+        img = QImage()
+        if data and img.loadFromData(data):
+            sc = img.scaled(size - 2, size - 2, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            x, y = (size - sc.width()) // 2, (size - sc.height()) // 2
+            p.drawImage(x, y, sc)
+            p.setPen(QColor(T.BORDER))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(x, y, sc.width() - 1, sc.height() - 1)
+            drawn = True
+    if not drawn:
+        ext = (os.path.splitext(att.name)[1][1:] or "file").upper()[:5]
+        p.setPen(QColor(T.BORDER_STRONG))
+        p.setBrush(QColor(T.PANEL))
+        p.drawRoundedRect(size * 0.26, size * 0.14, size * 0.48, size * 0.62, 5, 5)
+        p.setPen(QColor(T.TEXT_2))
+        p.setFont(T.font(9, True))
+        p.drawText(0, 0, size, int(size * 0.9), Qt.AlignmentFlag.AlignCenter, ext)
+    p.end()
+    return pm
+
+
+class ImageViewer(QDialog):
+    def __init__(self, pixmap: QPixmap, title: str, caption: str = "", parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.pm = pixmap
+        self.label = QLabel()
+        self.label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.label.setStyleSheet("background: #2A2E35;")
+        sa = QScrollArea()
+        sa.setWidget(self.label)
+        sa.setWidgetResizable(True)
+        lay.addWidget(sa, 1)
+        if caption:
+            c = QLabel(caption)
+            c.setWordWrap(True)
+            c.setContentsMargins(12, 8, 12, 8)
+            lay.addWidget(c)
+        screen = QGuiApplication.primaryScreen().availableGeometry()
+        w = min(int(screen.width() * 0.8), max(480, pixmap.width() + 40))
+        h = min(int(screen.height() * 0.8), max(360, pixmap.height() + 80))
+        self.resize(w, h)
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        avail = self.size() - QSize(24, 70)
+        if self.pm.width() > avail.width() or self.pm.height() > avail.height():
+            self.label.setPixmap(self.pm.scaled(avail, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        else:
+            self.label.setPixmap(self.pm)
+
+
+class FiguresTab(QWidget):
+    def __init__(self, doc, resolver, parent=None):
+        super().__init__(parent)
+        self.doc = doc
+        self.resolver = resolver
+        self.setAcceptDrops(True)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 8, 10, 10)
+        lay.setSpacing(8)
+        lay.addWidget(row(button("Add file", self.add_files, icon="plus"),
+                          button("Paste", self.paste, tip="Paste an image or files from the clipboard (Ctrl+V)"),
+                          None, HelpButton("figures")))
+        self.list = QListWidget()
+        self.list.setViewMode(QListView.ViewMode.IconMode)
+        self.list.setIconSize(QSize(112, 112))
+        self.list.setGridSize(QSize(132, 156))
+        self.list.setResizeMode(QListView.ResizeMode.Adjust)
+        self.list.setMovement(QListView.Movement.Static)
+        self.list.setWordWrap(True)
+        self.list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.list.itemDoubleClicked.connect(lambda it: self.open(it.data(Qt.ItemDataRole.UserRole)))
+        self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self._menu)
+        lay.addWidget(self.list, 1)
+        self.empty = hint("Nothing embedded yet. Paste a screenshot of the figure or table a number came from, or add the PDF. "
+                          "Files are stored inside the network file.")
+        lay.addWidget(self.empty)
+        self.build()
+
+    def build(self):
+        self.list.clear()
+        h = self.resolver()
+        if h is None:
+            return
+        for a in h.attachments:
+            it = QListWidgetItem(QIcon(thumbnail(self.doc.net, a)), a.caption or a.name)
+            it.setData(Qt.ItemDataRole.UserRole, a.uid)
+            tip = a.name + ("\n" + a.caption if a.caption else "")
+            tip += "\nLinked file: " + a.path if a.path and not a.blob else ""
+            src = h.source_by_uid(a.source) if a.source else None
+            if src is not None:
+                tip += "\nBelongs to the source: " + src.label()
+            it.setToolTip(tip)
+            self.list.addItem(it)
+        self.empty.setVisible(not h.attachments)
+        self.list.setVisible(bool(h.attachments))
+
+    def count(self):
+        h = self.resolver()
+        return len(h.attachments) if h is not None else 0
+
+    def _find(self, uid):
+        h = self.resolver()
+        if h is None:
+            return None, None
+        for a in h.attachments:
+            if a.uid == uid:
+                return h, a
+        return h, None
+
+    def _commit(self, label):
+        self.doc.commit(label, "info", origin=self)
+        self.build()
+
+    # ---- adding
+    def add_bytes(self, name: str, data: bytes, mime: str = "", caption: str = ""):
+        h = self.resolver()
+        if h is None:
+            return
+        attach_bytes(self.doc.net, h, name, data, mime, caption)
+
+    def add_paths(self, paths):
+        h = self.resolver()
+        if h is None:
+            return
+        if attach_paths(self.doc, h, paths):
+            self._commit("Add file")
+
+    def add_files(self):
+        paths, _ = QFileDialog.getOpenFileNames(self, "Add figures or files", "", FILE_FILTER)
+        self.add_paths(paths)
+
+    def add_image(self, img: QImage, name: str = "figure.png"):
+        self.add_bytes(name, image_bytes(img), "image/png")
+        self._commit("Paste figure")
+
+    def paste(self) -> bool:
+        md = QGuiApplication.clipboard().mimeData()
+        if md is None:
+            return False
+        if md.hasUrls() and any(u.isLocalFile() for u in md.urls()):
+            self.add_paths([u.toLocalFile() for u in md.urls() if u.isLocalFile()])
+            return True
+        if md.hasImage():
+            img = QGuiApplication.clipboard().image()
+            if not img.isNull():
+                h = self.resolver()
+                k = len(h.attachments) + 1 if h is not None else 1
+                self.add_image(img, f"figure {k}.png")
+                return True
+        self.doc.message.emit("The clipboard has no image or file. Copy a screenshot first.")
+        return False
+
+    # ---- acting on one
+    def open(self, uid):
+        h, a = self._find(uid)
+        if a is not None:
+            show_attachment(self.doc, a, self)
+
+    def _menu(self, pos):
+        it = self.list.itemAt(pos)
+        m = QMenu(self)
+        if it is not None:
+            uid = it.data(Qt.ItemDataRole.UserRole)
+            m.addAction("Open", lambda: self.open(uid))
+            m.addAction("Caption…", lambda: self.caption(uid))
+            m.addAction("Save a copy…", lambda: self.save_as(uid))
+            m.addSeparator()
+            m.addAction("Remove", lambda: self.remove([i.data(Qt.ItemDataRole.UserRole) for i in self.list.selectedItems()] or [uid]))
+        else:
+            m.addAction("Add file…", self.add_files)
+            m.addAction("Paste", self.paste)
+        m.exec(self.list.mapToGlobal(pos))
+
+    def caption(self, uid):
+        h, a = self._find(uid)
+        if a is None:
+            return
+        t = ask_text(self, "Caption", "What does this show, and where is it from?", a.caption, placeholder="Figure 3, adjusted model")
+        if t is not None:
+            a.caption = t.strip()
+            self._commit("Edit caption")
+
+    def save_as(self, uid):
+        h, a = self._find(uid)
+        if a is not None:
+            save_attachment_copy(self.doc, a, self)
+
+    def remove(self, uids):
+        h = self.resolver()
+        if h is None:
+            return
+        gone = set(uids)
+        h.attachments = [a for a in h.attachments if a.uid not in gone]
+        for src in h.sources:
+            src.figures = [u for u in src.figures if u not in gone]
+        self._commit("Remove file")
+
+    def keyPressEvent(self, ev):
+        from PySide6.QtGui import QKeySequence
+        if ev.matches(QKeySequence.StandardKey.Paste):
+            self.paste()
+        elif ev.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and self.list.selectedItems():
+            self.remove([i.data(Qt.ItemDataRole.UserRole) for i in self.list.selectedItems()])
+        else:
+            super().keyPressEvent(ev)
+
+    def dragEnterEvent(self, ev):
+        if dropped_files(ev.mimeData()):
+            ev.acceptProposedAction()
+
+    def dropEvent(self, ev):
+        got = dropped_files(ev.mimeData())
+        if not got:
+            return
+        if got[0] == "paths":
+            self.add_paths(got[1])
+        else:
+            self.add_image(got[1])
+        ev.acceptProposedAction()
+
+
+# ------------------------------------------------------------------ notes, tags, custom fields
+
+class NotesTab(QWidget):
+    def __init__(self, doc, resolver, node_fields: bool = False, describe: bool = True, parent=None):
+        super().__init__(parent)
+        self.doc = doc
+        self.resolver = resolver
+        self._loading = False
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        sa = QScrollArea()
+        sa.setWidgetResizable(True)
+        outer.addWidget(sa)
+        w = QWidget()
+        sa.setWidget(w)
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(10, 8, 10, 10)
+        lay.setSpacing(6)
+        self.description = TextBox(height=46, placeholder="What this means, in a sentence (shown as a tooltip)")
+        self.description.committed.connect(lambda t: self._set("description", t.strip(), "Edit description"))
+        if describe:            # an arrow's description sits on its Relationship tab instead
+            lay.addWidget(heading("Description", "notes"))
+            lay.addWidget(self.description)
+        lay.addWidget(heading("Notes", None if describe else "notes"))
+        self.notes = TextBox(height=96, placeholder="Definitions, caveats, things to check")
+        self.notes.committed.connect(lambda t: self._set("notes", t, "Edit notes"))
+        lay.addWidget(self.notes)
+        lay.addWidget(heading("Tags"))
+        self.tags = TagBar()
+        self.tags.changed.connect(lambda tags: self._set("tags", list(tags), "Edit tags"))
+        lay.addWidget(self.tags)
+        form = QFormLayout()
+        form.setContentsMargins(0, 6, 0, 0)
+        form.setHorizontalSpacing(10)
+        self.status = QComboBox()
+        for s in STATUSES:
+            self.status.addItem(s.capitalize() if s else "Not set", s)
+        self.status.activated.connect(lambda _i: self._set("status", self.status.currentData(), "Set status"))
+        form.addRow("Status", self.status)
+        self.grade = QComboBox()
+        self.grade.setEditable(True)
+        self.grade.addItems(GRADES)
+        self.grade.lineEdit().setPlaceholderText("Your rating of the evidence")
+        self.grade.lineEdit().editingFinished.connect(lambda: self._set("grade", self.grade.currentText().strip(), "Set evidence grade"))
+        self.grade.activated.connect(lambda _i: self._set("grade", self.grade.currentText().strip(), "Set evidence grade"))
+        form.addRow("Evidence grade", self.grade)
+        self.icd = None
+        if node_fields:
+            self.icd = QLineEdit()
+            self.icd.setPlaceholderText("optional")
+            self.icd.setToolTip("A code from any classification you use: a part number, a category code, an ICD-10 code.")
+            self.icd.editingFinished.connect(lambda: self._set("icd10", self.icd.text().strip(), "Set code"))
+            form.addRow("Code", self.icd)
+        lay.addLayout(form)
+        lay.addWidget(heading("Your own fields", extra=[tool("plus", "Add a field", self._add_field, size=15),
+                                                        tool("minus", "Remove the selected field", self._remove_field, size=15)]))
+        self.custom = QTableWidget(0, 2)
+        self.custom.setHorizontalHeaderLabels(["Name", "Value"])
+        self.custom.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        self.custom.horizontalHeader().setStretchLastSection(True)
+        self.custom.verticalHeader().hide()
+        self.custom.verticalHeader().setDefaultSectionSize(25)
+        self.custom.itemChanged.connect(self._custom_changed)
+        lay.addWidget(self.custom)
+        lay.addStretch(1)
+        self.build()
+
+    def build(self):
+        h = self.resolver()
+        if h is None:
+            return
+        self._loading = True
+        self.description.set_text(h.description)
+        self.notes.set_text(h.notes)
+        net = self.doc.net
+        self.tags.set_tags(h.tags, net.tag_color, net.all_tags())
+        i = self.status.findData(h.status)
+        self.status.setCurrentIndex(max(0, i))
+        self.grade.setCurrentText(h.grade)
+        if self.icd is not None:
+            self.icd.setText(getattr(h, "icd10", ""))
+        self.custom.setRowCount(len(h.custom))
+        for r, (k, v) in enumerate(h.custom.items()):
+            self.custom.setItem(r, 0, QTableWidgetItem(k))
+            self.custom.setItem(r, 1, QTableWidgetItem(str(v)))
+        self.custom.setFixedHeight(self.custom.horizontalHeader().sizeHint().height() + 25 * max(2, len(h.custom)) + 6)
+        self._loading = False
+
+    def _set(self, attr, value, label):
+        h = self.resolver()
+        if h is None or self._loading or getattr(h, attr, None) == value:
+            return
+        setattr(h, attr, value)
+        self.doc.commit(label, "info", origin=self)
+        if attr == "tags":
+            self.build()
+
+    def _custom_changed(self, _item):
+        if self._loading:
+            return
+        h = self.resolver()
+        if h is None:
+            return
+        new = {}
+        for r in range(self.custom.rowCount()):
+            k = self.custom.item(r, 0).text().strip() if self.custom.item(r, 0) else ""
+            v = self.custom.item(r, 1).text() if self.custom.item(r, 1) else ""
+            if k:
+                new[k] = v
+        if new != h.custom:
+            h.custom = new
+            self.doc.commit("Edit custom field", "info", origin=self)
+
+    def _add_field(self):
+        h = self.resolver()
+        if h is None:
+            return
+        name = ask_text(self, "Add a field", "Name of the field (for example Reviewer, Data source, Last checked):")
+        if name and name.strip():
+            h.custom.setdefault(name.strip(), "")
+            self.doc.commit("Add custom field", "info", origin=self)
+            self.build()
+            self.custom.setCurrentCell(self.custom.rowCount() - 1, 1)
+            self.custom.editItem(self.custom.item(self.custom.rowCount() - 1, 1))
+
+    def _remove_field(self):
+        h = self.resolver()
+        r = self.custom.currentRow()
+        if h is None or r < 0 or self.custom.item(r, 0) is None:
+            return
+        h.custom.pop(self.custom.item(r, 0).text(), None)
+        self.doc.commit("Remove custom field", "info", origin=self)
+        self.build()

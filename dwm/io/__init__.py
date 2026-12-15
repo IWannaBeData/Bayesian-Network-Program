@@ -1,0 +1,103 @@
+"""Opening and saving networks in the native format and in other programs' formats."""
+from __future__ import annotations
+
+import os
+
+from ..core.model import ModelError, Network
+
+# extension -> (label, can_import, can_export)
+FORMATS = {
+    ".dwm": ("Open Source Bayesian Network file", True, True),
+    ".xlsx": ("Excel workbook (everything, as sheets you can edit)", True, True),
+    ".json": ("Plain JSON (same content as .dwm, figures left out)", True, True),
+    ".xdsl": ("GeNIe / SMILE (BayesFusion)", True, True),
+    ".net": ("Hugin (also read by SamIam, pgmpy, bnlearn, pyAgrum)", True, True),
+    ".bif": ("BIF (bnlearn, pgmpy, pyAgrum)", True, True),
+    ".xml": ("XMLBIF", True, True),
+    ".xmlbif": ("XMLBIF", True, True),
+    ".dne": ("Netica", True, True),
+    ".uai": ("UAI (research solvers)", False, True),
+    ".graphml": ("GraphML structure (yEd, Gephi, Cytoscape)", False, True),
+    ".dot": ("Graphviz DOT structure", False, True),
+    ".py": ("Python script (standalone, NumPy only)", False, True),
+    ".R": ("R script (bnlearn)", False, True),
+}
+
+
+def load(path: str) -> Network:
+    ext = os.path.splitext(path)[1].lower()
+    from . import native, xdsl, hugin, bif, netica, excel
+    if ext == ".dwm":
+        net = native.load(path)
+    elif ext in (".xlsx", ".xlsm", ".csv", ".tsv"):
+        net = excel.load(path)
+    elif ext == ".json":
+        net = native.load_json(path)
+    elif ext == ".xdsl":
+        net = xdsl.load(path)
+    elif ext == ".net":
+        net = hugin.load(path)
+    elif ext == ".bif":
+        net = bif.load(path)
+    elif ext in (".xml", ".xmlbif"):
+        net = bif.load_xml(path)
+    elif ext in (".dne", ".dnet"):
+        net = netica.load(path)
+    else:
+        try:
+            net = native.load(path)
+        except Exception:      # noqa: BLE001
+            raise ModelError(f"Don't know how to open {os.path.basename(path)}") from None
+    if not net.name or net.name == "Untitled":
+        net.name = os.path.splitext(os.path.basename(path))[0]
+    return net
+
+
+def save(net: Network, path: str, companion: bool = True) -> list[str]:
+    """Save in the format given by the file extension. Returns notes about anything the format
+    could not hold."""
+    ext = os.path.splitext(path)[1]
+    low = ext.lower()
+    from . import native, xdsl, hugin, bif, netica, misc, code, excel
+    notes: list[str] = []
+    if low == ".xlsx":
+        return excel.save(net, path)
+    if low == ".dwm":
+        native.save(net, path)
+        return notes
+    if low == ".json":
+        native.save_json(net, path)
+        return notes
+    if low == ".xdsl":
+        notes = xdsl.save(net, path)
+    elif low == ".net":
+        notes = hugin.save(net, path)
+    elif low == ".bif":
+        notes = bif.save(net, path)
+    elif low in (".xml", ".xmlbif"):
+        notes = bif.save_xml(net, path)
+    elif low in (".dne", ".dnet"):
+        notes = netica.save(net, path)
+    elif low == ".uai":
+        notes = misc.save_uai(net, path)
+    elif low == ".graphml":
+        notes = misc.save_graphml(net, path)
+    elif low in (".dot", ".gv"):
+        notes = misc.save_dot(net, path)
+    elif low == ".py":
+        notes = code.save_python(net, path)
+    elif low == ".r":
+        notes = code.save_r(net, path)
+    else:
+        raise ModelError(f"Don't know how to save as {ext}")
+    if companion and _has_embedded(net):
+        side = os.path.splitext(path)[0] + ".info.json"
+        native.save_json(net, side)
+        notes.append(f"Sources, figures' captions and custom fields do not fit in this format; "
+                     f"they were written to {os.path.basename(side)}.")
+    return notes
+
+
+def _has_embedded(net: Network) -> bool:
+    holders = [net] + list(net.nodes.values()) + list(net.arcs.values())
+    return any(h.sources or h.attachments or h.custom or h.notes for h in holders)

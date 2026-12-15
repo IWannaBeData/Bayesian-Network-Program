@@ -1,0 +1,95 @@
+"""The native .dwm file: a zip with one readable JSON file and the embedded figures.
+
+    model.json      the whole network (nodes, tables, arcs, sources, notes, scenarios ...)
+    blobs/<sha1>    embedded files, referenced from attachments by their sha1
+    README.txt      what the file is
+
+Nothing here is proprietary: unzip it and read model.json with any tool."""
+from __future__ import annotations
+
+import io
+import json
+import os
+import zipfile
+
+from ..core.model import Network
+
+README = """This is a network saved by Open Source Bayesian Network.
+
+It is an ordinary zip archive:
+  model.json   the whole Bayesian network as readable JSON: nodes, states, probability tables,
+               arcs, sources, notes, custom fields and scenarios
+  blobs/       embedded figures and files; attachments refer to them by name (their SHA-1)
+
+Tables are stored with one axis per parent (in the order of "parents") and the node's own
+states last.
+"""
+
+
+def dumps(net: Network) -> str:
+    return json.dumps(net.to_dict(), ensure_ascii=False, indent=1)
+
+
+def save(net: Network, path: str):
+    tmp = path + ".tmp"
+    used = net.used_blobs()
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("model.json", dumps(net))
+        z.writestr("README.txt", README)
+        for key in sorted(used):
+            data = net.blobs.get(key)
+            if data is not None:
+                z.writestr("blobs/" + key, data, compress_type=zipfile.ZIP_STORED)
+    _replace(tmp, path)
+
+
+def _replace(tmp: str, path: str):
+    """Swap the finished file into place. On Windows another program (a sync client, a virus scanner)
+    can hold the old file for a moment, so try a few times before giving up; the old file is never
+    left half-written."""
+    import time
+    last = None
+    for attempt in range(8):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError as e:
+            last = e
+            time.sleep(0.15 * (attempt + 1))
+    try:
+        os.remove(tmp)
+    except OSError:
+        pass
+    raise OSError(f"Windows would not let the file be replaced (another program is using it): {last}")
+
+
+def load(path: str) -> Network:
+    if not zipfile.is_zipfile(path):
+        return load_json(path)
+    with zipfile.ZipFile(path) as z:
+        d = json.loads(z.read("model.json").decode("utf-8"))
+        net = Network.from_dict(d)
+        for name in z.namelist():
+            if name.startswith("blobs/") and len(name) > 6:
+                net.blobs[name[6:]] = z.read(name)
+    return net
+
+
+def save_json(net: Network, path: str):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(dumps(net))
+
+
+def load_json(path: str) -> Network:
+    with open(path, encoding="utf-8") as f:
+        return Network.from_dict(json.load(f))
+
+
+def to_bytes(net: Network) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("model.json", dumps(net))
+        for key in sorted(net.used_blobs()):
+            if key in net.blobs:
+                z.writestr("blobs/" + key, net.blobs[key])
+    return buf.getvalue()
