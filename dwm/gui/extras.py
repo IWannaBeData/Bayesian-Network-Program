@@ -351,11 +351,15 @@ class ReportDialog(QDialog):
         self.doc.message.emit(f"Report saved to {path}")
 
     def print_(self):
-        from PySide6.QtPrintSupport import QPrintDialog, QPrinter
-        printer = QPrinter(QPrinter.PrinterMode.HighResolution)
-        dlg = QPrintDialog(printer, self)
+        printer, dlg = self._printer_and_dialog()
         if run_dialog(dlg) == QDialog.DialogCode.Accepted:
             self._printer_doc().print_(printer)
+
+    def _printer_and_dialog(self):
+        """The computer's printer and its print dialog (the tests put a PDF file and a plain dialog in their place)."""
+        from PySide6.QtPrintSupport import QPrintDialog, QPrinter
+        printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+        return printer, QPrintDialog(printer, self)
 
     def copy(self):
         from PySide6.QtGui import QGuiApplication

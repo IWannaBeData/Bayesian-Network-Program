@@ -187,6 +187,25 @@ def test_everything_survives_the_workbook(tmp_path):
     assert differences(net, IO.load(p2)) == []
 
 
+def test_file_types_do_not_come_from_the_computer(tmp_path, monkeypatch):
+    """Found on Windows: with Excel installed, the system says a .csv is "application/vnd.ms-excel", so a CSV attached
+    to a node came back from the workbook with another type. Types now come from the program's own table."""
+    import mimetypes
+    from dwm.core.model import file_type
+    from dwm.gui.infotabs import attach_bytes
+    monkeypatch.setattr(mimetypes, "guess_type", lambda *a, **k: ("application/vnd.ms-excel", None))
+    assert file_type("data.csv") == "text/csv"
+    assert file_type("figure.PNG") == "image/png"
+    assert file_type("notes.docx").endswith("wordprocessingml.document")
+    assert file_type("no extension") == "application/octet-stream"
+    net = everything()
+    node = next(iter(net.nodes.values()))
+    assert attach_bytes(net, node, "added.csv", b"a,b\n1,2\n").mime == "text/csv"
+    path = str(tmp_path / "types.xlsx")
+    excel.save(net, path)
+    assert differences(net, excel.load(path)) == []
+
+
 def test_random_networks_survive_the_workbook(tmp_path):
     rng = np.random.default_rng(3)
     for i in range(6):

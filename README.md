@@ -266,7 +266,7 @@ pip install pytest
 QT_QPA_PLATFORM=offscreen python -m pytest tests     # on Windows the variable is not needed
 ```
 
-There are 172 tests. The engine is checked against hand-worked textbook results and brute-force enumeration; every file
+There are 173 tests. The engine is checked against hand-worked textbook results and brute-force enumeration; every file
 format, the Excel workbook included, makes a round trip; every Guide example runs; and the numbers quoted in the Guide
 are recomputed. A sweep (`tests/test_sweep.py`) uses every menu command, every right-click entry and every control of
 the Inspector on several networks, with dialogs answered both ways, and makes hundreds of random mouse and keyboard

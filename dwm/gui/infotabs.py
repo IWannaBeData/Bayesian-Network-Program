@@ -6,7 +6,6 @@ replaces every object in the network."""
 from __future__ import annotations
 
 import json
-import mimetypes
 import os
 import re
 import tempfile
@@ -18,7 +17,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
                                QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QRadioButton, QScrollArea, QSizePolicy,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from ..core.model import MEASURES, STATUSES, Attachment, ModelError, Source, new_uid
+from ..core.model import MEASURES, STATUSES, Attachment, ModelError, Source, file_type, new_uid
 from . import theme as T
 from .widgets import (Card, ElidedLabel, FlowLayout, HelpButton, TagBar, ask_text, button, clear_layout, heading, hint,
                       link, natural_key, row, run_dialog, tool)
@@ -114,7 +113,7 @@ def image_bytes(img: QImage) -> bytes:
 
 def attach_bytes(net, holder, name: str, data: bytes, mime: str = "", caption: str = "", source: Source | None = None) -> Attachment:
     """Embed a file in a node, arrow, submodel or the network; with `source` it belongs to that source."""
-    a = Attachment(name=name, mime=mime or mimetypes.guess_type(name)[0] or "application/octet-stream",
+    a = Attachment(name=name, mime=mime or file_type(name),
                    blob=net.add_blob(data), caption=caption)
     holder.attachments.append(a)
     if source is not None:
@@ -131,7 +130,7 @@ def attach_paths(doc, holder, paths, source: Source | None = None) -> list[Attac
         if not os.path.isfile(path):
             continue
         name = os.path.basename(path)
-        mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        mime = file_type(name)
         if os.path.getsize(path) > EMBED_LIMIT:
             a = Attachment(name=name, mime=mime, path=path)
             holder.attachments.append(a)
@@ -490,7 +489,7 @@ class SourceDialog(QDialog):
                 continue
             with open(path, "rb") as f:
                 name = os.path.basename(path)
-                self.new_files.append((name, f.read(), mimetypes.guess_type(name)[0] or "application/octet-stream"))
+                self.new_files.append((name, f.read(), file_type(name)))
         self._fill_strip()
 
     def add_image(self, img: QImage):

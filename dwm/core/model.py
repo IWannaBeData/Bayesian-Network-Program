@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import mimetypes
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -178,6 +179,24 @@ class Source:
             t = str(t or "").strip()
             out.append(parse_number(t.rstrip("%")) if t else None)
         return tuple(out)
+
+
+# File types come from Python's own fixed table, never from the computer's settings. On Windows those settings can
+# answer differently (with Excel installed, .csv reads as "application/vnd.ms-excel"), so the same file would get one
+# type on one computer and another after a save and reopen on the next.
+_FILE_TYPES = mimetypes.MimeTypes()
+for _ext, _type in ((".docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+                    (".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+                    (".pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+                    (".dwm", "application/zip"), (".xdsl", "application/xml"), (".net", "text/plain"),
+                    (".bif", "text/plain"), (".dne", "text/plain")):
+    _FILE_TYPES.add_type(_type, _ext)
+del _ext, _type
+
+
+def file_type(name: str) -> str:
+    """The type of a file (a MIME type such as "text/csv"), judged from its name."""
+    return _FILE_TYPES.guess_type(name)[0] or "application/octet-stream"
 
 
 @dataclass

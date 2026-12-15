@@ -17,6 +17,11 @@
   passes influence back to its causes.
 - A mistake typed in the Console is reported in the Console, not as a program error.
 - Dialogs are freed from memory when they close.
+- Found by running the tests on Windows: a CSV file attached to a node came back from an Excel workbook labelled as
+  an Excel file on a computer with Excel installed, because file types were asked of Windows. File types now come
+  from the program's own fixed table, so they are the same on every computer.
+- The Windows program folder includes Qt's small test module, so the tests in app\tests run with the program's own
+  Python. The tests print to a PDF file, never to a real printer.
 - A new automated sweep (tests/test_sweep.py) uses every menu command, every right-click entry and every control of
   the Inspector on several networks, plus hundreds of random mouse and keyboard actions on the canvas, and checks after
   each step that the canvas agrees with the network and that undo and redo go all the way back and forth.

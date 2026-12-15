@@ -19,7 +19,6 @@ order; a header the program does not know becomes a field of your own on that no
 from __future__ import annotations
 
 import json
-import mimetypes
 import os
 import re
 
@@ -28,7 +27,7 @@ import numpy as np
 from ..core import definitions as D
 from ..core import measures as M
 from ..core.model import (CHANCE, DECISION, DEF_EFFECTS, DEF_EXPR, DEF_NOISY, DEF_TABLE, RELATIONS, STATUSES, UTILITY,
-                          Attachment, Case, ModelError, Network, Source, TextBox, slugify, unique_id)
+                          Attachment, Case, ModelError, Network, Source, TextBox, file_type, slugify, unique_id)
 from . import tabular as TB
 
 EMBED_LIMIT = 25 * 1024 * 1024
@@ -1332,7 +1331,7 @@ def _attach_files(net, workbook_path, pending, rep: Report):
         tries = [name] if absolute else [os.path.join(folder, stem + " files", name), os.path.join(folder, name),
                                          os.path.join(folder, "files", name)]
         full = next((p for p in tries if os.path.isfile(p)), None)
-        mime = mimetypes.guess_type(leaf)[0] or "application/octet-stream"
+        mime = file_type(leaf)
         link = _yes(embed) is False
         if full is None and not absolute:
             rep.note(f"The file “{name}” was not found next to the workbook, so it was not attached.", "file-missing")

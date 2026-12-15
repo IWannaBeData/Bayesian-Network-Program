@@ -85,6 +85,7 @@ class Env:
         self.menu_len = 0               # how many entries the last right-click menu had
         self.menu_labels = []
         self.urls = []
+        self.printed = []               # PDF files that stood in for the printer
         self.dialogs = []               # titles of the dialogs that opened
         self.poked = []                 # controls used inside dialogs
         self._tries = {}
@@ -247,6 +248,20 @@ def env(gui, tmp_path, monkeypatch):
     monkeypatch.setattr(QFileDialog, "getOpenFileNames", staticmethod(e.open_names))
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", staticmethod(lambda *a, **k: str(out)))
     monkeypatch.setattr(QDesktopServices, "openUrl", staticmethod(lambda url: e.urls.append(url) or True))
+    # Printing goes to a PDF file in place of a real printer: an accepted print dialog must never send pages to the
+    # computer's printer, and on Windows asking for a printer without a screen makes the crash reporter print a
+    # "Windows fatal exception" that is handled inside Windows and harmless. (Replacing the classes in
+    # PySide6.QtPrintSupport itself is not safe: PySide then crashes when it loads its classes.)
+    from PySide6.QtGui import QPdfWriter
+    from dwm.gui import extras
+
+    def file_printer(dialog_parent):
+        dlg = QDialog(dialog_parent)
+        dlg.setWindowTitle("Print")
+        e.printed.append(str(out / "printed.pdf"))
+        return QPdfWriter(e.printed[-1]), dlg
+
+    monkeypatch.setattr(extras.ReportDialog, "_printer_and_dialog", file_printer)
     # right-click menus: a menu that answers itself (patching QMenu.exec itself does not reach Qt's own method)
     class AnsweredMenu(QMenu):
         def exec(self, *a, **k):
