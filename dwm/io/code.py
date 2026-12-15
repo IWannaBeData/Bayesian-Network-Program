@@ -7,7 +7,7 @@ import json
 import numpy as np
 
 from ..core.model import CHANCE, Network
-from .common import ident, state_idents, table_of
+from .common import state_idents, table_of
 
 _ENGINE = r'''
 
@@ -133,7 +133,7 @@ def python_source(net: Network, notes: list | None = None) -> str:
             d["icd10"] = n.icd10
         nodes[i] = d
     arcs = [a.to_dict() for a in net.arcs.values() if a.sources or a.description or not a.used]
-    head = (f'"""{net.name}\n\nBayesian network exported from Open Source Bayesian Network on '
+    head = (f'"""{net.name}\n\nBayesian network exported from OSBayN (Open Source Bayesian Network) on '
             f'{datetime.date.today().isoformat()}.\nStandalone: needs only NumPy.\n\n'
             '    from this_file import query\n    query("node_id", {"other_node": "state"})\n\n'
             'NODES holds every node: its states, parents, probability table (one axis per parent, in order,\n'
@@ -160,7 +160,7 @@ def save_python(net: Network, path: str) -> list[str]:
 def pgmpy_source(net: Network, notes: list | None = None) -> str:
     notes = notes if notes is not None else []
     tabs = _chance_tables(net, notes)
-    lines = [f'"""{net.name}: pgmpy version, exported from Open Source Bayesian Network on '
+    lines = [f'"""{net.name}: pgmpy version, exported from OSBayN (Open Source Bayesian Network) on '
              f'{datetime.date.today().isoformat()}.\n\nNeeds: pip install pgmpy\n"""',
              "try:", "    from pgmpy.models import DiscreteBayesianNetwork as BayesNet",
              "except ImportError:            # older pgmpy", "    from pgmpy.models import BayesianNetwork as BayesNet",
@@ -199,7 +199,7 @@ def r_source(net: Network, notes: list | None = None) -> str:
     sid = {i: state_idents(net.nodes[i]) for i in tabs}
     model = "".join(f"[{i}" + ("|" + ":".join(p for p in net.nodes[i].parents if p in tabs)
                                if any(p in tabs for p in net.nodes[i].parents) else "") + "]" for i in tabs)
-    lines = [f"# {net.name}: bnlearn version, exported from Open Source Bayesian Network on "
+    lines = [f"# {net.name}: bnlearn version, exported from OSBayN (Open Source Bayesian Network) on "
              f"{datetime.date.today().isoformat()}", "# Needs: install.packages(\"bnlearn\")  (gRain for exact queries)",
              "library(bnlearn)", "", f'dag <- model2network("{model}")', ""]
 

@@ -8,9 +8,9 @@ import os
 import re
 
 from PySide6.QtCore import QAbstractTableModel, QMimeData, QModelIndex, QSortFilterProxyModel, Qt
-from PySide6.QtGui import QColor, QGuiApplication
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QHeaderView, QLabel,
-                               QLineEdit, QSplitter, QTableView, QTextBrowser, QVBoxLayout, QWidget)
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QFileDialog, QLabel, QLineEdit, QSplitter,
+                               QTableView, QTextBrowser, QVBoxLayout)
 
 from ..core import layout as LY
 from ..core.model import Attachment, ModelError, Source, unique_id
@@ -18,7 +18,7 @@ from ..io import tabular
 from . import theme as T
 from .document import settings
 from .infotabs import SOURCE_MIME
-from .widgets import HelpButton, button, confirm, hint, info, reading, row
+from .widgets import HelpButton, button, hint, reading, row, run_dialog
 
 ICD_CHAPTERS = [
     ("A00", "B99", "Infectious diseases"), ("C00", "D49", "Neoplasms"), ("D50", "D89", "Blood and immune"),
@@ -462,7 +462,7 @@ class EvidenceLibraryWindow(QDialog):
         lay.addWidget(hint("Reference-only arrows change no result. Later, decide for each node how it should be defined and switch on "
                            "the arrows you want the calculation to use. This step can be undone with Ctrl+Z."))
         lay.addWidget(row(None, button("Cancel", dlg.reject), button("Build", dlg.accept, primary=True)))
-        if dlg.exec() != QDialog.DialogCode.Accepted:
+        if run_dialog(dlg) != QDialog.DialogCode.Accepted:
             return
         QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:

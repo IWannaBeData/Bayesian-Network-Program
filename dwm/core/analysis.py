@@ -36,11 +36,35 @@ def _infer(net: Network, evidence):
 
 # ------------------------------------------------------------------ structure
 
-def d_connected(net: Network, source: str, observed: set[str]) -> set[str]:
-    """All nodes that can be influenced by `source` given the observed nodes (Bayes-ball)."""
+def _graph(net: Network, cut=()):
+    """Parents and children of every node, without the arrows into nodes set by intervention (cut): setting a node
+    from outside removes what normally causes it."""
+    cut = set(cut or ())
+    par = {i: ([] if i in cut else list(n.parents)) for i, n in net.nodes.items()}
+    ch = {i: [] for i in net.nodes}
+    for c, ps in par.items():
+        for q in ps:
+            if q in ch:
+                ch[q].append(c)
+    return par, ch
+
+
+def _ancestors_and_self(par, ids) -> set[str]:
+    seen, stack = set(ids), list(ids)
+    while stack:
+        for q in par.get(stack.pop(), ()):
+            if q not in seen:
+                seen.add(q)
+                stack.append(q)
+    return seen
+
+
+def d_connected(net: Network, source: str, observed: set[str], cut=()) -> set[str]:
+    """All nodes that can be influenced by `source` given the observed nodes (Bayes-ball). Nodes in `cut` were set by
+    intervention: the arrows into them are left out."""
     obs = set(observed)
-    anc = net.ancestors(obs) | obs if obs else set()
-    ch = net.children_map()
+    par, ch = _graph(net, cut)
+    anc = _ancestors_and_self(par, obs) if obs else set()
     visited, reach = set(), set()
     stack = [(source, "up")]
     while stack:
@@ -51,8 +75,8 @@ def d_connected(net: Network, source: str, observed: set[str]) -> set[str]:
         if y not in obs:
             reach.add(y)
         if d == "up" and y not in obs:
-            for p in net.nodes[y].parents:
-                stack.append((p, "up"))
+            for q in par[y]:
+                stack.append((q, "up"))
             for c in ch[y]:
                 stack.append((c, "down"))
         elif d == "down":
@@ -60,24 +84,25 @@ def d_connected(net: Network, source: str, observed: set[str]) -> set[str]:
                 for c in ch[y]:
                     stack.append((c, "down"))
             if y in anc:
-                for p in net.nodes[y].parents:
-                    stack.append((p, "up"))
+                for q in par[y]:
+                    stack.append((q, "up"))
     reach.discard(source)
     return reach
 
 
-def d_separated(net: Network, a: str, b: str, observed=None) -> bool:
+def d_separated(net: Network, a: str, b: str, observed=None, cut=()) -> bool:
     obs = set(net.evidence) if observed is None else set(observed)
     obs -= {a, b}
-    return b not in d_connected(net, a, obs)
+    return b not in d_connected(net, a, obs, cut)
 
 
-def active_path(net: Network, a: str, b: str, observed=None) -> list[str] | None:
-    """Shortest route along which information flows between a and b given the observed nodes."""
+def active_path(net: Network, a: str, b: str, observed=None, cut=()) -> list[str] | None:
+    """Shortest route along which information flows between a and b given the observed nodes. Nodes in `cut` were set
+    by intervention: the arrows into them are left out."""
     obs = set(net.evidence) if observed is None else set(observed)
     obs -= {a, b}
-    anc = net.ancestors(obs) | obs if obs else set()
-    ch = net.children_map()
+    par, ch = _graph(net, cut)
+    anc = _ancestors_and_self(par, obs) if obs else set()
     from collections import deque
     start = (a, "up")
     prev = {start: None}
@@ -93,12 +118,12 @@ def active_path(net: Network, a: str, b: str, observed=None) -> list[str] | None
             return list(reversed(path))
         nxt = []
         if d == "up" and y not in obs:
-            nxt += [(p, "up") for p in net.nodes[y].parents] + [(c, "down") for c in ch[y]]
+            nxt += [(p, "up") for p in par[y]] + [(c, "down") for c in ch[y]]
         elif d == "down":
             if y not in obs:
                 nxt += [(c, "down") for c in ch[y]]
             if y in anc:
-                nxt += [(p, "up") for p in net.nodes[y].parents]
+                nxt += [(p, "up") for p in par[y]]
         for s in nxt:
             if s not in prev:
                 prev[s] = cur

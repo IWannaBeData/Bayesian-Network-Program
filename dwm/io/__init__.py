@@ -7,7 +7,7 @@ from ..core.model import ModelError, Network
 
 # extension -> (label, can_import, can_export)
 FORMATS = {
-    ".dwm": ("Open Source Bayesian Network file", True, True),
+    ".dwm": ("OSBayN file", True, True),
     ".xlsx": ("Excel workbook (everything, as sheets you can edit)", True, True),
     ".json": ("Plain JSON (same content as .dwm, figures left out)", True, True),
     ".xdsl": ("GeNIe / SMILE (BayesFusion)", True, True),

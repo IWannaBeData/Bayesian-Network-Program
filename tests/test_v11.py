@@ -14,7 +14,7 @@ from dwm import examples
 from dwm.core import analysis as A
 from dwm.core import definitions as D
 from dwm.core import layout as LY
-from dwm.core.model import Network, Source
+from dwm.core.model import Source
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 

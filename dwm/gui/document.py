@@ -9,12 +9,10 @@ import shutil
 import time
 import zlib
 
-import numpy as np
 from PySide6.QtCore import QObject, QSettings, QTimer, Signal
 
 from ..core import analysis as A
-from ..core.model import (CHANCE, DECISION, UTILITY, Arc, Attachment, ModelError, Network, Node, Source, Submodel,
-                          TextBox, unique_id)
+from ..core.model import (CHANCE, DECISION, UTILITY, Arc, ModelError, Network, Node, Submodel, unique_id)
 
 CLIP_MIME = "application/x-dwm-nodes"
 

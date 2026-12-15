@@ -287,7 +287,7 @@ class Report:
 
 README = [
     ("{title}", TB.STYLE_TITLE),
-    ("Written by Open Source Bayesian Network. Every sheet is a plain table: one row per thing, the first row names the columns. "
+    ("Written by OSBayN (Open Source Bayesian Network). Every sheet is a plain table: one row per thing, the first row names the columns. "
      "Change it, add rows, save, then drop the workbook on the program's window (or use File > Open) and it becomes a network again.", TB.STYLE_WRAP),
     ("", None),
     ("The sheets", TB.STYLE_KEY),

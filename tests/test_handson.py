@@ -216,7 +216,6 @@ def test_a_new_state_goes_last_and_its_name_opens(gui):
     w.scene.clearSelection()
     item.setSelected(True)
     pump(app, 20, 60)
-    page = w.inspector.findChild(QtWidgets.QWidget, None)
     from dwm.gui.definition import StatesEditor
     eds = [e for e in w.inspector.findChildren(StatesEditor) if e.nid == b.id and e.isVisible()]
     assert eds
@@ -268,3 +267,129 @@ def test_measures_are_spelled_out_but_stored_short(gui):
     s = Source(citation="Test entry (not a real study)")
     assert s.label() == "Test entry (not a real study)"
     assert not errors, errors[0] if errors else ""
+
+
+def _name_box_matches_node(w, key) -> bool:
+    it = w.scene.ctx.items[key]
+    r = w.view.mapFromScene(it.mapToScene(it.name_rect())).boundingRect()
+    g = w._rename_edit.geometry()
+    return abs(g.left() - r.left()) <= 2 and abs(g.center().y() - r.center().y()) <= 3
+
+
+def test_the_name_box_moves_with_its_node(gui):
+    """Reported: drag a node and sometimes its name stays behind (the name box that was open stayed put)."""
+    app, errors = gui
+    w = window(app)
+    new_node_by_double_click(app, w)
+    nid = w.scene.ctx.renaming
+    it = w.scene.ctx.items[nid]
+    assert _name_box_matches_node(w, nid)
+    it.setPos(it.pos() + QPointF(160, 90))            # what dragging the node does, step by step
+    pump(app, 5)
+    assert w._rename_edit is not None and _name_box_matches_node(w, nid)
+    # and with the mouse: grab the node by its title and drag it while the name box is still open
+    title = w.view.mapFromScene(it.mapToScene(QPointF(it.box().left() + 30, it.box().top() + 14)))
+    before = QPointF(it.pos())
+    drag(app, w.view, title, title + QPoint(-120, 60))
+    pump(app, 5)
+    assert (it.pos() - before).manhattanLength() > 100
+    if w._rename_edit is not None and not _gone(w._rename_edit):
+        assert _name_box_matches_node(w, w.scene.ctx.renaming)
+    assert not errors, errors[0] if errors else ""
+    w.doc.dirty = False
+    w.close()
+
+
+def test_double_click_and_drag_takes_the_name_box_along(gui):
+    """Double-click a node's name and keep the button down to drag: the node moves and its name box moves with it."""
+    app, errors = gui
+    w = window(app)
+    a, b = two_nodes(app, w)
+    it = w.scene.ctx.items[a.id]
+    vp = w.view.viewport()
+    start = w.view.mapFromScene(it.mapToScene(QPointF(it.box().left() + 30, it.box().top() + 14)))
+    L, NB, NM = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier
+    QTest.mousePress(vp, L, NM, start)
+    QTest.mouseRelease(vp, L, NM, start)
+    QApplication.sendEvent(vp, QMouseEvent(QEvent.Type.MouseButtonDblClick, QPointF(start), QPointF(vp.mapToGlobal(start)),
+                                           L, L, NM))
+    pump(app, 5, 30)
+    assert w._rename_edit is not None and w.scene.ctx.renaming == a.id
+    assert _name_box_matches_node(w, a.id)
+    before = QPointF(it.pos())
+    end = start + QPoint(140, 80)
+    for i in range(1, 9):
+        p = start + (end - start) * (i / 8)
+        QApplication.sendEvent(vp, QMouseEvent(QEvent.Type.MouseMove, QPointF(p), QPointF(vp.mapToGlobal(p)), NB, L, NM))
+        pump(app, 2)
+        if w._rename_edit is not None:
+            assert _name_box_matches_node(w, a.id)
+    QTest.mouseRelease(vp, L, NM, end)
+    pump(app, 10, 30)
+    assert (it.pos() - before).manhattanLength() > 150
+    assert w._rename_edit is not None and _name_box_matches_node(w, a.id)
+    QTest.keyClicks(w._rename_edit, "Rainfall")
+    QTest.keyClick(w._rename_edit, Qt.Key.Key_Return)
+    pump(app, 10, 30)
+    assert w._rename_edit is None and any(n.name == "Rainfall" for n in w.doc.net.nodes.values())
+    assert not errors, errors[0] if errors else ""
+    w.doc.dirty = False
+    w.close()
+
+
+def test_the_name_box_stays_on_its_name_when_the_view_shifts(gui):
+    """Found by the long random test: zoomed far out, the whole web fits in the window and is centred in it.
+    Dragging another node grows the web, the view centres it again, and the open name box used to stay behind.
+    A window that changes size centres the web again too."""
+    app, errors = gui
+    w = window(app)
+    a, b = two_nodes(app, w)
+    w.view.set_zoom(0.06)
+    pump(app, 10, 30)
+    w.rename_inline(a.id)
+    pump(app, 5)
+    assert w._rename_edit is not None and _name_box_matches_node(w, a.id)
+    other = w.scene.ctx.items[b.id]
+    start = w.view.mapFromScene(other.mapToScene(other.boundingRect().center()))
+    drag(app, w.view, start, start + QPoint(0, 240))
+    pump(app, 10, 30)
+    assert other.pos().y() > 2500                     # the web really grew
+    if w._rename_edit is not None and not _gone(w._rename_edit):
+        assert _name_box_matches_node(w, a.id)
+    w.rename_inline(a.id)
+    pump(app, 5)
+    w.resize(1100, 700)
+    pump(app, 20, 50)
+    if w._rename_edit is not None and not _gone(w._rename_edit):
+        assert _name_box_matches_node(w, a.id)
+    w._commit_rename()
+    assert not errors, errors[0] if errors else ""
+    w.doc.dirty = False
+    w.close()
+
+
+def test_a_mistake_typed_in_the_console_stays_in_the_console(gui):
+    """Found by the sweep: Python passes console errors to sys.excepthook when a program set one, and the program's
+    hook reports its own errors with a "Something went wrong" box. A typo must only be printed in the console."""
+    app, errors = gui
+    w = window(app)
+    two_nodes(app, w)
+    console = w.console
+    seen = []
+    old = sys.excepthook
+    sys.excepthook = lambda *a: seen.append(a)          # stands in for the program's own error report
+    try:
+        for line in ("abc", "1 +", "net['nope']", "net['rain'].p('yes')"):
+            console.input.setText(line)
+            console._enter()
+            console.input.setText("")
+            console._enter()                                # an empty line ends a pending "1 +"
+            pump(app, 3)
+    finally:
+        sys.excepthook = old
+    out = console.out.toPlainText()
+    assert not seen, seen
+    assert "NameError" in out and "SyntaxError" in out and "No node called 'nope'" in out and "0.5" in out
+    assert not errors, errors[0] if errors else ""
+    w.doc.dirty = False
+    w.close()

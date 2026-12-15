@@ -1,16 +1,21 @@
-"""Open Source Bayesian Network: a Bayesian network engine and editor.
+"""OSBayN (Open Source Bayesian Network): a Bayesian network engine and editor.
 
     import dwm
     net = dwm.load("my network.dwm")
     net["heavy_traffic"].observe("yes")
     print(net.query("late_delivery"))
 """
-from .core.model import (Arc, Attachment, Case, ModelError, Network, Node, Source, State, Submodel)  # noqa: F401
+from .core.model import Arc, Attachment, Case, ModelError, Network, Node, Source, State, Submodel
 
-__version__ = "1.1.1"
-APP_NAME = "Open Source Bayesian Network"
-# Earlier name of the program. Settings, shortcuts and files made under it are carried over on first start.
+__all__ = ["Arc", "Attachment", "Case", "ModelError", "Network", "Node", "Source", "State", "Submodel", "load"]
+
+__version__ = "1.1.2"
+APP_NAME = "OSBayN"                          # what the program calls itself: window titles, shortcuts, menus
+FULL_NAME = "Open Source Bayesian Network"   # the long name, spelled out in About and on GitHub
+# Earlier names of the program. Shortcuts made under them get the new name on first start; settings made under the
+# first name are carried over (the settings folder itself kept the second name, OpenSourceBayesianNetwork).
 OLD_APP_NAME = "Diagnostic Web Modeler"
+OLD_APP_NAMES = ("Open Source Bayesian Network", "Diagnostic Web Modeler")
 
 
 def load(path):

@@ -215,6 +215,8 @@ def main(argv=None, splash=None) -> int:
     QTimer.singleShot(0, start)
     if can_associate():
         QTimer.singleShot(2500, _keep_folder_shortcut)
+    from .gui.mainwindow import release_clipboard
+    app.aboutToQuit.connect(release_clipboard)
     return app.exec()
 
 

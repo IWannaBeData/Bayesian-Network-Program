@@ -1,17 +1,15 @@
 """The network canvas: nodes, arrows, submodels and notes drawn on a zoomable scene."""
 from __future__ import annotations
 
-import json
 import math
 import os
 
 import numpy as np
-from PySide6.QtCore import QEvent, QLineF, QMimeData, QPointF, QRectF, QSize, QSizeF, Qt, QTimer, Signal
-from PySide6.QtGui import (QBrush, QColor, QFontMetricsF, QGuiApplication, QImage, QKeySequence, QPainter,
-                           QPainterPath, QPainterPathStroker, QPen, QPolygonF, QTransform)
+from PySide6.QtCore import QLineF, QPointF, QRectF, QSizeF, Qt, Signal
+from PySide6.QtGui import (QBrush, QColor, QFontMetricsF, QImage, QPainter, QPainterPath, QPainterPathStroker,
+                           QPen, QPolygonF)
 from PySide6.QtSvg import QSvgGenerator
-from PySide6.QtWidgets import (QApplication, QFrame, QGraphicsItem, QGraphicsScene, QGraphicsTextItem, QGraphicsView,
-                               QLineEdit, QMenu, QStyle, QWidget)
+from PySide6.QtWidgets import (QFrame, QGraphicsItem, QGraphicsScene, QGraphicsTextItem, QGraphicsView, QStyle)
 
 from ..core.model import CHANCE, DECISION, UTILITY, Arc, ModelError, Network, Node, Submodel, TextBox
 from . import theme as T
@@ -135,7 +133,13 @@ class BoxItem(QGraphicsItem):
             sc = self.scene()
             if sc is not None and not getattr(sc, "_loading", False):
                 sc.moved = True
+                if self.ctx.renaming and self.ctx.renaming == self.key():
+                    sc.renaming_moved.emit()      # the name box being typed in rides along with its box
         return super().itemChange(change, value)
+
+    def key(self) -> str:
+        """The key of this box in Ctx.items: a node's id, or "@" and a section's id."""
+        return ""
 
     def store_position(self):
         pass
@@ -173,6 +177,9 @@ class NodeItem(BoxItem):
     def dimmed(self):
         h = self.ctx.highlight_nodes
         return h is not None and self.nid not in h
+
+    def key(self) -> str:
+        return self.nid
 
     def name_rect(self) -> QRectF:
         """Where the name is written, in this item's coordinates. The in-place name editor uses the same spot."""
@@ -328,7 +335,6 @@ class NodeItem(BoxItem):
             p.fillRect(QRectF(b.left(), b.top(), 4, b.height()), T.qc(tag_col))
             p.restore()
         # name
-        bw = self._badge_width(n)
         p.setFont(fn)
         p.setPen(T.qc(T.TEXT))
         name_rect = self.name_rect()
@@ -505,7 +511,7 @@ class NodeItem(BoxItem):
         # on a state observes it, and a double-click on the same state again clears it. The name: double-click it.
         b = self.box()
         if ev.pos().y() <= b.top() + self.header_h or self.mode != "bars":
-            self.scene().request_rename.emit(self.nid)
+            self.scene().request_rename.emit(self.nid)   # if the button stays down and drags, the name box rides along
         elif ev.button() == Qt.MouseButton.LeftButton:
             row = self.state_row_at(ev.pos())
             if row >= 0 and self.node.kind != UTILITY:
@@ -600,6 +606,9 @@ class SubmodelItem(BoxItem):
         nodes = [n for n in net.nodes.values() if n.submodel in subs]
         ev = sum(1 for n in nodes if n.id in net.evidence)
         return len(nodes), len(subs) - 1, ev
+
+    def key(self) -> str:
+        return "@" + self.sid
 
     def name_rect(self) -> QRectF:
         b = self.box()
@@ -931,6 +940,7 @@ class NoteItem(QGraphicsTextItem):
 
 class CanvasScene(QGraphicsScene):
     request_rename = Signal(str)
+    renaming_moved = Signal()                    # the box whose name is being typed in place moved
     open_submodel = Signal(str)
     node_menu = Signal(str, object)
     arc_menu = Signal(object, object)
@@ -1148,6 +1158,7 @@ class CanvasView(QGraphicsView):
     zoom_changed = Signal(float)
     files_dropped = Signal(list, object, object)     # paths, node id or None, scene pos
     key_action = Signal(str)
+    resized = Signal()
 
     def __init__(self, scene: CanvasScene, parent=None):
         super().__init__(scene, parent)
@@ -1197,21 +1208,24 @@ class CanvasView(QGraphicsView):
         self.centerOn(r.center())
         self.zoom_changed.emit(self.zoom())
 
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self.resized.emit()
+
     def wheelEvent(self, ev):
-        if ev.modifiers() & Qt.KeyboardModifier.ControlModifier or True:
-            # wheel zooms (like maps); shift+wheel scrolls sideways, alt+wheel scrolls vertically
-            if ev.modifiers() & (Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.AltModifier):
-                super().wheelEvent(ev)
-                return
-            d = ev.angleDelta().y()
-            if d == 0:
-                return
-            f = 1.0015 ** d
-            z = max(0.03, min(4.0, self.zoom() * f))
-            f = z / self.zoom()
-            self.scale(f, f)
-            self.zoom_changed.emit(self.zoom())
-            ev.accept()
+        # the wheel zooms (like maps); Shift+wheel scrolls sideways, Alt+wheel scrolls up and down
+        if ev.modifiers() & (Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.AltModifier):
+            super().wheelEvent(ev)
+            return
+        d = ev.angleDelta().y()
+        if d == 0:
+            return
+        f = 1.0015 ** d
+        z = max(0.03, min(4.0, self.zoom() * f))
+        f = z / self.zoom()
+        self.scale(f, f)
+        self.zoom_changed.emit(self.zoom())
+        ev.accept()
 
     def _on_background(self, ev) -> bool:
         """A press on empty canvas with the select tool: no node, section, arrow or note under the pointer."""
@@ -1384,7 +1398,7 @@ class CanvasView(QGraphicsView):
                 self._render_items(p, r)
                 p.end()
             elif ext == ".pdf":
-                from PySide6.QtGui import QPageLayout, QPageSize, QPdfWriter
+                from PySide6.QtGui import QPageSize, QPdfWriter
                 from PySide6.QtCore import QMarginsF
                 w = QPdfWriter(path)
                 w.setPageSize(QPageSize(QSizeF(r.width() * 0.75, r.height() * 0.75), QPageSize.Unit.Point))

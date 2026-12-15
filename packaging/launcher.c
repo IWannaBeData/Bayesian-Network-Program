@@ -1,4 +1,4 @@
-/* Open Source Bayesian Network.exe
+/* OSBayN.exe
  *
  * A very small starter. It runs the Python that sits next to it:
  *     runtime\pythonw.exe  app\run_dwm.pyw  <whatever was passed to this exe>
@@ -6,7 +6,7 @@
  *
  * Build (on Linux with mingw-w64):
  *     x86_64-w64-mingw32-windres launcher.rc -O coff -o launcher_res.o
- *     x86_64-w64-mingw32-gcc -O2 -s -static -municode -mwindows launcher.c launcher_res.o -o "Open Source Bayesian Network.exe"
+ *     x86_64-w64-mingw32-gcc -O2 -s -static -municode -mwindows launcher.c launcher_res.o -o "OSBayN.exe"
  */
 #include <windows.h>
 #include <wchar.h>
@@ -15,7 +15,7 @@
 
 static void fail(const wchar_t *msg)
 {
-    MessageBoxW(NULL, msg, L"Open Source Bayesian Network", MB_OK | MB_ICONERROR);
+    MessageBoxW(NULL, msg, L"OSBayN", MB_OK | MB_ICONERROR);
 }
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR args, int show)
@@ -38,7 +38,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR args, int show)
     _snwprintf(script, BIG, L"%ls\\app\\run_dwm.pyw", dir);
     if (GetFileAttributesW(py) == INVALID_FILE_ATTRIBUTES || GetFileAttributesW(script) == INVALID_FILE_ATTRIBUTES) {
         fail(L"Part of the program is missing.\n\n"
-             L"\"Open Source Bayesian Network.exe\" must stay in its folder, next to the \"runtime\" and \"app\" folders. "
+             L"\"OSBayN.exe\" must stay in its folder, next to the \"runtime\" and \"app\" folders. "
              L"To put it somewhere else, move the whole folder, or make a shortcut to this file.");
         return 2;
     }
@@ -56,7 +56,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR args, int show)
     if (!CreateProcessW(py, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
         fail(L"Windows would not start the program's Python (runtime\\pythonw.exe).\n\n"
              L"If security software blocked it, allow this folder and try again, "
-             L"or use \"Start Open Source Bayesian Network.bat\" in the same folder.");
+             L"or use \"Start OSBayN.bat\" in the same folder.");
         return 3;
     }
     /* if it dies straight away, say so instead of doing nothing */

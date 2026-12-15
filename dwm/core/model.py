@@ -1,4 +1,4 @@
-"""Data model for Open Source Bayesian Network.
+"""Data model for OSBayN (Open Source Bayesian Network).
 
 A Network holds nodes, arcs, submodels, canvas notes, evidence and scenarios.
 Everything that can be seen on screen (and everything embedded in it: sources,
@@ -734,7 +734,8 @@ class Network(Info):
         return n
 
     def remove_node(self, id: str):
-        n = self.nodes[id]
+        if id not in self.nodes:
+            raise KeyError(id)
         for c in list(self.children(id)):
             self.remove_arc(id, c)
         for k in [k for k in self.arcs if id in k]:
@@ -833,7 +834,6 @@ class Network(Info):
         if c.kind == DECISION:
             return
         if c.table is not None:
-            reps = [1] * c.table.ndim
             axis = len(c.parents) - 1
             c.table = np.repeat(np.expand_dims(c.table, axis), p.n, axis=axis)
             for nm in ("table_lo", "table_hi"):

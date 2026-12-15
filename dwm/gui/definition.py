@@ -2,19 +2,16 @@
 from __future__ import annotations
 
 import numpy as np
-from PySide6.QtCore import QTimer, Qt, Signal
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QGridLayout, QHBoxLayout,
                                QHeaderView, QLabel, QListWidget, QListWidgetItem, QPlainTextEdit, QRadioButton,
-                               QSizePolicy, QStackedWidget, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout,
-                               QWidget)
+                               QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
 from ..core import definitions as D
-from ..core import measures as M
 from ..core.model import CHANCE, DECISION, DEF_EFFECTS, DEF_EXPR, DEF_NOISY, DEF_TABLE, UTILITY, ModelError
 from . import theme as T
 from .tables import CptView, MeasureDialog
-from .widgets import HelpButton, NumberEdit, beep, button, clear_layout, fmt, heading, hint, link, row, tool, warn
+from .widgets import HelpButton, NumberEdit, beep, button, clear_layout, fmt, hint, link, row, run_dialog, tool, warn
 
 TYPE_INFO = {
     DEF_TABLE: ("Table", "table", "One number for every combination of the parents."),
@@ -194,7 +191,6 @@ class NoisyEditor(_Base):
         g.setRowStretch(r, 1)
 
     def _vec(self, cur, j, v):
-        k = self.node.n
         vec = list(cur)
         vec[j] = 0.0 if v is None else float(v)
         rest = 1.0 - sum(vec[:-1])
@@ -474,7 +470,7 @@ class FormulaEditor(_Base):
         from .response import RegressionDialog
         self.timer.stop()
         self._apply()
-        RegressionDialog(self.doc, self.nid, self).exec()
+        run_dialog(RegressionDialog(self.doc, self.nid, self))
 
     def _check(self):
         n = self.node
@@ -615,7 +611,7 @@ class DefinitionEditor(QWidget):
         r = 0
         if self.table is not None and self.table.currentIndex().isValid():
             r = self.table.currentIndex().row()
-        MeasureDialog(self.doc, self.nid, r, self).exec()
+        run_dialog(MeasureDialog(self.doc, self.nid, r, self))
 
     def refresh(self, origin=None):
         """Called when the document changed. Keeps focus when the change came from one of our own editors."""

@@ -6,21 +6,22 @@ import code
 import contextlib
 import io
 import math
+import sys
 import traceback
 
 import numpy as np
-from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen, QTextCursor
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QHeaderView,
-                               QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QScrollArea, QSplitter,
-                               QStyledItemDelegate, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+                               QListWidget, QListWidgetItem, QPlainTextEdit, QScrollArea, QSplitter, QStyledItemDelegate, QTableWidget,
+                               QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..core import analysis as A
-from ..core.model import CHANCE, DECISION, UTILITY, Case, ModelError
+from ..core.model import CHANCE, DECISION, Case, ModelError
 from . import theme as T
 from .charts import CurveChart, DistributionChart, TornadoChart, WaterfallChart, num, pct
-from .widgets import (Card, ElidedLabel, FlowLayout, HelpButton, natural_key, NumberEdit, ask_text, button, clear_layout, confirm, fmt, heading,
-                      hint, link, reading, row, tool)
+from .widgets import (Card, ElidedLabel, FlowLayout, HelpButton, natural_key, NumberEdit, ask_text, button, fmt, hint, link, reading,
+                      row, run_dialog, tool)
 
 BAR_ROLE = Qt.ItemDataRole.UserRole + 5        # (lo, hi, color) drawn as a bar behind the text, 0..1 scale
 
@@ -285,7 +286,9 @@ class WatchPanel(Panel):
         net = self.doc.net
         out = [n.id for n in net.nodes.values() if n.target] + [n.id for n in net.nodes.values() if n.watch and not n.target]
         if self.doc.utilities:
-            out += [d for d in self.doc.utilities if d not in out]
+            # expected values are worked out after a change, so for a moment they can still name a decision that was
+            # just renamed or deleted
+            out += [d for d in self.doc.utilities if d not in out and d in net.nodes]
         return out[:60]
 
     def structure_changed(self):
@@ -859,6 +862,26 @@ class ConsoleInput(QLineEdit):
             super().keyPressEvent(ev)
 
 
+class _Interpreter(code.InteractiveInterpreter):
+    """A mistake typed into the console is shown in the console. Python hands it to sys.excepthook when a program has
+    set one, and this program's hook reports errors of the program itself, so it is set aside while the message is
+    printed."""
+
+    def _plain(self, show, *a, **k):
+        hook = sys.excepthook
+        sys.excepthook = sys.__excepthook__
+        try:
+            show(*a, **k)
+        finally:
+            sys.excepthook = hook
+
+    def showtraceback(self):
+        self._plain(super().showtraceback)
+
+    def showsyntaxerror(self, *a, **k):
+        self._plain(super().showsyntaxerror, *a, **k)
+
+
 class ConsolePanel(QWidget):
     select_node = Signal(str)
 
@@ -894,7 +917,7 @@ class ConsolePanel(QWidget):
         from ..core import analysis, measures
         self.ns = {"np": np, "dwm": dwm, "analysis": analysis, "measures": measures, "doc": self.doc,
                    "nodes": lambda: list(self.doc.net.nodes)}
-        self.interp = code.InteractiveInterpreter(self.ns)
+        self.interp = _Interpreter(self.ns)
 
     def write(self, text, color=None):
         self.out.moveCursor(QTextCursor.MoveOperation.End)
@@ -973,4 +996,4 @@ class ConsolePanel(QWidget):
             self.run_source(ed.toPlainText(), mode="exec")
             dlg.accept()
         lay.addWidget(row(None, button("Save", save), button("Save and run", run, primary=True), button("Close", dlg.reject)))
-        dlg.exec()
+        run_dialog(dlg)

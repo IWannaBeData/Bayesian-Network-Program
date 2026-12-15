@@ -8,7 +8,6 @@ from PySide6.QtGui import QPen
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHeaderView, QLabel, QScrollArea, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
-from ..core import analysis as A
 from ..core.model import CHANCE, RELATIONS
 from . import theme as T
 from .charts import ChartWidget, num, pct

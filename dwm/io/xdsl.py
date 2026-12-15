@@ -6,8 +6,7 @@ import xml.etree.ElementTree as ET
 import numpy as np
 
 from ..core import definitions as D
-from ..core.model import (CHANCE, DECISION, DEF_NOISY, DEF_TABLE, UTILITY, Network, State, Submodel, TextBox,
-                          unique_id)
+from ..core.model import (CHANCE, DECISION, DEF_NOISY, DEF_TABLE, UTILITY, Network, TextBox, unique_id)
 from .common import finish_import, ident, state_idents, table_of
 
 
@@ -189,7 +188,7 @@ def save(net: Network, path: str) -> list[str]:
                 notes.append(f"{n.name}: written as a full table (GeNIe has no equivalent of its definition).")
         written.add(nid)
     ext = ET.SubElement(root, "extensions")
-    genie = ET.SubElement(ext, "genie", {"version": "1.0", "app": "Open Source Bayesian Network", "name": net.name})
+    genie = ET.SubElement(ext, "genie", {"version": "1.0", "app": "OSBayN", "name": net.name})
     if net.description:
         ET.SubElement(genie, "comment").text = net.description
     holders = {"": genie}

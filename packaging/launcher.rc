@@ -14,12 +14,12 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "FileDescription", "Open Source Bayesian Network"
-            VALUE "ProductName", "Open Source Bayesian Network"
-            VALUE "FileVersion", "1.1.1"
-            VALUE "ProductVersion", "1.1.1"
+            VALUE "FileDescription", "OSBayN (Open Source Bayesian Network)"
+            VALUE "ProductName", "OSBayN"
+            VALUE "FileVersion", "1.1.2"
+            VALUE "ProductVersion", "1.1.2"
             VALUE "InternalName", "OpenSourceBayesianNetwork"
-            VALUE "OriginalFilename", "Open Source Bayesian Network.exe"
+            VALUE "OriginalFilename", "OSBayN.exe"
             VALUE "Comments", "Starts the bundled Python with the dwm package. Source is in the app folder."
         END
     END

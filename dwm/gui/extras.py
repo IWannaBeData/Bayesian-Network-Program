@@ -5,7 +5,7 @@ import html
 import os
 
 import numpy as np
-from PySide6.QtCore import QMarginsF, QSizeF, Qt, QUrl
+from PySide6.QtCore import QMarginsF, QSizeF, QUrl
 from PySide6.QtGui import QImage, QPageLayout, QPageSize, QTextDocument
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QLabel, QLineEdit, QTextBrowser,
                                QVBoxLayout)
@@ -16,7 +16,7 @@ from ..core.model import CHANCE, DECISION, DEF_EFFECTS, DEF_EXPR, DEF_NOISY, DEF
 from . import theme as T
 from .charts import pct
 from .document import settings
-from .widgets import HelpButton, NumberEdit, button, fmt, hint, reading, row
+from .widgets import HelpButton, NumberEdit, button, fmt, hint, reading, row, run_dialog
 
 
 # ------------------------------------------------------------------ a test of a node (measurement error)
@@ -86,7 +86,7 @@ def add_test_dialog(doc, nid: str, parent=None) -> str | None:
     bb.accepted.connect(dlg.accept)
     bb.rejected.connect(dlg.reject)
     lay.addWidget(bb)
-    if dlg.exec() != QDialog.DialogCode.Accepted:
+    if run_dialog(dlg) != QDialog.DialogCode.Accepted:
         return None
     v = values()
     if v is None:
@@ -354,7 +354,7 @@ class ReportDialog(QDialog):
         from PySide6.QtPrintSupport import QPrintDialog, QPrinter
         printer = QPrinter(QPrinter.PrinterMode.HighResolution)
         dlg = QPrintDialog(printer, self)
-        if dlg.exec() == QDialog.DialogCode.Accepted:
+        if run_dialog(dlg) == QDialog.DialogCode.Accepted:
             self._printer_doc().print_(printer)
 
     def copy(self):

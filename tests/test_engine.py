@@ -2,7 +2,6 @@ import math
 import numpy as np
 import pytest
 from dwm.core.model import Network
-from dwm.core import definitions as D
 from tests.util import random_net, brute_joint
 
 
@@ -89,7 +88,6 @@ def test_mpe(seed):
     v = np.zeros(n0.n); v[0] = 1
     shape[ids.index("v6")] = n0.n
     joint = joint * v.reshape(shape)
-    best = np.unravel_index(int(np.argmax(joint)), joint.shape)
     assign, logp = net.engine().mpe()
     assert math.isclose(math.exp(logp), joint.max(), rel_tol=1e-9)
     got = tuple(net.nodes[i].state_index(assign[i]) for i in ids)

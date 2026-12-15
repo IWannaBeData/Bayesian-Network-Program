@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.1.2 (15 December 2026)
+
+- The program is called OSBayN for short: window titles, the shortcut, the start screen and About. The project keeps
+  its full name, Open Source Bayesian Network. Shortcuts made under the earlier names are renamed on first start;
+  settings stay where they were.
+- Dragging a node while its name box was open (for example right after making the node, or after double-clicking its
+  name) left the name behind where the node had been. The name box now moves with its node, so typing can go on. The
+  same was true of Undo pressed while a name was being typed.
+- Removing a state from a node with a probability table raised an error while the table was redrawn.
+- Renaming a decision node raised an error in the Watch panel.
+- Quitting after copying nodes could crash the program on its way out (the copied node names stay on the clipboard).
+- Zoomed far out, with the whole web centred in the window, the name box could sit beside its node after another node
+  was dragged or the window changed size. It now stays on the name.
+- Show connection ignored arrows cut by an intervention ("set to", rather than observed): a node that is set no longer
+  passes influence back to its causes.
+- A mistake typed in the Console is reported in the Console, not as a program error.
+- Dialogs are freed from memory when they close.
+- A new automated sweep (tests/test_sweep.py) uses every menu command, every right-click entry and every control of
+  the Inspector on several networks, plus hundreds of random mouse and keyboard actions on the canvas, and checks after
+  each step that the canvas agrees with the network and that undo and redo go all the way back and forth.
+
 ## 1.1.1 (15 December 2026)
 
 Fixes from using the program by hand on Windows:

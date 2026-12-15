@@ -1,4 +1,3 @@
-import itertools
 import numpy as np
 from dwm.core.model import Network, CHANCE
 from dwm.core import definitions as D

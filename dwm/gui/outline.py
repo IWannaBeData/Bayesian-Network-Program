@@ -2,21 +2,20 @@
 the minimap, the search / command palette and the welcome screen."""
 from __future__ import annotations
 
-import base64
 import json
 import os
 import time
 
-from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen, QBrush
-from PySide6.QtWidgets import (QAbstractItemView, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QStyle, QStyledItemDelegate,
-                               QListWidgetItem, QMenu, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtCore import QEvent, QMimeData, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtWidgets import (QAbstractItemView, QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QStyle, QStyledItemDelegate, QListWidgetItem,
+                               QMenu, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from ..core.model import CHANCE, DECISION, UTILITY
-from .. import APP_NAME
+from .. import APP_NAME, FULL_NAME
 from . import theme as T
-from .document import CLIP_MIME, app_data_dir, settings
-from .widgets import HelpButton, natural_key, ask_text, button, confirm, hint, link, row, tool
+from .document import CLIP_MIME, app_data_dir
+from .widgets import HelpButton, natural_key, ask_text, button, hint, row
 
 ID_ROLE = Qt.ItemDataRole.UserRole
 KIND_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -564,6 +563,9 @@ class Welcome(QDialog):
         t = QLabel(APP_NAME)
         t.setStyleSheet("font-size: 16pt; font-weight: 600;")
         left.addWidget(t)
+        full = QLabel(FULL_NAME)
+        full.setProperty("role", "hint")
+        left.addWidget(full)
         s = QLabel("Draw how things influence each other, put numbers and sources behind every link, and ask questions in both directions.")
         s.setWordWrap(True)
         s.setProperty("role", "hint")

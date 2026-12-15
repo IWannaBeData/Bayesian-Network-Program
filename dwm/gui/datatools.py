@@ -7,18 +7,18 @@ import os
 import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QGuiApplication
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QHBoxLayout,
-                               QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QProgressBar, QSpinBox,
-                               QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QHeaderView,
+                               QLabel, QLineEdit, QListWidget, QListWidgetItem, QSpinBox, QSplitter, QTableWidget,
+                               QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..core import learn as L
-from ..core.model import CHANCE, DEF_TABLE, UTILITY, ModelError
+from ..core.model import CHANCE, UTILITY
 from ..io import tabular
 from . import theme as T
-from .charts import CalibrationChart, num, pct
+from .charts import CalibrationChart, pct
 from .document import settings
 from .panels import TargetPicker, cell, make_table
-from .widgets import HelpButton, natural_key, button, fmt, heading, hint, link, reading, row, warn
+from .widgets import HelpButton, natural_key, button, fmt, heading, hint, link, reading, row
 
 DATA_FILTER = "Spreadsheets (*.csv *.tsv *.txt *.xlsx);;All files (*)"
 

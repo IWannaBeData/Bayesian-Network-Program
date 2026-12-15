@@ -1,9 +1,9 @@
-"""Assemble the Windows program folder for Open Source Bayesian Network. Runs on Linux (or Windows) with any Python 3.10+.
+"""Assemble the Windows program folder for OSBayN (Open Source Bayesian Network). Runs on Linux (or Windows) with any Python 3.10+.
 
 The result is a folder that needs no installation:
 
-    Open Source Bayesian Network/
-        Start Open Source Bayesian Network.bat
+    OSBayN/
+        Start OSBayN.bat
         app/                            the program itself, as readable Python source
         runtime/                        an unmodified CPython for Windows plus NumPy and Qt (PySide6)
 
@@ -37,7 +37,7 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-NAME = "Open Source Bayesian Network"
+NAME = "OSBayN"
 
 # Qt modules the program imports, plus a few small ones kept for later use
 QT_MODULES = ["Core", "Gui", "Widgets", "Svg", "SvgWidgets", "PrintSupport", "Xml", "Network", "Concurrent"]
@@ -254,9 +254,9 @@ def main():
         run("x86_64-w64-mingw32-windres", "launcher.rc", "-O", "coff", "-o", "launcher_res.o", cwd=work)
         run("x86_64-w64-mingw32-gcc", "-O2", "-s", "-static", "-municode", "-mwindows", "launcher.c", "launcher_res.o",
             "-o", os.path.join(out, NAME + ".exe"), cwd=work)
-    with open(os.path.join(out, "Start Open Source Bayesian Network.bat"), "w", newline="\r\n") as f:
+    with open(os.path.join(out, "Start OSBayN.bat"), "w", newline="\r\n") as f:
         f.write('@echo off\nrem Starts the program with the signed pythonw.exe in the runtime folder.\n'
-                'rem On its first start the program puts a shortcut called "Open Source Bayesian Network" into this folder.\n'
+                'rem On its first start the program puts a shortcut called "OSBayN" into this folder.\n'
                 'set "HERE=%~dp0"\n'
                 'start "" "%HERE%runtime\\pythonw.exe" -E -s "%HERE%app\\run_dwm.pyw" %*\n')
     with open(os.path.join(out, "Start with a console (troubleshooting).bat"), "w", newline="\r\n") as f:

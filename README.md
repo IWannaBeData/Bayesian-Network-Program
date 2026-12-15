@@ -1,6 +1,7 @@
 # Open Source Bayesian Network
 
-A free desktop program for building and using Bayesian networks, where every number can carry the evidence behind it.
+OSBayN for short: a free desktop program for building and using Bayesian networks, where every number can carry the
+evidence behind it.
 
 Draw how things influence each other, put probabilities on the arrows, and ask questions in both directions: what
 happens downstream when you observe something, and what probably caused what you see. Every node and every arrow can
@@ -137,9 +138,9 @@ used whenever the network allows it, and the program can use all of the computer
 ### On Windows, without installing anything
 
 A ready-to-run Windows folder contains its own Python, NumPy and Qt. Put the folder anywhere and double-click
-`Start Open Source Bayesian Network.bat`. On its first start the program puts a shortcut with its icon into the
-folder; use that from then on. The Help menu can add a desktop shortcut and a Start menu entry, and make `.dwm` files
-open with the program.
+`Start OSBayN.bat`. On its first start the program puts a shortcut called OSBayN, with its icon, into the folder; use
+that from then on. The Help menu can add a desktop shortcut and a Start menu entry, and make `.dwm` files open with the
+program.
 
 The program deliberately has no `.exe` of its own: it runs under the signed `pythonw.exe` in the folder, so Windows
 Smart App Control does not block it. See [Building the Windows folder](#building-the-windows-folder) to make the folder
@@ -265,9 +266,13 @@ pip install pytest
 QT_QPA_PLATFORM=offscreen python -m pytest tests     # on Windows the variable is not needed
 ```
 
-There are 150 tests. The engine is checked against hand-worked textbook results and brute-force enumeration; every file
-format, the Excel workbook included, makes a round trip; every Guide example runs; every command in the window is
-triggered without an error; and the numbers quoted in the Guide are recomputed. The window tests run without a screen.
+There are 172 tests. The engine is checked against hand-worked textbook results and brute-force enumeration; every file
+format, the Excel workbook included, makes a round trip; every Guide example runs; and the numbers quoted in the Guide
+are recomputed. A sweep (`tests/test_sweep.py`) uses every menu command, every right-click entry and every control of
+the Inspector on several networks, with dialogs answered both ways, and makes hundreds of random mouse and keyboard
+actions on the canvas. After each step it checks that the canvas agrees with the network, and at the end that undo
+and redo go all the way back and forth. `DWM_SWEEP=full` makes the sweep longer. The window tests run without a
+screen.
 
 ## Project layout
 

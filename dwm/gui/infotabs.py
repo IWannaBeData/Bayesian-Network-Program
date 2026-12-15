@@ -14,14 +14,14 @@ import tempfile
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QMimeData, QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QCursor, QDesktopServices, QGuiApplication, QIcon, QImage, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
-                               QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-                               QListView, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QRadioButton, QScrollArea,
-                               QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                               QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListView,
+                               QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QRadioButton, QScrollArea, QSizePolicy,
+                               QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..core.model import MEASURES, STATUSES, Attachment, ModelError, Source, new_uid
 from . import theme as T
-from .widgets import (Card, ElidedLabel, FlowLayout, HelpButton, TagBar, ask_text, button, clear_layout, confirm, heading,
-                      hint, link, natural_key, row, tool)
+from .widgets import (Card, ElidedLabel, FlowLayout, HelpButton, TagBar, ask_text, button, clear_layout, heading, hint,
+                      link, natural_key, row, run_dialog, tool)
 
 SOURCE_MIME = "application/x-dwm-source"
 GRADES = ["", "High", "Moderate", "Low", "Very low"]
@@ -189,7 +189,7 @@ def show_attachment(doc, a: Attachment, parent=None):
     if a.is_image and not a.mime.endswith("svg+xml"):
         pm = QPixmap()
         if pm.loadFromData(data):
-            ImageViewer(pm, a.name, a.caption, parent).exec()
+            run_dialog(ImageViewer(pm, a.name, a.caption, parent))
             return
     if a.path and not a.blob:
         QDesktopServices.openUrl(QUrl.fromLocalFile(a.path))
@@ -433,7 +433,7 @@ class SourceDialog(QDialog):
         if self.net is None or self.node_id is None:
             return
         dlg = NodePickDialog(self.net, self.node_id, parent=self)
-        if dlg.exec() != QDialog.DialogCode.Accepted or dlg.result_pair() is None:
+        if run_dialog(dlg) != QDialog.DialogCode.Accepted or dlg.result_pair() is None:
             return
         self.add_pair(*dlg.result_pair())
 
@@ -807,7 +807,7 @@ class SourcesTab(QWidget):
             return
         dlg = SourceDialog(source or Source(), self, "Add source", net=self.doc.net, about=self._about_choices(),
                            about_default=key, node_id=self.node_id)
-        if dlg.exec() == QDialog.DialogCode.Accepted:
+        if run_dialog(dlg) == QDialog.DialogCode.Accepted:
             self.file_source(dlg.result_source(), dlg.about_keys() or [key], dlg.new_files)
 
     def file_source(self, source: Source, keys, new_files=()):
@@ -857,7 +857,7 @@ class SourcesTab(QWidget):
         if s is None:
             return
         dlg = SourceDialog(s, self, "Edit source", net=self.doc.net, files=source_files(h, s))
-        if dlg.exec() == QDialog.DialogCode.Accepted:
+        if run_dialog(dlg) == QDialog.DialogCode.Accepted:
             new = dlg.result_source()
             h.sources[h.sources.index(s)] = new
             if dlg.removed:

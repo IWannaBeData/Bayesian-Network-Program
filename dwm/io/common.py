@@ -6,7 +6,7 @@ import re
 import numpy as np
 
 from ..core import definitions as D
-from ..core.model import CHANCE, DECISION, UTILITY, ModelError, Network, unique_id
+from ..core.model import CHANCE, ModelError, Network
 
 
 def ident(text: str, taken: set | None = None, maxlen: int = 0) -> str:

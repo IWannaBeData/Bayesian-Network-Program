@@ -1,4 +1,4 @@
-"""Checks that this copy of Open Source Bayesian Network works on this computer, and prints what it finds.
+"""Checks that this copy of OSBayN (Open Source Bayesian Network) works on this computer, and prints what it finds.
 
 From the program folder:
 
@@ -40,7 +40,7 @@ def main(argv):
     window = "--no-window" not in argv
     here = os.path.dirname(os.path.abspath(__file__))
     home = os.path.dirname(here)
-    print("Open Source Bayesian Network self-check")
+    print("OSBayN (Open Source Bayesian Network) self-check")
     print("  program folder:", home)
     print("  Python:", sys.version.split()[0], "at", sys.executable)
     print("  system:", sys.platform, getattr(sys, "getwindowsversion", lambda: "")())

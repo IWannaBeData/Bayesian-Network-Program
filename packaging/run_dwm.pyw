@@ -1,6 +1,6 @@
-"""Starts Open Source Bayesian Network.
+"""Starts OSBayN (Open Source Bayesian Network).
 
-The "Open Source Bayesian Network" shortcut and "Start Open Source Bayesian Network.bat" both run this file with the Python
+The "OSBayN" shortcut and "Start OSBayN.bat" both run this file with the Python
 in the runtime folder. You can also start it by hand, from the program folder:
 
     runtime\\pythonw.exe -E -s app\\run_dwm.pyw
@@ -36,10 +36,10 @@ def _report(text: str) -> None:
     if sys.platform == "win32":
         try:
             import ctypes
-            msg = "Open Source Bayesian Network could not start.\n\n" + text.strip()[-1400:]
+            msg = "OSBayN could not start.\n\n" + text.strip()[-1400:]
             if path:
                 msg += "\n\nThe full message was saved to:\n" + path
-            ctypes.windll.user32.MessageBoxW(None, msg, "Open Source Bayesian Network", 0x10)
+            ctypes.windll.user32.MessageBoxW(None, msg, "OSBayN", 0x10)
         except Exception:       # noqa: BLE001
             pass
     elif sys.__stderr__:
@@ -91,12 +91,12 @@ def _splash():
         f.setWeight(QFont.Weight.DemiBold)
         p.setFont(f)
         p.setPen(QColor("#1B2330"))
-        p.drawText(QRect(106, 34, w - 120, 36), int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), "Open Source Bayesian Network")
+        p.drawText(QRect(106, 34, w - 120, 36), int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), "OSBayN")
         f = QFont(app.font())
         f.setPointSizeF(10)
         p.setFont(f)
         p.setPen(QColor("#5B6676"))
-        p.drawText(QRect(106, 70, w - 120, 26), int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), "Starting…")
+        p.drawText(QRect(106, 70, w - 120, 26), int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), "Open Source Bayesian Network · starting…")
         p.end()
         splash = QSplashScreen(pm)
         splash.show()

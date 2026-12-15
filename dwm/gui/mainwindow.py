@@ -6,13 +6,13 @@ import math
 import os
 import time
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFontMetrics, QGuiApplication, QKeySequence
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDockWidget, QDoubleSpinBox,
-                               QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
-                               QSizePolicy, QSpinBox, QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget)
+from PySide6.QtCore import QPoint, QPointF, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QFontMetrics, QGuiApplication, QKeySequence
+from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout,
+                               QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QSizePolicy, QSpinBox,
+                               QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, examples
+from .. import APP_NAME, FULL_NAME, __version__, examples
 from .. import io as IO
 from ..core import analysis as A
 from ..core import layout as LY
@@ -21,7 +21,7 @@ from ..io import code as CODE
 from ..io import misc as MISC
 from ..io import excel as XL
 from . import theme as T
-from .canvas import ArcItem, BoxItem, CanvasScene, CanvasView, NodeItem, NoteItem, SubmodelItem
+from .canvas import ArcItem, BoxItem, CanvasScene, CanvasView, NoteItem
 from .datatools import BatchDialog, GenerateDialog, MpeDialog, TestDialog, UpdateDialog
 from .document import CLIP_MIME, Document, app_data_dir, recent_files, settings
 from .evlib import EvidenceLibraryWindow
@@ -33,7 +33,7 @@ from .inspector import Inspector, soft_evidence_dialog
 from .outline import CommandPalette, LibraryPanel, MiniMap, OutlinePanel, Welcome
 from .panels import AskNextPanel, ConsolePanel, ImpactPanel, ScenariosPanel, SensitivityPanel, WatchPanel
 from .charts import pct
-from .widgets import HelpButton, natural_key, ask_text, bus, button, confirm, fmt, hint, info, link, row, tool
+from .widgets import HelpButton, natural_key, ask_text, bus, confirm, info, link, row, run_dialog, tool
 from ..core.model import Source
 
 WINDOWS: list = []
@@ -96,6 +96,23 @@ class Toast(QWidget):
         self.label.setText(text)
         self.show()
         self._timer.start(ms or min(30000, 5000 + 70 * len(text)))
+
+
+def release_clipboard():
+    """Call when the program ends. Nodes on the clipboard are held in an object made from Python; if Qt is left to
+    delete it after Python has shut down, the program crashes on its way out. Put back the same text, which Qt keeps
+    by itself, so other programs can still paste the node names."""
+    try:
+        cb = QGuiApplication.clipboard()
+        md = cb.mimeData()
+        if md is not None and md.hasFormat(CLIP_MIME):
+            text = md.text()
+            if text:
+                cb.setText(text)
+            else:
+                cb.clear()
+    except RuntimeError:
+        pass
 
 
 class RenameEdit(QLineEdit):
@@ -286,6 +303,11 @@ class MainWindow(QMainWindow):
         sc = self.scene
         sc.selectionChanged.connect(self._selection_changed)
         sc.request_rename.connect(self.rename_inline)
+        sc.renaming_moved.connect(self._place_rename)
+        # Zoomed out so far that the whole web fits, the view keeps it centred: when the web grows or the window
+        # changes size everything shifts on screen without any scrolling, so the name box follows it then too.
+        sc.sceneRectChanged.connect(lambda _r: self._place_rename())
+        self.view.resized.connect(self._place_rename)
         sc.open_submodel.connect(self.enter_submodel)
         sc.node_menu.connect(self.node_menu)
         sc.arc_menu.connect(self.arc_menu)
@@ -496,10 +518,10 @@ class MainWindow(QMainWindow):
         self.a_mpe = A_("Most likely explanation…", self.mpe, menu_path="Analyze")
         self.a_console = A_("Console", lambda: self.show_panel(self.console), None, "terminal", menu_path="Analyze")
 
-        self.a_update = A_("Update from new data…", lambda: UpdateDialog(self.doc, self).exec(), None, "data", menu_path="Data")
-        self.a_test = A_("Test against cases…", lambda: TestDialog(self.doc, self).exec(), None, "flask", menu_path="Data")
-        self.a_batch = A_("Score a file of cases…", lambda: BatchDialog(self.doc, self).exec(), menu_path="Data")
-        self.a_generate = A_("Generate cases…", lambda: GenerateDialog(self.doc, self).exec(), menu_path="Data")
+        self.a_update = A_("Update from new data…", lambda: run_dialog(UpdateDialog(self.doc, self)), None, "data", menu_path="Data")
+        self.a_test = A_("Test against cases…", lambda: run_dialog(TestDialog(self.doc, self)), None, "flask", menu_path="Data")
+        self.a_batch = A_("Score a file of cases…", lambda: run_dialog(BatchDialog(self.doc, self)), menu_path="Data")
+        self.a_generate = A_("Generate cases…", lambda: run_dialog(GenerateDialog(self.doc, self)), menu_path="Data")
         self.a_evlib = A_("Evidence Library…", self.evidence_library, None, "library",
                           tip="Use rows of your literature spreadsheet as sources, or build a draft web from them", menu_path="Data")
 
@@ -553,7 +575,7 @@ class MainWindow(QMainWindow):
         exp.addActions([self.a_csv, self.a_picture, self.a_report])
         exp.addSeparator()
         exp.addAction(self.a_extract)
-        h = exp.addAction("Which format for which program?", lambda: self.show_guide("formats"))
+        exp.addAction("Which format for which program?", lambda: self.show_guide("formats"))
         m.addSeparator()
         m.addAction("Close window", self.close, QKeySequence("Ctrl+W"))
         m.addAction("Exit", QApplication.closeAllWindows)     # every open window, each asking about unsaved changes
@@ -756,6 +778,8 @@ class MainWindow(QMainWindow):
             self.crumb.refresh()
         elif kind == "evidence":
             self.crumb.refresh()
+        if self.scene.ctx.renaming:
+            self._place_rename()        # the box may have moved or changed size (an undo, a new layout)
         self._update_actions()
 
     def _results_changed(self):
@@ -1067,7 +1091,7 @@ class MainWindow(QMainWindow):
         bb.accepted.connect(dlg.accept)
         bb.rejected.connect(dlg.reject)
         lay.addWidget(bb)
-        if dlg.exec() != QDialog.DialogCode.Accepted:
+        if run_dialog(dlg) != QDialog.DialogCode.Accepted:
             return
         net.settings.update({"memory_fraction": mem.value() / 100, "samples": samples.value(), "band_runs": runs.value(),
                              "influence_measure": measure.currentData(), "influence_agg": agg.currentData()})
@@ -1148,24 +1172,36 @@ class MainWindow(QMainWindow):
             return
         # The editor takes the place of the name inside the box: same rectangle, same font, scaled with the zoom.
         zoom = max(self.view.zoom(), 0.05)
-        r = self.view.mapFromScene(it.mapToScene(it.name_rect())).boundingRect()
         f = T.font(9, True)
         size = 9.0 * zoom
         if size < 7.5:                      # zoomed far out: keep the text readable while typing
             size = 7.5
         f.setPointSizeF(size)
-        line_h = QFontMetrics(f).height() + 4
         centered = (not is_sub) and obj.kind == UTILITY
         ed = RenameEdit(self.view.viewport(), obj.name, lambda text, key=key: self._rename_done(key, text), f, centered,
                         on_delete=(lambda key=key: self._delete_fresh(key)) if fresh else None)
-        h = max(line_h, min(r.height(), line_h + 6))
-        w = max(r.width(), 90)
-        ed.setGeometry(int(r.left()), int(r.center().y() - h / 2), int(w), int(h))
         self.scene.ctx.renaming = key
+        self._place_rename(ed)
         it.update()
         ed.show()
         ed.setFocus()
         self._rename_edit = ed
+
+    def _place_rename(self, ed=None):
+        """Put the name box over the name of the box being renamed. Called again whenever that box moves, so the
+        name never stays behind where the box used to be."""
+        ed = ed or self._rename_edit
+        it = self.scene.ctx.items.get(self.scene.ctx.renaming)
+        if ed is None or it is None:
+            return
+        try:
+            r = self.view.mapFromScene(it.mapToScene(it.name_rect())).boundingRect()
+            line_h = QFontMetrics(ed.font()).height() + 4
+            h = max(line_h, min(r.height(), line_h + 6))
+            w = max(r.width(), 90)
+            ed.setGeometry(int(r.left()), int(r.center().y() - h / 2), int(w), int(h))
+        except RuntimeError:                # the editor was already closed
+            self._rename_edit = None
 
     def _delete_fresh(self, key: str):
         """Delete pressed in the name box of a box that was just made: remove it (one undo step brings it back)."""
@@ -1559,7 +1595,7 @@ class MainWindow(QMainWindow):
             dlg = ReportDialog(self.doc, ids, self)
         finally:
             QGuiApplication.restoreOverrideCursor()
-        dlg.exec()
+        run_dialog(dlg)
 
     def extract_selection(self):
         nodes, _arcs, subs, _notes = self.scene.selected()
@@ -1677,7 +1713,7 @@ class MainWindow(QMainWindow):
         a, b = nodes
         observed = {k for k, e in net.evidence.items() if k not in (a, b)}
         cut = {k for k, e in net.evidence.items() if e.get("kind") == "do"}
-        path = A.active_path(net, a, b, observed)
+        path = A.active_path(net, a, b, observed, cut)       # arrows into a node set by intervention are cut
         na, nb = net.nodes[a].name, net.nodes[b].name
         if not path:
             self.scene.ctx.highlight_plain = False
@@ -1717,7 +1753,7 @@ class MainWindow(QMainWindow):
 
     def mpe(self):
         dlg = MpeDialog(self.doc, self)
-        dlg.exec()
+        run_dialog(dlg)
         if dlg.selected:
             self.go_to_node(dlg.selected)
 
@@ -2213,7 +2249,7 @@ class MainWindow(QMainWindow):
             save = box.addButton("Save", QMessageBox.ButtonRole.AcceptRole)
             box.addButton("Don’t save", QMessageBox.ButtonRole.DestructiveRole)
             cancel = box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
-            box.exec()
+            run_dialog(box)
             if box.clickedButton() is cancel:
                 ev.ignore()
                 return
@@ -2246,7 +2282,7 @@ class MainWindow(QMainWindow):
     def show_welcome(self):
         rec = [p for p in recent_files() if os.path.exists(p)]
         dlg = Welcome(self, [(k, t, d) for k, t, d, _f in examples.EXAMPLES], rec)
-        dlg.exec()
+        run_dialog(dlg)
         c = dlg.choice
         if c is None:
             return
@@ -2309,6 +2345,7 @@ class MainWindow(QMainWindow):
     def about(self):
         info(self, f"About {APP_NAME}",
              f"{APP_NAME} {__version__}",
+             f"{APP_NAME} stands for {FULL_NAME}. "
              "A Bayesian network editor for any subject: nodes, arrows, and the evidence behind every number.\n\n"
              "Runs entirely on this computer. Files are ordinary zip archives with readable JSON inside, and can be exported "
              "to Excel, GeNIe, Hugin, BIF, Netica, Python and R.\n\nOpen source under the MIT License: "

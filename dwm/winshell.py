@@ -20,7 +20,7 @@ import ctypes
 import os
 import sys
 
-from . import APP_NAME, OLD_APP_NAME
+from . import APP_NAME, OLD_APP_NAME, OLD_APP_NAMES
 
 # The taskbar identity and the file type keep the program's first name, so pinned buttons and .dwm double-clicks
 # set up under that name keep working. Neither is shown anywhere.
@@ -28,6 +28,7 @@ APP_ID = "DiagnosticWebModeler.App"
 PROG_ID = "DiagnosticWebModeler.Network"
 LINK_NAME = APP_NAME + ".lnk"
 OLD_LINK_NAME = OLD_APP_NAME + ".lnk"
+OLD_LINK_NAMES = tuple(n + ".lnk" for n in OLD_APP_NAMES)
 WINDOWS = sys.platform == "win32"
 
 
@@ -258,7 +259,7 @@ def folder_shortcut(home: str | None = None, force: bool = False) -> str:
 
 
 def rename_old_shortcuts(home: str | None = None, folders=None) -> list:
-    """Shortcuts made under the program's first name, in the program folder, on the desktop and in the Start menu,
+    """Shortcuts made under the program’s earlier names, in the program folder, on the desktop and in the Start menu,
     get the new name when they start this copy. Nothing is deleted: each is renamed and rewritten. Returns the
     new paths."""
     home = home or program_home()
@@ -274,18 +275,20 @@ def rename_old_shortcuts(home: str | None = None, folders=None) -> list:
     exe, args, _cwd, _icon = start_command(home)
     done = []
     for folder in folders:
-        old, new = os.path.join(folder, OLD_LINK_NAME), os.path.join(folder, LINK_NAME)
-        if not os.path.exists(old) or os.path.exists(new):
-            continue
-        try:
-            now = read_shortcut(old)
-            if os.path.normcase(now["target"]) != os.path.normcase(exe) or now["arguments"] != args:
-                continue        # it starts some other copy: leave it alone
-            os.replace(old, new)
-            program_shortcut(folder, home)
-            done.append(new)
-        except Exception:       # noqa: BLE001
-            continue
+        new = os.path.join(folder, LINK_NAME)
+        for old_name in OLD_LINK_NAMES:
+            old = os.path.join(folder, old_name)
+            if not os.path.exists(old) or os.path.exists(new):
+                continue
+            try:
+                now = read_shortcut(old)
+                if os.path.normcase(now["target"]) != os.path.normcase(exe) or now["arguments"] != args:
+                    continue        # it starts some other copy: leave it alone
+                os.replace(old, new)
+                program_shortcut(folder, home)
+                done.append(new)
+            except Exception:       # noqa: BLE001
+                continue
     return done
 
 

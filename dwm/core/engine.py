@@ -13,7 +13,7 @@ import math
 import numpy as np
 
 from . import definitions as D
-from .model import CHANCE, DECISION, DEF_NOISY, DEF_TABLE, UTILITY, ModelError, Network, Node
+from .model import CHANCE, DECISION, DEF_NOISY, UTILITY, ModelError, Network, Node
 
 
 class TooComplex(Exception):

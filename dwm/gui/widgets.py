@@ -179,6 +179,18 @@ def clear_layout(lay):
             clear_layout(item.layout())
 
 
+def run_dialog(dlg) -> int:
+    """Show a dialog and wait for its answer, then let Qt free it. A dialog that belongs to a window otherwise lives
+    as long as the window does, so a long session would keep every dialog it ever opened."""
+    try:
+        return dlg.exec()
+    finally:
+        try:
+            dlg.deleteLater()           # freed once this answer has been handled
+        except RuntimeError:
+            pass
+
+
 def confirm(parent, title: str, text: str, yes: str = "OK") -> bool:
     box = QMessageBox(parent)
     box.setWindowTitle(title)
@@ -186,7 +198,7 @@ def confirm(parent, title: str, text: str, yes: str = "OK") -> bool:
     box.setIcon(QMessageBox.Icon.NoIcon)
     b = box.addButton(yes, QMessageBox.ButtonRole.AcceptRole)
     box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
-    box.exec()
+    run_dialog(box)
     return box.clickedButton() is b
 
 
@@ -197,7 +209,7 @@ def info(parent, title: str, text: str, detail: str = ""):
     if detail:
         box.setInformativeText(detail)
     box.setIcon(QMessageBox.Icon.NoIcon)
-    box.exec()
+    run_dialog(box)
 
 
 def ask_text(parent, title: str, label: str, text: str = "", multiline: bool = False, placeholder: str = "") -> str | None:
@@ -221,7 +233,7 @@ def ask_text(parent, title: str, label: str, text: str = "", multiline: bool = F
     bb.accepted.connect(dlg.accept)
     bb.rejected.connect(dlg.reject)
     lay.addWidget(bb)
-    if dlg.exec() != QDialog.DialogCode.Accepted:
+    if run_dialog(dlg) != QDialog.DialogCode.Accepted:
         return None
     return ed.toPlainText() if multiline else ed.text()
 

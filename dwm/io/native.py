@@ -14,7 +14,7 @@ import zipfile
 
 from ..core.model import Network
 
-README = """This is a network saved by Open Source Bayesian Network.
+README = """This is a network saved by OSBayN (Open Source Bayesian Network).
 
 It is an ordinary zip archive:
   model.json   the whole Bayesian network as readable JSON: nodes, states, probability tables,

@@ -126,11 +126,25 @@ class CptModel(QAbstractTableModel):
         self.cards = ()
         self.parents = []
         self.nstates = 0
+        # What the table shows is copied here, so a view that still holds this model while the node changes (for a
+        # moment, before it is rebuilt) shows the old table whole instead of reaching for states that are gone.
+        self._kind, self._name, self._snames, self._slabels = None, "", [], []
+        self._pids, self._pnames, self._pstates, self._plabels = [], [], [], []
+        self._lo = self._hi = None
         if n is not None:
             net = self.doc.net
             self.parents = [net.nodes[p] for p in n.parents if p in net.nodes]
             self.cards = tuple(p.n for p in self.parents)
             self.nstates = n.n if n.kind == CHANCE else 1
+            self._kind, self._name = n.kind, n.name
+            self._snames = [s.name for s in n.states]
+            self._slabels = [s.label or s.name for s in n.states]
+            self._pids = [p.id for p in self.parents]
+            self._pnames = [p.name for p in self.parents]
+            self._pstates = [[s.name for s in p.states] for p in self.parents]
+            self._plabels = [[s.label or s.name for s in p.states] for p in self.parents]
+            if n.kind == CHANCE and n.def_type == DEF_TABLE:
+                self._lo, self._hi = n.table_lo, n.table_hi
             try:
                 if n.kind == CHANCE:
                     self._table = n.table if n.def_type == DEF_TABLE else D.full_cpt(net, n)
@@ -144,6 +158,24 @@ class CptModel(QAbstractTableModel):
         if self._table is None:
             self.nrows = 0
         self.endResetModel()
+
+    def _current(self) -> bool:
+        """True while the node still has the shape this model was loaded with (same kind, states and parents)."""
+        n = self.node
+        if n is None or n.kind != self._kind:
+            return False
+        if n.kind == CHANCE and n.n != self.nstates:
+            return False
+        net = self.doc.net
+        pids = [p for p in n.parents if p in net.nodes]
+        return pids == self._pids and tuple(net.nodes[p].n for p in pids) == self.cards
+
+    def _stale(self) -> bool:
+        """Before a change is written through this model: if the node changed shape meanwhile, reload instead."""
+        if self._current():
+            return False
+        self.reload()
+        return True
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else self.nrows
@@ -162,22 +194,20 @@ class CptModel(QAbstractTableModel):
         if orientation != Qt.Orientation.Horizontal:
             return None
         P = len(self.parents)
-        n = self.node
-        if n is None:
+        if self._kind is None or not 0 <= section < P + self.nstates:
             return None
         if role == Qt.ItemDataRole.DisplayRole:
             if section < P:
-                return self.parents[section].name
-            if n.kind == UTILITY:
+                return self._pnames[section]
+            if self._kind == UTILITY:
                 return "Value"
-            s = n.states[section - P]
-            return s.label or s.name
+            return self._slabels[section - P]
         if role == Qt.ItemDataRole.ToolTipRole:
             if section < P:
-                return f"Parent: {self.parents[section].name}"
-            if n.kind == UTILITY:
+                return f"Parent: {self._pnames[section]}"
+            if self._kind == UTILITY:
                 return "The score of this combination (any scale, higher is better)"
-            return f"Chance that {n.name} is {n.states[section - P].name} in the situation on the left"
+            return f"Chance that {self._name} is {self._snames[section - P]} in the situation on the left"
         if role == Qt.ItemDataRole.TextAlignmentRole:
             return int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter) if section < P else int(
                 Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -185,27 +215,27 @@ class CptModel(QAbstractTableModel):
 
     def _value(self, r, j):
         idx = self.cfg(r)
-        if self.node.kind == UTILITY:
+        if self._kind == UTILITY:
             return float(self._table[idx]) if idx else float(self._table)
         return float(self._table[idx + (j,)])
 
     def _ci(self, r, j):
-        n = self.node
-        if n.kind != CHANCE or n.def_type != DEF_TABLE or n.table_lo is None or n.table_hi is None:
+        lo_t, hi_t = self._lo, self._hi
+        if lo_t is None or hi_t is None or self._table is None or lo_t.shape != self._table.shape or hi_t.shape != lo_t.shape:
             return None
         idx = self.cfg(r) + (j,)
-        lo, hi = n.table_lo[idx], n.table_hi[idx]
+        lo, hi = lo_t[idx], hi_t[idx]
         if np.isnan(lo) or np.isnan(hi):
             return None
         return float(lo), float(hi)
 
     def row_ok(self, r) -> bool:
-        if self.node.kind != CHANCE:
+        if self._kind != CHANCE:
             return True
         return abs(float(self._table[self.cfg(r)].sum()) - 1.0) < 1e-6
 
     def text(self, v: float) -> str:
-        if self.node.kind == UTILITY:
+        if self._kind == UTILITY:
             return fmt(v, 4)
         if self.percent:
             return fmt(v * 100, 3) + "%"
@@ -216,10 +246,11 @@ class CptModel(QAbstractTableModel):
             return None
         r, c = index.row(), index.column()
         P = len(self.parents)
+        if not (0 <= r < self.nrows and 0 <= c < P + self.nstates):
+            return None
         if c < P:
             if role == Qt.ItemDataRole.DisplayRole:
-                s = self.parents[c].states[self.cfg(r)[c]]
-                return s.label or s.name
+                return self._plabels[c][self.cfg(r)[c]]
             if role == KIND_ROLE:
                 # "repeat" when the same as the row above (drawn lighter, so blocks read as groups)
                 if r > 0 and self.cfg(r - 1)[:c + 1] == self.cfg(r)[:c + 1]:
@@ -240,19 +271,19 @@ class CptModel(QAbstractTableModel):
         if role == CI_ROLE:
             return self._ci(r, j)
         if role == KIND_ROLE:
-            if self.node.kind == UTILITY:
+            if self._kind == UTILITY:
                 return "utility"
             return "value" if self.row_ok(r) else "bad"
         if role == Qt.ItemDataRole.ToolTipRole:
             n = self.node
-            if n.kind == UTILITY:
+            if self._kind == UTILITY or n is None:
                 return None
-            cond = ", ".join(f"{p.name} = {p.states[i].name}" for p, i in zip(self.parents, self.cfg(r)))
-            tip = f"P({n.name} = {n.states[j].name}" + (f" | {cond})" if cond else ")") + f" = {self.text(self._value(r, j))}"
+            cond = ", ".join(f"{name} = {states[i]}" for name, states, i in zip(self._pnames, self._pstates, self.cfg(r)))
+            tip = f"P({self._name} = {self._snames[j]}" + (f" | {cond})" if cond else ")") + f" = {self.text(self._value(r, j))}"
             ci = self._ci(r, j)
             if ci:
                 tip += f"\n95% interval {fmt(ci[0], 4)} to {fmt(ci[1], 4)}"
-            uid = n.param_sources.get(f"{r}:{j}")
+            uid = n.param_sources.get(f"{r}:{j}") if self._current() else None
             src = n.source_by_uid(uid) if uid else None
             if src:
                 tip += f"\nFrom: {src.label()} {src.short()}"
@@ -272,6 +303,8 @@ class CptModel(QAbstractTableModel):
     # ---- editing
     def setData(self, index, value, role=Qt.ItemDataRole.EditRole):
         if role != Qt.ItemDataRole.EditRole or not self.editable or not self.is_value_col(index.column()):
+            return False
+        if self._stale():
             return False
         if self._apply(index.row(), index.column() - len(self.parents), str(value)):
             self._commit()
@@ -333,6 +366,8 @@ class CptModel(QAbstractTableModel):
         n = self.node
         self.doc.net.touch_params(n)
         self._table = n.table
+        if n.kind == CHANCE and n.def_type == DEF_TABLE:
+            self._lo, self._hi = n.table_lo, n.table_hi
         if self.nrows:
             self.dataChanged.emit(self.index(0, 0), self.index(self.nrows - 1, self.columnCount() - 1))
         self.doc.commit("Edit table", "params", origin=self, merge=True)
@@ -340,6 +375,8 @@ class CptModel(QAbstractTableModel):
 
     def set_block(self, r0: int, c0: int, rows: list[list[str]]) -> int:
         """Paste a block of text cells starting at (r0, c0). Returns the number of cells set."""
+        if self._stale():
+            return 0
         P = len(self.parents)
         done = 0
         for dr, cells in enumerate(rows):
@@ -353,6 +390,8 @@ class CptModel(QAbstractTableModel):
         return done
 
     def normalize(self, rows=None):
+        if self._stale():
+            return
         n = self.node
         if n.kind != CHANCE or n.def_type != DEF_TABLE:
             return
@@ -369,6 +408,8 @@ class CptModel(QAbstractTableModel):
         self._commit()
 
     def fill(self, rows, values):
+        if self._stale():
+            return
         n = self.node
         for r in rows:
             idx = self.cfg(r)
@@ -381,6 +422,8 @@ class CptModel(QAbstractTableModel):
     def randomize(self, rows):
         """Put random probabilities (adding up to 100%) in the given rows: a quick way to get a table that is
         clearly a placeholder, or to try the network with arbitrary numbers."""
+        if self._stale():
+            return
         n = self.node
         rng = np.random.default_rng()
         for r in rows:
@@ -393,11 +436,15 @@ class CptModel(QAbstractTableModel):
         self._commit()
 
     def clear_intervals(self):
+        if self._stale():
+            return
         n = self.node
         n.table_lo = n.table_hi = None
         self._commit()
 
     def link_source(self, cells, uid: str | None):
+        if self._stale():
+            return
         n = self.node
         for r, j in cells:
             key = f"{r}:{j}"
@@ -618,6 +665,8 @@ class CptView(QTableView):
         r0 = idx.row() if idx.isValid() else 0
         c0 = max(idx.column() if idx.isValid() else 0, len(self.m.parents))
         if len(rows) == 1 and len(rows[0]) == 1 and len(self.selectedIndexes()) > 1:
+            if self.m._stale():
+                return
             for i in self.selectedIndexes():
                 if self.m.is_value_col(i.column()):
                     self.m._apply(i.row(), i.column() - len(self.m.parents), rows[0][0])

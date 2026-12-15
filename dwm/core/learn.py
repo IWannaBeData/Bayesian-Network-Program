@@ -3,11 +3,9 @@ batch answers for many records, and generating synthetic cases."""
 from __future__ import annotations
 
 import csv
-import math
 
 import numpy as np
 
-from . import definitions as D
 from .model import CHANCE, DEF_TABLE, UTILITY, ModelError, Network
 
 MISSING = {"", "na", "n/a", "nan", "null", "none", "?", "*", "missing", "."}

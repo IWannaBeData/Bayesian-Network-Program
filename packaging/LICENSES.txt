@@ -1,4 +1,4 @@
-Open Source Bayesian Network: third-party components
+OSBayN (Open Source Bayesian Network): third-party components
 ====================================================
 
 The program in app\dwm is open source under the MIT License (LICENSE.txt in this folder):

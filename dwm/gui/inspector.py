@@ -1,24 +1,22 @@
 """The Inspector: everything about the selected node, arrow, submodel, or the network itself."""
 from __future__ import annotations
 
-import numpy as np
-from PySide6.QtCore import QTimer, Qt, Signal
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
-                               QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-                               QScrollArea, QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
+                               QFormLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QScrollArea, QTabWidget,
+                               QVBoxLayout, QWidget)
 
 from ..core import analysis as A
 from ..core import definitions as D
 from ..core.model import CHANCE, DECISION, STATUSES, UTILITY, ModelError
 from . import theme as T
-from .charts import DistributionChart, pct
+from .charts import DistributionChart
 from .definition import DefinitionEditor, StatesEditor
 from .infotabs import FiguresTab, NotesTab, SourcesTab
 from .relation import RelationTab
 from .response import ResponsePanel
-from .widgets import (ColorButton, HelpButton, NumberEdit, TagBar, button, clear_layout, column, fmt, heading, hint, line,
-                      link, reading, row, tool, warn)
+from .widgets import (ColorButton, HelpButton, NumberEdit, button, fmt, heading, hint, line, link, reading, row,
+                      run_dialog, tool)
 
 KIND_NAMES = {CHANCE: "Chance node", DECISION: "Decision node", UTILITY: "Utility node"}
 
@@ -54,7 +52,7 @@ def soft_evidence_dialog(doc, nid: str, parent=None) -> bool:
     bb.accepted.connect(dlg.accept)
     bb.rejected.connect(dlg.reject)
     lay.addWidget(bb)
-    if dlg.exec() != QDialog.DialogCode.Accepted:
+    if run_dialog(dlg) != QDialog.DialogCode.Accepted:
         return False
     vals = []
     for e in edits:

@@ -1,5 +1,5 @@
-Open Source Bayesian Network
-============================
+OSBayN (Open Source Bayesian Network)
+=====================================
 
 A Bayesian network editor for any subject, where every number can carry its evidence. It runs entirely on this
 computer. Source code and updates: https://github.com/IWannaBeData/Open-Source-Bayesian-Network
@@ -7,11 +7,10 @@ computer. Source code and updates: https://github.com/IWannaBeData/Open-Source-B
 
 Starting it
 -----------
-Double-click the shortcut called "Open Source Bayesian Network" in this folder (the one with the blue icon).
+Double-click the shortcut called "OSBayN" in this folder (the one with the blue icon).
 
-If the shortcut is not there, or the folder was just moved or copied, double-click
-"Start Open Source Bayesian Network.bat" once. It starts the program, and the program writes a fresh shortcut into
-this folder.
+If the shortcut is not there, or the folder was just moved or copied, double-click "Start OSBayN.bat" once. It
+starts the program, and the program writes a fresh shortcut into this folder.
 
 Nothing is installed. The whole program is this folder. Inside the program, the Help menu can put a shortcut on
 the desktop, add the program to the Start menu, and make .dwm files open with it. A running window can also be
@@ -33,9 +32,9 @@ that opens the matching page.
 
 What is in this folder
 ----------------------
-Open Source Bayesian Network         The shortcut that starts the program. The program rewrites it when the folder
+OSBayN                         The shortcut that starts the program. The program rewrites it when the folder
                                has moved. It runs: runtime\pythonw.exe -E -s app\run_dwm.pyw
-Start Open Source Bayesian Network.bat   Starts the program too, from wherever the folder is.
+Start OSBayN.bat               Starts the program too, from wherever the folder is.
 app\dwm\                       The program itself, as readable Python source. Nothing is hidden or compiled.
 app\run_dwm.pyw                The start script.
 app\selfcheck.py               Checks that this copy works on this computer (see the end of this file).
@@ -79,9 +78,9 @@ The Console panel inside the program gives the same access to the open network (
 
 Moving, copying, removing
 -------------------------
-Move or copy the whole folder anywhere, including to another Windows PC. Start it once with
-"Start Open Source Bayesian Network.bat" afterwards, so the shortcut in the folder points at the new place. Shortcuts
-you put on the desktop or in the Start menu still point at the old place: make them again from the Help menu.
+Move or copy the whole folder anywhere, including to another Windows PC. Start it once with "Start OSBayN.bat"
+afterwards, so the shortcut in the folder points at the new place. Shortcuts you put on the desktop or in the Start
+menu still point at the old place: make them again from the Help menu.
 
 To remove the program, delete the folder, any desktop or Start menu shortcut you made, and
 %APPDATA%\OpenSourceBayesianNetwork if you also want the settings gone. Your .dwm files are not touched.

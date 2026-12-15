@@ -46,11 +46,11 @@ def read_xlsx(path: str, sheet: str | None = None) -> list[list[str]]:
         sheets = [(s.get("name"), targets.get(s.get("{%s}id" % _NS["r"]))) for s in wb.findall("m:sheets/m:sheet", _NS)]
         if not sheets:
             return []
-        name, target = sheets[0]
+        target = sheets[0][1]
         if sheet is not None:
             for nm, tg in sheets:
                 if nm == sheet or nm.lower() == sheet.lower():
-                    name, target = nm, tg
+                    target = tg
                     break
             else:
                 raise KeyError(f"No sheet named {sheet!r} (sheets: {', '.join(n for n, _ in sheets)})")

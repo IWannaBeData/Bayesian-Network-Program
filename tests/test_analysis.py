@@ -144,3 +144,24 @@ def test_expressions_and_influence():
     assert any(r["kind"] == "effects" for r in rows)
     g = A.goal_seek(net, "dz", "yes", 0.5)
     assert isinstance(g, list)
+
+
+def test_a_node_set_by_intervention_does_not_join_its_causes():
+    """Observing a common effect links its causes; setting it from outside (an intervention) does not, because the
+    arrows into it are cut. Show connection uses this."""
+    from dwm.core import analysis as A
+    from dwm.core.model import Network
+    net = Network("collider")
+    p1, p2, x = net.add_node(name="P1"), net.add_node(name="P2"), net.add_node(name="X")
+    net.add_arc(p1.id, x.id)
+    net.add_arc(p2.id, x.id)
+    assert A.active_path(net, p1.id, p2.id, observed=set()) is None
+    assert A.active_path(net, p1.id, p2.id, observed={x.id}) == [p1.id, x.id, p2.id]
+    assert A.active_path(net, p1.id, p2.id, observed={x.id}, cut={x.id}) is None
+    assert A.d_separated(net, p1.id, p2.id, observed={x.id}, cut={x.id})
+    assert not A.d_separated(net, p1.id, p2.id, observed={x.id})
+    # a chain through the set node is blocked too, and the node itself is still reached from below
+    y = net.add_node(name="Y")
+    net.add_arc(x.id, y.id)
+    assert A.active_path(net, p1.id, y.id, observed={x.id}, cut={x.id}) is None
+    assert A.active_path(net, x.id, y.id, observed=set(), cut={x.id}) == [x.id, y.id]
