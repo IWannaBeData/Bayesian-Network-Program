@@ -582,7 +582,7 @@ class Fold(QWidget):
                 text = self._summary() or ""
             except Exception:       # noqa: BLE001
                 text = ""
-        self.summary.setText(text)
+        self.summary.setFullText(text)
 
     def add(self, w):
         self.body.addWidget(w)
