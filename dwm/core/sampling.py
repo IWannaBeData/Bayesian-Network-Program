@@ -60,6 +60,10 @@ def available_memory_bytes() -> int:
     return 4 * 1024 ** 3
 
 
+class Interrupted(Exception):
+    """A batch was abandoned because the run was asked to stop."""
+
+
 class SamplingRun:
     """A resumable sampling run for one network and one set of findings.
 
@@ -185,6 +189,8 @@ class SamplingRun:
         self.ref = None
         self.batches = 0
         self.seconds = 0.0
+        self.stop_check = None      # called now and then inside a batch; True abandons the batch
+        self.broken = False         # a batch was abandoned half-way: the totals can no longer be used
 
     # ------------------------------------------------------------------ one batch
     def _dist(self, nid, S, m):
@@ -237,7 +243,11 @@ class SamplingRun:
         logw = np.zeros(m)
         w = w2 = None
         pending = []      # nodes of the first part whose estimate is P(node | parents); added once w is known
+        check = self.stop_check
         for pos, nid in enumerate(self.order):
+            if check is not None and not pos & 255 and check():
+                self.broken = True
+                raise Interrupted()
             if pos == self.n_first:
                 w, w2 = self._weights(logw, m)
                 for pid, g in pending:
@@ -426,7 +436,10 @@ class SamplingRun:
             size = min(self.batch, goal - self.count)
             if self.count == 0 and self.count_nodes:
                 size = min(size, max(1000, samples // 10))     # a short first batch shows which nodes need more care
-            self.step(size)
+            try:
+                self.step(size)
+            except Interrupted:
+                break
             if progress is not None:
                 progress(self)
         return self
@@ -463,6 +476,8 @@ class SamplingRun:
         self.prev = {k: (np.array(v[0]), np.array(v[1])) for k, v in st["prev"].items()}
 
     def fill(self, res):
+        if self.broken:
+            raise ModelError("The run was abandoned half-way through a batch.")
         if not self.sw > 0:
             raise InconsistentEvidence("The evidence is impossible (or too unlikely to sample) under this network.")
         res.log_pe = float(self.ref + math.log(self.sw / self.count))

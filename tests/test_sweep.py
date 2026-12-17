@@ -464,7 +464,7 @@ def recorded(env, w, where: str):
     if w._rename_edit is not None:
         return
     doc = w.doc
-    last = json.loads(zlib.decompress(doc._undo[-1][1]).decode("utf-8"))
+    last = doc.snapshot_dict(doc._undo[-1][1])
     now = json.loads(json.dumps(doc.net.to_dict(), ensure_ascii=False))
     if last != now:
         msg = f"{where}: a change was not recorded for undo: {_differences(last, now)}"

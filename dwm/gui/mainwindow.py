@@ -304,6 +304,7 @@ class MainWindow(QMainWindow):
         d.changed.connect(self._doc_changed)
         d.resultsChanged.connect(self._results_changed)
         d.calcChanged.connect(self._calc_changed)
+        d.hints = self._edit_hints
         set_small_style(settings().value("small_numbers", "one_in"))
         d.message.connect(self.say)
         d.titleChanged.connect(self._title)
@@ -815,6 +816,19 @@ class MainWindow(QMainWindow):
         if r is not None and r.error:
             self.say(r.error)
 
+    def _edit_hints(self):
+        """The nodes and arrows an edit is most likely about: what is selected and what the Inspector shows."""
+        nodes, arcs, _subs, _notes = self.scene.selected()
+        nodes, arcs = list(nodes), [tuple(k) for k in arcs]
+        page = getattr(self.inspector, "page", None)
+        nid = getattr(page, "nid", None)
+        if nid:
+            nodes.append(nid)
+        key = getattr(page, "key", None)
+        if isinstance(key, tuple) and len(key) == 2:
+            arcs.append(key)
+        return nodes, arcs
+
     # ---- background calculation
     def _calc_changed(self):
         doc = self.doc
@@ -833,7 +847,10 @@ class MainWindow(QMainWindow):
             self._status()
             return
         count, goal = int(info_.get("count", 0)), max(1, int(info_.get("goal", 1)))
-        if info_.get("phase") in ("Waiting", "Preparing") or count == 0:
+        if info_.get("phase") == "Stopping":
+            self.calc_bar.setRange(0, 0)
+            text = "Stopping after this batch…"
+        elif info_.get("phase") in ("Waiting", "Preparing") or count == 0:
             self.calc_bar.setRange(0, 0)           # busy indicator
             text = "Preparing…"
         else:
@@ -856,7 +873,7 @@ class MainWindow(QMainWindow):
     def stop_calc(self):
         if self.doc.job is not None:
             self.doc.stop_job()
-            self.say("Stopped. The answers reached so far are shown.")
+            self.say("Stopping after the batch in hand. The answers reached so far will be shown.")
 
     def precise_dialog(self):
         doc = self.doc
@@ -912,7 +929,10 @@ class MainWindow(QMainWindow):
 
     def _status(self):
         net = self.doc.net
-        used = sum(1 for a in net.arcs.values() if a.used)
+        key = (id(net), net.struct_rev, len(net.arcs))
+        if getattr(self, "_used_key", None) != key:
+            self._used_key, self._used_count = key, sum(1 for a in net.arcs.values() if a.used)
+        used = self._used_count
         self.count_label.setText(f"{len(net.nodes):,} nodes · {used:,} arrows" + (f" · {len(net.arcs) - used:,} reference" if len(net.arcs) != used else ""))
         r = self.doc.results
         if r is None:

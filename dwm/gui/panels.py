@@ -128,6 +128,9 @@ class Panel(QWidget):
         pass
 
 
+PICKER_LIMIT = 3000     # above this many nodes a node picker lists only the marked nodes
+
+
 class TargetPicker(QWidget):
     """Choose the node and state an analysis is about."""
     changed = Signal()
@@ -156,7 +159,15 @@ class TargetPicker(QWidget):
         cur, cur_state = self.current()
         self.node.blockSignals(True)
         self.node.clear()
-        nodes = [n for n in net.nodes.values() if n.kind == CHANCE]
+        if len(net.nodes) > PICKER_LIMIT:
+            # a list of every node of a very large network is of no use: offer the marked ones
+            nodes = [n for n in net.nodes.values() if n.kind == CHANCE and
+                     (n.target or n.watch or n.id in net.evidence or n.id == cur)]
+            self.node.setToolTip("This network is large, so only targets, watched nodes and nodes with findings are "
+                                 "listed. Mark a node as a target (T) or watch it (W) to list it here.")
+        else:
+            nodes = [n for n in net.nodes.values() if n.kind == CHANCE]
+            self.node.setToolTip("")
         nodes.sort(key=lambda n: (not n.target, natural_key(n.name)))
         for n in nodes:
             self.node.addItem(("◎ " if n.target else "") + n.name, n.id)
@@ -955,7 +966,7 @@ class ConsolePanel(QWidget):
         after = (net.struct_rev, net.param_rev, net.evid_rev)
         if after != before:
             kind = "structure" if after[0] != before[0] else ("params" if after[1] != before[1] else "evidence")
-            self.doc.commit("Console", kind)
+            self.doc.commit("Console", kind, full=True)      # a script may have changed anything
         return more
 
     def _enter(self):

@@ -3,13 +3,15 @@ interface performs on it. Every view listens to `changed` and `resultsChanged`."
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
+import pickle
 import shutil
 import time
 import zlib
 
-from PySide6.QtCore import QObject, QSettings, QTimer, Signal
+from PySide6.QtCore import QObject, QSettings, Qt, QTimer, Signal
 
 from ..core import analysis as A
 from ..core.model import (CHANCE, DECISION, UTILITY, Arc, ModelError, Network, Node, Submodel, unique_id)
@@ -95,13 +97,17 @@ class Document(QObject):
         self._bands_key = None
         self.utilities = {}
         self.show_bands = bool(self.net.settings.get("show_bands", False))
-        self._undo: list[tuple[str, bytes]] = []
-        self._redo: list[tuple[str, bytes]] = []
+        self._undo: list[tuple[str, tuple]] = []
+        self._redo: list[tuple[str, tuple]] = []
         self._last_commit = ("", 0.0)
         self._saved_state = None
         self._band_timer = QTimer(self)
         self._band_timer.setSingleShot(True)
         self._band_timer.timeout.connect(self._run_bands)
+        self.hints = None               # callable -> (node ids, arrow keys) being edited right now (set by the window)
+        self._verify_timer = QTimer(self)
+        self._verify_timer.setInterval(120)
+        self._verify_timer.timeout.connect(self._verify_some)
         self._undo.append(("Open", self._snapshot()))
         self.job = None                 # background calculation in progress (large networks)
         self._old_jobs = []
@@ -115,19 +121,193 @@ class Document(QObject):
         self.recompute()
 
     # ------------------------------------------------------------ undo
-    def _snapshot(self) -> bytes:
-        return zlib.compress(json.dumps(self.net.to_dict(), ensure_ascii=False).encode("utf-8"), 3)
+    # A snapshot holds the network as compressed JSON, split into blocks of nodes and blocks of
+    # arrows. A block that did not change since the last snapshot is not written again: the new
+    # snapshot points at the same bytes. Whether a block changed is found by a fast fingerprint of
+    # its objects, so that on a network of 200,000 nodes one edit costs a moment, not the time to
+    # write the whole network out.
+    @staticmethod
+    def _block_count(n: int) -> int:
+        nb = 1
+        while nb < 4096 and n // nb > 192:
+            nb *= 2
+        return nb
 
-    def _restore(self, blob: bytes):
-        d = json.loads(zlib.decompress(blob).decode("utf-8"))
+    @staticmethod
+    def _blob(group) -> bytes:
+        return zlib.compress(json.dumps([x.to_dict() for x in group], ensure_ascii=False).encode("utf-8"), 3)
+
+    @staticmethod
+    def _sig(group):
+        try:
+            return hashlib.blake2b(pickle.dumps(group, protocol=5), digest_size=16).digest()
+        except Exception:       # noqa: BLE001 - something unpicklable in a custom field: always write the block out
+            return None
+
+    def _blocks(self, items, key_of, cache_name: str, quick: bool, hints=(), same_keys: bool = False):
+        """Group `items` into blocks by a stable hash of their key and return one blob per block.
+
+        Normally every block is fingerprinted and written again when the fingerprint moved. With
+        `quick` (very large networks) only the blocks that hold a touched, hinted, added or removed
+        object are looked at; the rest are taken from the last snapshot and checked in idle time
+        (see _verify_some)."""
+        items = list(items)
+        nb = self._block_count(len(items))
+        cache = self.__dict__.setdefault("_snap_" + cache_name, {"nb": 0, "sig": {}, "blob": {}, "keys": None})
+        fresh = cache["nb"] != nb
+        if fresh:
+            cache.update(nb=nb, sig={}, blob={}, keys=None)
+        mask = nb - 1
+        block_of = (lambda k: 0) if nb == 1 else (lambda k: zlib.crc32(k.encode("utf-8")) & mask)
+        only = None
+        if quick and not fresh and cache["keys"] is not None and len(cache["blob"]) == nb:
+            only = set()
+            if not same_keys:
+                keys = {key_of(it) for it in items}
+                for k in keys ^ cache["keys"]:              # added or removed
+                    only.add(block_of(k))
+                cache["keys"] = keys
+            for it in items:
+                if "_t" in it.__dict__:
+                    only.add(block_of(key_of(it)))
+            for k in hints:
+                only.add(block_of(k))
+        elif not (same_keys and cache["keys"] is not None):
+            cache["keys"] = {key_of(it) for it in items}
+        groups = {}
+        if only is None:
+            groups = {i: [] for i in range(nb)}
+            if nb == 1:
+                groups[0] = items
+            else:
+                for it in items:
+                    groups[block_of(key_of(it))].append(it)
+        elif only:
+            groups = {i: [] for i in only}
+            for it in items:
+                b = block_of(key_of(it))
+                if b in groups:
+                    groups[b].append(it)
+        for i, g in groups.items():
+            sig = self._sig(g)
+            if sig is None or cache["sig"].get(i) != sig or i not in cache["blob"]:
+                cache["sig"][i] = sig
+                cache["blob"][i] = self._blob(g)
+            for it in g:
+                it.__dict__.pop("_t", None)
+        return tuple(cache["blob"][i] for i in range(nb))
+
+    def _snapshot(self, full: bool = True) -> tuple:
+        net = self.net
+        quick = (not full) and self.heavy()
+        hint_nodes, hint_arcs = (), ()
+        if quick and self.hints is not None:
+            try:
+                hint_nodes, hint_arcs = self.hints()
+            except Exception:       # noqa: BLE001
+                hint_nodes, hint_arcs = (), ()
+        order = tuple(net.nodes)
+        arc_order = tuple(net.arcs)
+        prev = self._undo[-1][1] if self._undo else None
+        same_n = same_a = False
+        if prev is not None:                 # share what is equal with the snapshot before
+            if prev[3] == order:
+                order, same_n = prev[3], True
+            if prev[4] == arc_order:
+                arc_order, same_a = prev[4], True
+        nodes = self._blocks(net.nodes.values(), lambda n: n.id, "nodes", quick,
+                             [i for i in hint_nodes if i in net.nodes], same_n)
+        arcs = self._blocks(net.arcs.values(), lambda a: a.child + "\x00" + a.parent, "arcs", quick,
+                            [k[1] + "\x00" + k[0] for k in hint_arcs if tuple(k) in net.arcs], same_a)
+        rest = zlib.compress(json.dumps(net.to_dict(parts=False), ensure_ascii=False).encode("utf-8"), 3)
+        if quick:
+            self._verify_timer.start()
+        return (nodes, arcs, rest, order, arc_order)
+
+    def _verify_some(self, budget: float = 0.03, force: bool = False):
+        """Idle-time check for very large networks: fingerprint a few blocks that the quick snapshot
+        took on trust. A block that did change (an edit made in a way that leaves no mark) is
+        written out and put into the latest undo step."""
+        if not self.heavy() or not self._undo:
+            self._verify_timer.stop()
+            return
+        from PySide6.QtWidgets import QApplication
+        if not force and (QApplication.activeModalWidget() is not None
+                          or QApplication.mouseButtons() != Qt.MouseButton.NoButton):
+            return                              # an edit may be half-way: look again later
+        net = self.net
+        t0 = time.perf_counter()
+        for name, objs, key_of, slot in (("nodes", net.nodes, lambda n: n.id, 0),
+                                         ("arcs", net.arcs, lambda a: a.child + "\x00" + a.parent, 1)):
+            cache = self.__dict__.get("_snap_" + name)
+            if not cache or cache["nb"] <= 1 or len(cache["blob"]) != cache["nb"]:
+                continue
+            nb = cache["nb"]
+            groups = cache.get("groups")
+            if groups is None or cache.get("groups_for") != (len(objs), self._undo[-1][1][3 + slot]):
+                mask = nb - 1
+                groups = [[] for _ in range(nb)]
+                for it in objs.values():
+                    groups[zlib.crc32(key_of(it).encode("utf-8")) & mask].append(it)
+                cache["groups"] = groups
+                cache["groups_for"] = (len(objs), self._undo[-1][1][3 + slot])
+                cache.setdefault("cursor", 0)
+            while time.perf_counter() - t0 < budget:
+                i = cache["cursor"] = (cache.get("cursor", 0) + 1) % nb
+                cache["checked"] = cache.get("checked", 0) + 1
+                g = groups[i]
+                sig = self._sig(g)
+                if sig is not None and cache["sig"].get(i) == sig:
+                    continue
+                blob = self._blob(g)
+                cache["sig"][i] = sig
+                if blob != cache["blob"][i]:
+                    cache["blob"][i] = blob
+                    label, snap = self._undo[-1]
+                    part = list(snap[slot])
+                    part[i] = blob
+                    self._undo[-1] = (label, snap[:slot] + (tuple(part),) + snap[slot + 1:])
+            if time.perf_counter() - t0 >= budget:
+                return
+
+    @staticmethod
+    def snapshot_dict(snap: tuple) -> dict:
+        """The network a snapshot holds, as the same plain data Network.to_dict() gives."""
+        nodes, arcs, rest, order, arc_order = snap
+        d = json.loads(zlib.decompress(rest).decode("utf-8"))
+        by_id = {}
+        for blob in nodes:
+            for nd in json.loads(zlib.decompress(blob).decode("utf-8")):
+                by_id[nd["id"]] = nd
+        d["nodes"] = [by_id[i] for i in order]
+        by_key = {}
+        for blob in arcs:
+            for ad in json.loads(zlib.decompress(blob).decode("utf-8")):
+                by_key[(ad["parent"], ad["child"])] = ad
+        d["arcs"] = [by_key[k] for k in arc_order]
+        return d
+
+    def _restore(self, snap: tuple):
         blobs = self.net.blobs
-        self.net = Network.from_dict(d)
+        self.net = Network.from_dict(self.snapshot_dict(snap))
         self.net.blobs = blobs
+        # the block cache now describes this snapshot; its fingerprints are worked out again when needed
+        for name, slot in (("nodes", 0), ("arcs", 1)):
+            cache = self.__dict__.get("_snap_" + name)
+            if cache is not None and cache["nb"] == len(snap[slot]):
+                cache["blob"] = dict(enumerate(snap[slot]))
+                cache["sig"] = {}
+                cache["keys"] = None
+                cache.pop("groups", None)
+            elif cache is not None:
+                cache.update(nb=0, sig={}, blob={}, keys=None)
+                cache.pop("groups", None)
 
-    def commit(self, label: str, kind: str = "structure", origin=None, merge: bool = False):
-        """Record the current state as an undo step and tell every view what changed."""
+    def commit(self, label: str, kind: str = "structure", origin=None, merge: bool = False, full: bool = False):
+        """Record the current state as an undo step and tell every view what changed. `full` asks for
+        every object to be looked at even on a very large network (after a script, an import or a merge)."""
         now = time.time()
-        snap = self._snapshot()
+        snap = self._snapshot(full=full or kind == "all")
         if merge and self._last_commit[0] == label and now - self._last_commit[1] < 2.0 and len(self._undo) > 1:
             self._undo[-1] = (label, snap)
         else:
@@ -281,8 +461,10 @@ class Document(QObject):
         if res is not None:
             self.results = res
             self.stale = False
-            if self.precise and not j.finished_goal and j.run_obj is not None:
+            if not j.finished_goal and j.run_obj is not None and not j.run_obj.broken:
                 self.saved_run = j.run_obj.get_state()      # stopped early: can be continued
+                if not self.precise:
+                    self.precise = {"tolerance": None, "max_samples": j.samples}
             else:
                 self.saved_run = None
             if j.finished_goal:
@@ -302,26 +484,14 @@ class Document(QObject):
             self.calcChanged.emit()
 
     def stop_job(self):
-        """Stop the run and keep the answers reached so far."""
+        """End the run after the batch in hand and keep the answers reached so far."""
         j = self.job
         if j is None:
             return
-        run = j.run_obj
-        self._cancel_job()
-        j.wait(20000)
-        if run is not None and run.sw > 0 and (run.net.struct_rev, run.net.param_rev, run.net.evid_rev) == j.key:
-            from ..core.engine import Result
-            res = Result()
-            try:
-                run.fill(res)
-                res.method = "sampling"
-                self.results = res
-                self.stale = False
-                self.saved_run = run.get_state()
-            except Exception:       # noqa: BLE001
-                pass
+        j.finish()
+        j.pause(False)
+        self.calc_info = dict(self.calc_info or {}, phase="Stopping")
         self.calcChanged.emit()
-        self.resultsChanged.emit()
 
     def run_precise(self, tolerance: float, max_samples: int):
         """Keep sampling in the background until every target answer (every answer when no target
@@ -344,6 +514,7 @@ class Document(QObject):
     def shutdown(self):
         """Stop background work before the window closes."""
         self._cancel_job()
+        self._verify_timer.stop()
         for j in self._old_jobs:
             j.wait(20000)
         self._old_jobs = []

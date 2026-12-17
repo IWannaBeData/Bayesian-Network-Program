@@ -20,6 +20,9 @@ from .widgets import HelpButton, natural_key, ask_text, button, hint, row
 ID_ROLE = Qt.ItemDataRole.UserRole
 KIND_ROLE = Qt.ItemDataRole.UserRole + 1
 
+LAZY_NODES = 5000       # from this many nodes on, a section's nodes are listed when the section is opened
+LIST_LIMIT = 3000       # at most this many nodes are listed in one place of the outline
+
 
 # ------------------------------------------------------------------ outline
 
@@ -45,6 +48,9 @@ class OutlinePanel(QWidget):
         self.tree.setUniformRowHeights(True)
         self.tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.tree.itemClicked.connect(self._clicked)
+        self.tree.itemExpanded.connect(self._expanded)
+        self._pending = {}          # section id -> (item, its nodes) not listed yet (large networks)
+        self._ev_marks = None
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._menu)
         lay.addWidget(self.tree, 1)
@@ -80,10 +86,13 @@ class OutlinePanel(QWidget):
         net = self.doc.net
         words = self.filter.text().lower().split()
         expanded = {it.data(0, ID_ROLE) for it in self._all_items() if it.data(0, KIND_ROLE) == "sub" and it.isExpanded()}
-        first = not self._items
+        first = not self._items and not self._pending
+        lazy = len(net.nodes) >= LAZY_NODES
         self.tree.setUpdatesEnabled(False)
+        self.tree.blockSignals(True)
         self.tree.clear()
         self._items = {}
+        self._pending = {}
 
         def match(n):
             if not words:
@@ -99,6 +108,7 @@ class OutlinePanel(QWidget):
             if match(n):
                 by_sub.setdefault(n.submodel, []).append(n)
                 shown += 1
+        opened = []
 
         def add(parent_item, sub_id):
             total = 0
@@ -115,24 +125,52 @@ class OutlinePanel(QWidget):
                     continue
                 it.setText(0, f"{s.name}  ({cnt})")
                 (parent_item.addChild(it) if parent_item is not None else self.tree.addTopLevelItem(it))
-                it.setExpanded(bool(words) or s.id in expanded or (first and len(net.nodes) <= 60))
+                if bool(words) or s.id in expanded or (first and len(net.nodes) <= 60):
+                    opened.append(it)
                 total += cnt
-            for n in sorted(by_sub.get(sub_id, []), key=lambda n: natural_key(n.name)):
-                it = QTreeWidgetItem([n.name])
-                it.setData(0, ID_ROLE, n.id)
-                it.setData(0, KIND_ROLE, "node")
-                it.setIcon(0, self._icon(n))
-                tip = n.id + (f"\n{n.description}" if n.description else "") + (f"\nTags: {', '.join(n.tags)}" if n.tags else "")
-                it.setToolTip(0, tip)
-                (parent_item.addChild(it) if parent_item is not None else self.tree.addTopLevelItem(it))
-                self._items[n.id] = it
-                total += 1
-            return total
+            mine = by_sub.get(sub_id, [])
+            if lazy and parent_item is not None and mine:
+                self._pending[sub_id] = (parent_item, mine)     # listed when the section is opened
+                parent_item.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator)
+                return total + len(mine)
+            self._list_nodes(parent_item, mine)
+            return total + len(mine)
         add(None, "")
+        self.tree.blockSignals(False)
+        for it in opened:
+            self._expanded(it)
+            it.setExpanded(True)
         self.tree.setUpdatesEnabled(True)
+        self._ev_marks = {nid: ev.get("kind", "hard") for nid, ev in net.evidence.items()}
         total = len(net.nodes)
         self.count.setText(f"{shown:,} of {total:,} nodes" if words else f"{total:,} node{'s' if total != 1 else ''}"
                            + (f" in {len(net.submodels)} section{'s' if len(net.submodels) != 1 else ''}" if net.submodels else ""))
+
+    def _list_nodes(self, parent_item, nodes):
+        nodes = sorted(nodes, key=lambda n: natural_key(n.name))
+        more = len(nodes) - LIST_LIMIT
+        for n in nodes[:LIST_LIMIT]:
+            it = QTreeWidgetItem([n.name])
+            it.setData(0, ID_ROLE, n.id)
+            it.setData(0, KIND_ROLE, "node")
+            it.setIcon(0, self._icon(n))
+            tip = n.id + (f"\n{n.description}" if n.description else "") + (f"\nTags: {', '.join(n.tags)}" if n.tags else "")
+            it.setToolTip(0, tip)
+            (parent_item.addChild(it) if parent_item is not None else self.tree.addTopLevelItem(it))
+            self._items[n.id] = it
+        if more > 0:
+            it = QTreeWidgetItem([f"… and {more:,} more. Type in the filter above to find a node."])
+            it.setData(0, KIND_ROLE, "more")
+            it.setFlags(Qt.ItemFlag.NoItemFlags)
+            (parent_item.addChild(it) if parent_item is not None else self.tree.addTopLevelItem(it))
+
+    def _expanded(self, it):
+        """List a section's nodes the first time it is opened (large networks)."""
+        if it is None or it.data(0, KIND_ROLE) != "sub":
+            return
+        entry = self._pending.pop(it.data(0, ID_ROLE), None)
+        if entry is not None:
+            self._list_nodes(entry[0], entry[1])
 
     def _all_items(self):
         out = []
@@ -144,14 +182,25 @@ class OutlinePanel(QWidget):
         return out
 
     def update_marks(self):
+        """Refresh the icons of the nodes whose finding changed (not of every node)."""
         net = self.doc.net
-        for nid, it in self._items.items():
+        now = {nid: ev.get("kind", "hard") for nid, ev in net.evidence.items()}
+        old = self._ev_marks
+        self._ev_marks = now
+        ids = self._items.keys() if old is None else {i for i in set(now) | set(old) if now.get(i) != old.get(i)}
+        for nid in ids:
             n = net.nodes.get(nid)
-            if n is not None:
+            it = self._items.get(nid)
+            if n is not None and it is not None:
                 it.setIcon(0, self._icon(n))
 
     def reveal(self, nid):
         it = self._items.get(nid)
+        if it is None and self._pending:              # its section has not been opened yet
+            n = self.doc.net.nodes.get(nid)
+            if n is not None and n.submodel in self._pending:
+                self._expanded(self._pending[n.submodel][0])
+                it = self._items.get(nid)
         if it is not None:
             self.tree.blockSignals(True)
             self.tree.setCurrentItem(it)

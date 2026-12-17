@@ -33,7 +33,8 @@ class CalcJob(QThread):
         self.max_samples = max_samples
         self.scope = scope
         self.state = state
-        self._stop = False
+        self._stop = False          # give up at once; the result is not wanted
+        self._finish = False        # end after the batch in hand and keep the answers so far
         self._paused = False
         self.run_obj = None
         self.result = None
@@ -42,6 +43,9 @@ class CalcJob(QThread):
     # ---- control (called from the window's thread)
     def stop(self):
         self._stop = True
+
+    def finish(self):
+        self._finish = True
 
     def pause(self, on: bool):
         self._paused = bool(on)
@@ -52,11 +56,14 @@ class CalcJob(QThread):
 
     def _outdated(self):
         n = self.net
-        return self.key != (n.struct_rev, n.param_rev, n.evid_rev)
+        return self.key is None or self.key != (n.struct_rev, n.param_rev, n.evid_rev)
 
     def _should_stop(self):
-        while self._paused and not self._stop and not self._outdated():
+        while self._paused and not (self._stop or self._finish) and not self._outdated():
             time.sleep(0.05)
+        return self._stop or self._finish or self._outdated()
+
+    def _abandon(self):
         return self._stop or self._outdated()
 
     # ---- the work
@@ -81,7 +88,7 @@ class CalcJob(QThread):
             else:
                 self.done.emit(None, "")
             return
-        if self._outdated():
+        if self.key is None or self._outdated() or self._stop:
             self.done.emit(None, "")
             return
         self.result = res
@@ -124,6 +131,7 @@ class CalcJob(QThread):
             except Exception:       # noqa: BLE001 - a saved run that no longer fits this network
                 pass
         self.run_obj = run
+        run.stop_check = self._abandon
         t0 = time.perf_counter()
         last_partial = [t0]
         cap = max(self.samples, self.max_samples or self.samples)
@@ -148,7 +156,8 @@ class CalcJob(QThread):
 
         run.run(self.samples, tolerance=self.tolerance, targets=tg or None, max_samples=self.max_samples,
                 progress=report, stop=self._should_stop)
-        if self._outdated():
+        if self._outdated() or run.broken or self._stop:
+            self.key = None
             return res
         self.finished_goal = run.count >= self.samples and (
             not self.tolerance or run.count >= cap or run.worst_relative_error(tg or None) <= self.tolerance)

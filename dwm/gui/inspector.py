@@ -1,7 +1,7 @@
 """The Inspector: everything about the selected node, arrow, submodel, or the network itself."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
                                QFormLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QScrollArea, QTabWidget,
                                QVBoxLayout, QWidget)
@@ -672,7 +672,7 @@ class NetworkPage(QWidget):
         self.stats.setWordWrap(True)
         self.stats.setTextFormat(Qt.TextFormat.RichText)
         ol.addWidget(self.stats)
-        ol.addWidget(heading("Things to check", extra=[link("Refresh", self.refresh_checks)]))
+        ol.addWidget(heading("Things to check", extra=[link("Refresh", lambda: self.refresh_checks(True))]))
         self.checks = QListWidget()
         self.checks.setWordWrap(True)
         self.checks.setResizeMode(QListWidget.ResizeMode.Adjust)             # re-wrap when the panel is resized
@@ -692,10 +692,23 @@ class NetworkPage(QWidget):
         lay.addWidget(self.tabs, 1)
         self.refresh_all(True)
 
-    def refresh_all(self, checks: bool = False):
+    def refresh_all(self, checks: bool = False, now: bool = False):
         net = self.doc.net
         if not self.name.hasFocus():
             self.name.setText(net.name)
+        if self.doc.heavy() and not now:
+            # counting the sources of a very large network takes a moment: do it once things are quiet
+            if getattr(self, "_quiet", None) is None:
+                self._quiet = QTimer(self)
+                self._quiet.setSingleShot(True)
+                self._quiet.setInterval(700)
+                self._quiet.timeout.connect(lambda: self.isVisible() and self.refresh_all(now=True))
+            self._want_checks = getattr(self, "_want_checks", False) or checks
+            if self.stats.text():
+                self._quiet.start()
+                return
+        checks = checks or getattr(self, "_want_checks", False)
+        self._want_checks = False
         nodes = list(net.nodes.values())
         used = sum(1 for a in net.arcs.values() if a.used)
         ref = len(net.arcs) - used
@@ -716,11 +729,17 @@ class NetworkPage(QWidget):
         self.stats.setText("<table cellspacing='0' cellpadding='3'>" + "".join(
             f"<tr><td style='color:{T.TEXT_2}'>{a}&nbsp;&nbsp;</td><td><b>{b}</b></td></tr>" for a, b in rows) + "</table>")
         if checks:
-            self.refresh_checks()
+            self.refresh_checks(asked=False)
 
-    def refresh_checks(self):
+    def refresh_checks(self, asked: bool = True):
         net = self.doc.net
         self.checks.clear()
+        if not asked and self.doc.heavy():
+            it = QListWidgetItem("This is a large network, so it is not checked after every change. "
+                                 "Click Refresh above to run the checks now.")
+            it.setForeground(T.qc(T.TEXT_2))
+            self.checks.addItem(it)
+            return
         items = []
         for n in net.nodes.values():
             if len(items) > 300:

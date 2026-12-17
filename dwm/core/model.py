@@ -239,6 +239,20 @@ class Info:
         self.grade = ""
         self.custom: dict[str, str] = {}
 
+    def __getstate__(self):
+        """What makes up this object, without the caches (used to tell whether it changed)."""
+        d = self.__dict__.copy()
+        for k in ("_cpt_cache", "_chain_cache", "_children", "_engine", "_t"):
+            d.pop(k, None)
+        return d
+
+    def __setattr__(self, key, value):
+        """Setting any field marks the object as touched (`_t`), so that the undo history of a very
+        large network can look at the touched objects first instead of at every object."""
+        object.__setattr__(self, key, value)
+        if key[0] != "_":
+            self.__dict__["_t"] = True
+
     def _info_to_dict(self, d):
         if self.description:
             d["description"] = self.description
@@ -1219,10 +1233,12 @@ class Network(Info):
         return list(tags)
 
     # ---- serialization
-    def to_dict(self) -> dict:
+    def to_dict(self, parts: bool = True) -> dict:
+        """The whole network as plain data. With `parts=False` the nodes and arrows are left out
+        (the undo history keeps those in blocks of their own)."""
         d = {"format": "dwm", "version": FORMAT_VERSION, "name": self.name,
-             "nodes": [n.to_dict() for n in self.nodes.values()],
-             "arcs": [a.to_dict() for a in self.arcs.values()],
+             "nodes": [n.to_dict() for n in self.nodes.values()] if parts else [],
+             "arcs": [a.to_dict() for a in self.arcs.values()] if parts else [],
              "submodels": [s.to_dict() for s in self.submodels.values()],
              "textboxes": [t.to_dict() for t in self.textboxes],
              "cases": [c.to_dict() for c in self.cases],
