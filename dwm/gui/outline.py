@@ -6,9 +6,9 @@ import json
 import os
 import time
 
-from PySide6.QtCore import QEvent, QMimeData, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QEventLoop, QMimeData, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import (QAbstractItemView, QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QStyle, QStyledItemDelegate, QListWidgetItem,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QStyle, QStyledItemDelegate, QListWidgetItem,
                                QMenu, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from ..core.model import CHANCE, DECISION, UTILITY
@@ -602,6 +602,8 @@ class CommandPalette(QDialog):
     def _activate(self, it):
         kind, data = it.data(ID_ROLE)
         self.close()
+        # let the search box go from the screen before a slow jump starts (it stood there emptied meanwhile)
+        QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
         if kind == "node":
             self.main.go_to_node(data)
         elif kind == "arc":

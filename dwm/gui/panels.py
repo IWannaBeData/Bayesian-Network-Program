@@ -257,6 +257,8 @@ class WatchCard(Card):
             vals = [float(x) for x in marg] if marg is not None and len(marg) == n.n else [float("nan")] * n.n
             base = doc.baseline(self.nid)
             band = doc.band(self.nid)
+            se = doc.se(self.nid)
+            self.chart.se = [float(x) for x in se] if se is not None else None
             ev = doc.net.evidence.get(self.nid)
             observed = None
             if ev and ev.get("kind", "hard") != "soft" and ev.get("state") in n.state_names:
@@ -563,7 +565,7 @@ class SensitivityPanel(Panel):
             self.curve.show()
         else:
             self.curve.hide()
-        self.detail.setFullText(f"Now {num(r['value'])}. Each 0.01 change moves the result about {fmt(abs(r['deriv']) * 1.0, 3)} points."
+        self.detail.setFullText(f"Now {num(r['value'])}. A change of 0.01 moves the result {fmt(abs(r['deriv']) * 1.0, 3)} points."
                                 if curve is not None else
                                 f"Now {num(r['value'])}. Tried {num(r['lo'])} to {num(r['hi'])}: result {pct(r['f_lo'])} to {pct(r['f_hi'])}.")
         self.detail_row.show()

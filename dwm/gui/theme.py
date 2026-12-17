@@ -30,6 +30,37 @@ BAR_PRIOR = "#9AA4B2"
 GRID = "#E6E9EE"
 SELECT = "#2B66D9"
 
+DOT = "#DCE0E6"           # the dots of the canvas grid
+
+# choices under View > Look: (accent, its pale tint, its dark shade, bar color)
+ACCENTS = {
+    "blue": ("Blue", "#2B66D9", "#E7EEFC", "#1F4FB0", "#5B8DEF"),
+    "teal": ("Teal", "#0E8A86", "#DDF2F1", "#0A6966", "#3FB3AD"),
+    "green": ("Green", "#2C8A55", "#E1F2E8", "#1E6A40", "#5DB382"),
+    "purple": ("Violet", "#5B5BD6", "#E9E9FB", "#4343AD", "#8585E8"),
+    "rose": ("Rose", "#BF3F6C", "#FAE6ED", "#972F54", "#DB7397"),
+    "graphite": ("Graphite", "#3F4A5A", "#E6E9EE", "#2B3440", "#70809A"),
+}
+# (name, canvas color, dot color)
+CANVASES = {
+    "default": ("Light gray", "#FAFAFB", "#DCE0E6"),
+    "white": ("White", "#FFFFFF", "#DDE1E7"),
+    "paper": ("Paper", "#FBF8F1", "#E4DDCC"),
+    "mist": ("Mist blue", "#F1F5FA", "#CED8E6"),
+}
+
+
+def set_look(accent: str | None = None, canvas: str | None = None) -> None:
+    """Switch the accent color and the canvas color. Everything painted by the program reads these values
+    when it paints, so open windows follow at their next repaint."""
+    global ACCENT, ACCENT_SOFT, ACCENT_DARK, BAR, SELECT, CANVAS, DOT
+    if accent in ACCENTS:
+        _name, ACCENT, ACCENT_SOFT, ACCENT_DARK, BAR = ACCENTS[accent]
+        SELECT = ACCENT
+    if canvas in CANVASES:
+        _name, CANVAS, DOT = CANVASES[canvas]
+
+
 SERIES = ["#4C78A8", "#E0803A", "#59A14F", "#B6586B", "#7B66B5", "#3E9A99", "#B8962E", "#7A8794",
           "#D37295", "#8CD17D"]
 
@@ -62,7 +93,7 @@ def mix(a: str, b: str, t: float) -> QColor:
 def heat(t: float) -> QColor:
     """0..1 -> pale to strong blue (for heat maps)."""
     t = max(0.0, min(1.0, t))
-    return mix("#F2F5FA", "#2B66D9", t)
+    return mix("#F2F5FA", ACCENT, t)
 
 
 def diverging(t: float) -> QColor:

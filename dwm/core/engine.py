@@ -572,7 +572,9 @@ class Engine:
         cache_key = None
         if evidence is None and node_overrides is None and targets is None and samples is None \
                 and tolerance is None:
-            cache_key = (net.struct_rev, net.param_rev, net.evid_rev, scope, self.sample_count)
+            # with scope "targets" the answer depends on which nodes are marked as targets
+            marked = frozenset(n.id for n in net.nodes.values() if n.target) if scope == "targets" else None
+            cache_key = (net.struct_rev, net.param_rev, net.evid_rev, scope, self.sample_count, marked)
             if self._last_key == cache_key:
                 return self._last
         res = Result()

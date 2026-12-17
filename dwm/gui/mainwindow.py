@@ -7,7 +7,7 @@ import os
 import time
 
 from PySide6.QtCore import QPoint, QPointF, QSize, QStandardPaths, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QFontMetrics, QGuiApplication, QKeySequence
+from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFontMetrics, QGuiApplication, QKeySequence, QPalette
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout,
                                QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressBar, QSizePolicy,
                                QDoubleSpinBox, QSpinBox, QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget)
@@ -35,7 +35,7 @@ from ..core import timesteps as TS
 from .inspector import Inspector, soft_evidence_dialog
 from .outline import CommandPalette, LibraryPanel, MiniMap, OutlinePanel, Welcome
 from .panels import AskNextPanel, ConsolePanel, ImpactPanel, ScenariosPanel, SensitivityPanel, WatchPanel
-from .charts import pct, set_small_style
+from .charts import pct, set_decimals, set_small_style
 from .widgets import HelpButton, natural_key, ask_text, bus, confirm, info, link, row, run_dialog, tool
 from ..core.model import Source
 
@@ -73,8 +73,7 @@ class Toast(QWidget):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setObjectName("toast")
-        self.setStyleSheet(f"#toast {{ background: {T.ACCENT_SOFT}; border-bottom: 1px solid #C9D8F7; }}"
-                           f"#toast QLabel {{ color: {T.TEXT}; background: transparent; }}")
+        self._tint()
         lay = QHBoxLayout(self)
         lay.setContentsMargins(12, 7, 6, 7)
         lay.setSpacing(8)
@@ -92,6 +91,10 @@ class Toast(QWidget):
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.hide)
 
+    def _tint(self):
+        self.setStyleSheet(f"#toast {{ background: {T.ACCENT_SOFT}; border-bottom: 1px solid {T.mix(T.ACCENT_SOFT, T.ACCENT, 0.25).name()}; }}"
+                           f"#toast QLabel {{ color: {T.TEXT}; background: transparent; }}")
+
     def text(self) -> str:
         return self.label.text()
 
@@ -100,6 +103,7 @@ class Toast(QWidget):
             self.hide()
             return
         self.label.setText(text)
+        self._tint()
         self.place()
         self.show()
         self.raise_()
@@ -134,7 +138,8 @@ def start_folder(key: str) -> str:
         folder = st.value(k, "")
         if folder and os.path.isdir(folder):
             return folder
-    return QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation) or ""
+    docs = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
+    return docs if docs and os.path.isdir(docs) else os.path.expanduser("~")
 
 
 def release_clipboard():
@@ -345,6 +350,7 @@ class MainWindow(QMainWindow):
         d.calcChanged.connect(self._calc_changed)
         d.hints = self._edit_hints
         set_small_style(settings().value("small_numbers", "one_in"))
+        set_decimals(settings().value("decimals", 1))
         d.message.connect(self.say)
         d.titleChanged.connect(self._title)
         d.loaded.connect(self._loaded)
@@ -589,6 +595,54 @@ class MainWindow(QMainWindow):
         self.a_keys = A_("Keyboard and mouse", lambda: self.show_guide("shortcuts"), menu_path="Help")
         self.a_about = A_("About", self.about, menu_path="Help")
 
+    def _build_look_menu(self, m):
+        """Choices of appearance: the accent color, the canvas and how many decimals a percentage gets.
+        They are kept for this computer, not in the network file."""
+        st = settings()
+
+        def group(menu, key, default, choices, pick):
+            g = QActionGroup(menu)
+            now = str(st.value(key, default))
+            for code, label in choices:
+                a = menu.addAction(label)
+                a.setCheckable(True)
+                a.setChecked(str(code) == now)
+                a.triggered.connect(lambda _on=False, c=code: pick(c))
+                g.addAction(a)
+                self._commands.append((f"Look: {menu.title()}: {label}", a))
+            return g
+        self._look_groups = [
+            group(m.addMenu("Accent color"), "look_accent", "blue", [(k, v[0]) for k, v in T.ACCENTS.items()],
+                  lambda c: self.set_look("look_accent", c)),
+            group(m.addMenu("Canvas"), "look_canvas", "default", [(k, v[0]) for k, v in T.CANVASES.items()],
+                  lambda c: self.set_look("look_canvas", c)),
+            group(m.addMenu("Decimals in percentages"), "decimals", 1,
+                  [(d, f"{d}   ({50 + 48.86543 if d else 99:.{d}f}%)") for d in range(0, 6)],
+                  lambda c: self.set_look("decimals", c)),
+        ]
+
+    def set_look(self, key: str, value):
+        st = settings()
+        st.setValue(key, value)
+        if key == "decimals":
+            set_decimals(value)
+        else:
+            T.set_look(st.value("look_accent", "blue"), st.value("look_canvas", "default"))
+            app = QApplication.instance()
+            pal = app.palette()
+            pal.setColor(QPalette.ColorRole.Highlight, QColor(T.ACCENT))
+            pal.setColor(QPalette.ColorRole.Link, QColor(T.ACCENT_DARK))
+            app.setPalette(pal)
+            app.setStyleSheet(T.stylesheet())
+        for w in WINDOWS:
+            w.scene.refresh(relayout=True)
+            w.view.viewport().update()
+            w._results_changed()
+            for child in w.findChildren(QWidget):
+                QWidget.update(child)
+        if key != "decimals":
+            self.say("Colors changed. A few buttons and frames keep the old color until the program is started again.")
+
     def _build_menus(self):
         mb = self.menuBar()
         m = mb.addMenu("&File")
@@ -653,6 +707,7 @@ class MainWindow(QMainWindow):
         m.addActions([self.a_fit, self.a_zoom_in, self.a_zoom_out, self.a_zoom_100, self.a_up])
         m.addSeparator()
         m.addActions([self.a_grid, self.a_snap, self.a_minimap])
+        self._build_look_menu(m.addMenu("Look"))
         pm = m.addMenu("Panels")
         for dock in (self.dock_left, self.dock_insp, self.dock_guide, self.dock_bottom):
             pm.addAction(dock.toggleViewAction())

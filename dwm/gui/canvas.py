@@ -411,7 +411,9 @@ class NodeItem(BoxItem):
         p.setFont(fs)
         label_w = min(body.width() * 0.42, max((fms.horizontalAdvance(s.label or s.name) for s in n.states[:self.rows]),
                                                 default=30) + 4)
-        val_w = fms.horizontalAdvance("99.9%") + 5
+        from . import charts as CH
+        val_w = fms.horizontalAdvance("99." + "9" * max(1, CH.DECIMALS) + "%") + 5
+        se = doc.se(self.nid)
         x0 = body.left() + 11 + label_w + 5
         w = body.right() - 8 - val_w - x0
         base = doc.baseline(self.nid)
@@ -448,7 +450,7 @@ class NodeItem(BoxItem):
                     p.setBrush(T.qc(T.GOOD if best else T.BAR_PRIOR))
                     p.drawRoundedRect(QRectF(br.left(), br.top(), max(1.5, br.width() * frac), br.height()), 2, 2)
                 p.setPen(T.qc(T.GOOD if best else T.TEXT_2))
-                p.drawText(QRectF(br.right() + 3, ry, val_w + 4, ROW_H), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, num(val))
+                p.drawText(QRectF(br.right() + 3, ry, val_w - 5, ROW_H), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, num(val))
                 continue
             if not math.isnan(v) and v > 0:
                 col = T.BAR
@@ -469,7 +471,8 @@ class NodeItem(BoxItem):
                     for xx in (lo, hi):
                         p.drawLine(QPointF(br.left() + br.width() * xx, cyy - 2.6), QPointF(br.left() + br.width() * xx, cyy + 2.6))
             p.setPen(T.qc(T.TEXT_2 if not is_obs else (T.EVIDENCE if kind != "do" else T.INTERVENE)))
-            p.drawText(QRectF(br.right() + 3, ry, val_w, ROW_H), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, pct(v, short=True))
+            p.drawText(QRectF(br.right() + 3, ry, val_w, ROW_H), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                       pct(v, short=True, se=float(se[i]) if se is not None and not is_obs else None))
         if n.n > MAX_ROWS:
             p.setPen(T.qc(T.TEXT_3))
             p.drawText(QRectF(body.left() + 11, body.top() + self.rows * ROW_H, body.width() - 20, ROW_H * 0.8),
@@ -488,7 +491,9 @@ class NodeItem(BoxItem):
         p.drawRoundedRect(QRectF(r.left(), r.top(), max(1.5, r.width() * v), r.height()), 1.7, 1.7)
         p.setFont(fsm)
         p.setPen(T.qc(T.TEXT_2))
-        p.drawText(QRectF(r.right() + 3, r.top() - 6, 34, 14), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, pct(v, short=True))
+        se = self.ctx.doc.se(self.nid)
+        p.drawText(QRectF(r.right() + 3, r.top() - 6, 34, 14), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                   pct(v, short=True, se=float(se[0]) if se is not None else None))
 
     # ---- interaction
     def mousePressEvent(self, ev):
@@ -537,7 +542,10 @@ class NodeItem(BoxItem):
             marg = self.ctx.doc.marginal(self.nid)
             tip = f"{n.name} = {s.label or s.name}"
             if marg is not None and row < len(marg):
-                tip += f": {pct(float(marg[row]), 2)}"
+                se = self.ctx.doc.se(self.nid)
+                tip += f": {pct(float(marg[row]), 2, se=float(se[row]) if se is not None else None)}"
+                if se is not None and float(se[row]) > 0:
+                    tip += f" ± {float(se[row]) * 100:.2g} points (sampled, still settling)"
             base = self.ctx.doc.baseline(self.nid)
             if base is not None:
                 tip += f"\nBefore evidence: {pct(float(base[row]), 2)}"
@@ -1316,7 +1324,7 @@ class CanvasView(QGraphicsView):
         step = 20.0
         left = math.floor(rect.left() / step) * step
         top = math.floor(rect.top() / step) * step
-        p.setPen(QPen(T.qc("#DCE0E6"), 1.6 / z))
+        p.setPen(QPen(T.qc(T.DOT), 1.6 / z))
         pts = []
         x = left
         while x < rect.right():

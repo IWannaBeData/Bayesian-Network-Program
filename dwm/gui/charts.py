@@ -39,19 +39,48 @@ def small_chance(p: float, style: str | None = None) -> str:
     return one_in(p)
 
 
-def pct(p, digits: int = 1, short: bool = False) -> str:
+DECIMALS = 1                 # the most decimals a percentage is written with (View > Decimals)
+
+
+def set_decimals(n) -> None:
+    global DECIMALS
+    try:
+        DECIMALS = max(0, min(6, int(n)))
+    except (TypeError, ValueError):
+        DECIMALS = 1
+
+
+def settled_decimals(se, most: int) -> int:
+    """How many decimals of a percentage a sampled answer has earned. A digit is shown once the answer is
+    known to about half a unit of it (its standard error, as a percentage, is no more than a quarter of
+    that unit), so a run reads 98%, then 98.8%, then 98.86% as it goes on: each further decimal takes
+    about a hundred times the samples."""
+    if se is None or se != se or se <= 0:
+        return most
+    d = math.floor(-math.log10(4.0 * se * 100.0))
+    return max(0, min(most, d))
+
+
+def pct(p, digits: int | None = None, short: bool = False, se=None) -> str:
     """A probability as a percentage. A chance under 0.1% is written out in full ("1 in 250,000",
     a small percentage or scientific notation, as chosen in the calculation settings) unless
-    `short` asks for the narrow "<0.1%" that fits inside a node."""
+    `short` asks for the narrow "<0.1%" that fits inside a node. `se` is the standard error of a
+    sampled answer: digits it has not settled are left off."""
     if p is None or (isinstance(p, float) and math.isnan(p)):
         return "–"
+    digits = DECIMALS if digits is None else max(digits, DECIMALS)
+    digits = settled_decimals(se, digits)
     v = p * 100
     if v == 0:
         return "0%"
-    if 0 < v < 0.1:
-        return "<0.1%" if short else small_chance(float(p))
-    if v > 99.9 and v < 100:
-        return ">99.9%"
+    floor_ = min(0.1, 10.0 ** -digits)          # the smallest chance the chosen decimals can show
+    if 0 < v < floor_:
+        return f"<{floor_:.{max(1, digits)}f}%" if short else small_chance(float(p))
+    top = 100.0 - 10.0 ** -max(1, digits)
+    if top < v < 100 and round(v, digits) >= 100:
+        return f">{top:.{max(1, digits)}f}%"
+    if top < v < 100 and digits <= 1:
+        return f">{top:.1f}%"
     return f"{v:.{digits}f}%"
 
 
@@ -171,6 +200,7 @@ class DistributionChart(ChartWidget):
         self.prior: list[float] | None = None
         self.band: tuple[list[float], list[float]] | None = None
         self.observed: int | None = None
+        self.se: list[float] | None = None        # standard errors of a sampled answer: unsettled digits are left off
         self.observed_color = T.EVIDENCE         # the inspector switches it for a value set by intervention
         self.setMinimumHeight(60)
 
@@ -219,6 +249,7 @@ class DistributionChart(ChartWidget):
             bh = min(13.0, (row_h - 5) / ns)
             top = ry + (row_h - bh * ns) / 2
             for k, (lab, vals, col) in enumerate(self.series):
+                se = self.se[i] if (self.se is not None and ns == 1 and i < len(self.se) and self.observed != i) else None
                 raw = v = vals[i] if i < len(vals) else 0.0      # not calculated shows as a dash, not as 0%
                 v = 0.0 if v is None or (isinstance(v, float) and math.isnan(v)) else v
                 br = QRectF(x0, top + k * bh + 0.5, w, bh - 1.5)
@@ -240,7 +271,7 @@ class DistributionChart(ChartWidget):
                     p.drawLine(QPointF(br.left() + br.width() * lo, cy), QPointF(br.left() + br.width() * hi, cy))
                     for xx in (lo, hi):
                         p.drawLine(QPointF(br.left() + br.width() * xx, cy - 3), QPointF(br.left() + br.width() * xx, cy + 3))
-                tip = f"{s}: {pct(raw, 2)}" + (f"  ({lab})" if ns > 1 else "")
+                tip = f"{s}: {pct(raw, 2, se=se)}" + (f"  ({lab})" if ns > 1 else "")
                 if ns == 1 and self.prior is not None and i < len(self.prior):
                     tip += f"\nbefore evidence: {pct(self.prior[i], 2)}"
                 if ns == 1 and self.band is not None:
@@ -248,7 +279,7 @@ class DistributionChart(ChartWidget):
                 self._hit.append((QRectF(r.left(), ry, r.width(), row_h) if ns == 1 else br, i, tip))
                 p.setPen(T.qc(T.TEXT_2))
                 if ns == 1:
-                    p.drawText(QRectF(x0 + w + 4, ry, val_w, row_h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, pct(raw))
+                    p.drawText(QRectF(x0 + w + 4, ry, val_w, row_h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, pct(raw, se=se))
             if ns > 1:
                 best = max((vals[i] if i < len(vals) and vals[i] is not None else 0.0) for _, vals, _ in self.series)
                 p.setPen(T.qc(T.TEXT_3))
@@ -354,17 +385,20 @@ class TornadoChart(ChartWidget):
             p.setPen(T.qc(T.TEXT_3))
             p.drawText(r, Qt.AlignmentFlag.AlignCenter, "Nothing to show yet")
             return
-        vals = [self.base] + [v for _, a, b, _ in self.rows for v in (a, b) if not math.isnan(v)]
+        axis_h = 22
+        # rows are sorted with the strongest first: when the panel is too low for all of them, the ones that
+        # fit are drawn in full instead of all of them running over the axis
+        rows = self.rows[:max(1, int((r.height() - axis_h - 10) // 14))]
+        vals = [self.base] + [v for _, a, b, _ in rows for v in (a, b) if not math.isnan(v)]
         lo, hi = min(vals), max(vals)
         pad = max(0.005, (hi - lo) * 0.08)
         lo, hi = max(0.0, lo - pad), min(1.0, hi + pad)
         if hi - lo < 1e-9:
             hi = lo + 0.01
-        label_w = min(r.width() * 0.46, max(fm.horizontalAdvance(lab) for lab, *_ in self.rows) + 10)
+        label_w = min(r.width() * 0.46, max(fm.horizontalAdvance(lab) for lab, *_ in rows) + 10)
         x0, w = r.left() + label_w, r.width() - label_w - 8
         top = r.top() + 4
-        axis_h = 22
-        row_h = max(14.0, min(24.0, (r.height() - axis_h - 6) / len(self.rows)))
+        row_h = max(14.0, min(24.0, (r.height() - axis_h - 10) / len(rows)))
 
         def X(v):
             return x0 + (v - lo) / (hi - lo) * w
@@ -372,10 +406,10 @@ class TornadoChart(ChartWidget):
         ticks = _ticks(lo, hi, 5)
         for t in ticks:
             p.setPen(QPen(T.qc(T.GRID), 1))
-            p.drawLine(QPointF(X(t), top), QPointF(X(t), top + row_h * len(self.rows)))
+            p.drawLine(QPointF(X(t), top), QPointF(X(t), top + row_h * len(rows)))
             p.setPen(T.qc(T.TEXT_3))
-            p.drawText(QRectF(X(t) - 30, top + row_h * len(self.rows) + 3, 60, 16), Qt.AlignmentFlag.AlignCenter, pct(t))
-        for i, (lab, a, b, tip) in enumerate(self.rows):
+            p.drawText(QRectF(X(t) - 30, top + row_h * len(rows) + 3, 60, 16), Qt.AlignmentFlag.AlignCenter, pct(t))
+        for i, (lab, a, b, tip) in enumerate(rows):
             ry = top + i * row_h
             if i == self.selected:
                 p.fillRect(QRectF(r.left(), ry, r.width(), row_h), T.qc(T.ACCENT_SOFT))
@@ -391,7 +425,7 @@ class TornadoChart(ChartWidget):
                 p.drawRect(QRectF(x1, ry + 3.5, max(1.0, x2 - x1), row_h - 7))
             self._hit.append((QRectF(r.left(), ry, r.width(), row_h), i, tip))
         p.setPen(QPen(T.qc(T.TEXT), 1.2))
-        p.drawLine(QPointF(X(self.base), top - 2), QPointF(X(self.base), top + row_h * len(self.rows) + 2))
+        p.drawLine(QPointF(X(self.base), top - 2), QPointF(X(self.base), top + row_h * len(rows) + 2))
 
     def mousePressEvent(self, ev):
         for rect, idx, tip in self._hit:

@@ -2,6 +2,30 @@
 
 ## 1.2.0 (17 December 2026)
 
+After the hands-on test on Windows (same version, 17 December)
+
+- A sampled percentage shows only the digits that are settled and gains one as the run goes on (98%, 98.8%, 98.86%), up
+  to the number of decimals chosen under View > Look. A state that no sample has shown yet gets an error of one over
+  the number of samples instead of a flat 0.
+- View > Look: six accent colors, four canvas colors, 0 to 5 decimals in percentages.
+- The Inspector is shorter: States, Parents and "Before and after" (what the findings changed, per state) are one line
+  each until clicked, and stay as you leave them.
+- The examples moved from the start card to Help > Examples.
+- "Run all tests" now opens the results with how far off each failed test is.
+- The sixth-parent question says how far each short form is from the numbers you have; when they do not fit, the full
+  table is kept unless you choose otherwise. The conversion to risk factors is now a fit to the whole table.
+- Hugin, BIF, XMLBIF and Netica files reopened next to their .info.json get their names, sections and places back;
+  without it, boxes are laid out afresh instead of lying on top of each other.
+- Marking a target with "targets only" on recalculates at once. Nodes that were not calculated show a dash in the
+  Inspector too.
+- Messages lie over the top of the canvas instead of pushing it down (a click after a message could land beside its
+  target). A right-click on a node that is not selected opens its menu the first time.
+- A bare number above 1 typed into a probability cell is read as a percentage, and the program now says so.
+- One paper filed in several places: a change to its citation, year, study type or setting is made in all of them.
+- Smaller: uncertain evidence reads "80 / 20", not "1e+02 / 25"; an automatic layout no longer hides a long arrow behind
+  a box; nodes added by the shared-cause and time-step helpers land on a free spot; the About box names the right
+  repository; file dialogs start in the last folder used (or Documents); search ranks whole-word matches first.
+
 Very large networks and rare events
 
 - Sampling runs in batches and keeps only running totals, one byte per value, so memory no longer grows with the number

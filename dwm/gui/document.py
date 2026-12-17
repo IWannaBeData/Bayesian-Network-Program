@@ -525,6 +525,18 @@ class Document(QObject):
             return None
         return self.results.marginals.get(nid)
 
+    def se(self, nid: str):
+        """Standard errors of a sampled answer (one per state), or None for an exact answer."""
+        r = self.results
+        if r is None:
+            return None
+        e = getattr(r, "se", None)
+        e = e.get(nid) if e else None
+        m = r.marginals.get(nid)
+        if e is None or m is None or len(e) != len(m):
+            return None
+        return e
+
     def baseline(self, nid: str):
         """Probabilities before any finding (interventions kept), or None when there is no evidence."""
         net = self.net

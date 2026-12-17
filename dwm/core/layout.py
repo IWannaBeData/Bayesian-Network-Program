@@ -23,6 +23,24 @@ def auto_layout(net: Network, ids=None, dx: float = 190.0, dy: float = 150.0, or
     _layout(net, list(ids), dx, dy, origin, sizes)
 
 
+def free_spot(net: Network, x: float, y: float, submodel: str = "", w: float = 190.0, h: float = 130.0,
+              skip=()) -> tuple[float, float]:
+    """The place nearest to (x, y) where a new box covers no box that is there already."""
+    taken = [(n.x, n.y) for n in net.nodes.values() if n.submodel == submodel and n.id not in skip]
+    taken += [(m.x, m.y) for m in net.submodels.values() if m.parent == submodel]
+
+    def clear(px, py):
+        return all(abs(px - tx) >= w or abs(py - ty) >= h for tx, ty in taken)
+    if clear(x, y):
+        return x, y
+    for ring in range(1, 40):
+        for sx, sy in ((1, 0), (-1, 0), (0, -1), (0, 1), (1, -1), (-1, -1), (1, 1), (-1, 1)):
+            px, py = x + sx * ring * w * 0.55, y + sy * ring * h * 0.55
+            if clear(px, py):
+                return px, py
+    return x, y
+
+
 def _item_edges(net: Network, members) -> dict:
     """For boxes of one level, which boxes point at each: an arrow that ends inside a section counts for the section."""
     mset = set(members)
@@ -108,6 +126,7 @@ def _layout(net, members, dx, dy, origin, sizes):
             row.sort(key=bary)
             for k, i in enumerate(row):
                 order[i] = k
+    lines = []
     widest = max(len(r) for r in rows.values())
     max_per_row = max(8, int(widest ** 0.5 * 3)) if widest > 40 else widest
     y = origin[1]
@@ -120,7 +139,57 @@ def _layout(net, members, dx, dy, origin, sizes):
             x0 = origin[0] + (full - width) / 2
             for k, i in enumerate(chunk):
                 place(i, x0 + k * dx, y + (dy * 0.18 if len(chunk) > 6 and k % 2 else 0))
+            lines.append(chunk)
             y += dy
+    _clear_long_arrows(net, members, parents, lines, dx)
+
+
+def _clear_long_arrows(net, members, parents, lines, dx):
+    """An arrow that skips a row can run straight through a box of that row (C -> A -> B with C -> B, all in
+    one column, looks like a plain chain). Rows are slid sideways by half a box until no arrow is hidden."""
+    if len(members) > 400 or len(lines) < 3:
+        return
+
+    def box(i):
+        return net.submodels[i[1:]] if i.startswith("@") else net.nodes[i]
+    row_of = {i: r for r, line in enumerate(lines) for i in line}
+    long_ = [(p, c) for c in members for p in parents[c] if abs(row_of[c] - row_of[p]) > 1]
+    if not long_:
+        return
+
+    def hidden():
+        n = 0
+        for p, c in long_:
+            a, b = box(p), box(c)
+            lo, hi = sorted((row_of[p], row_of[c]))
+            for r in range(lo + 1, hi):
+                for i in lines[r]:
+                    m = box(i)
+                    if b.y == a.y:
+                        continue
+                    x = a.x + (b.x - a.x) * (m.y - a.y) / (b.y - a.y)
+                    if abs(x - m.x) < dx * 0.42:
+                        n += 1
+        return n
+    now = hidden()
+    for _ in range(2 * len(lines)):
+        if not now:
+            return
+        best = None
+        for r, line in enumerate(lines):
+            for step in (dx / 2, -dx / 2):
+                for i in line:
+                    box(i).x += step
+                got = hidden()
+                for i in line:
+                    box(i).x -= step
+                if got < now and (best is None or got < best[0]):
+                    best = (got, r, step)
+        if best is None:
+            return
+        now = best[0]
+        for i in lines[best[1]]:
+            box(i).x += best[2]
 
 
 def spring_layout(ids: list[str], edges: list[tuple], dx: float = 230.0, dy: float = 130.0, origin=(120.0, 100.0),

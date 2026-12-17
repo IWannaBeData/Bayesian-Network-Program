@@ -364,7 +364,8 @@ def add_later_copy(net: Network, node_id: str) -> str:
                 "attachments", "target", "watch", "time"):
         d.pop(key, None)
     d["id"], d["name"], d["def"] = new_id, f"{n.name} (next step)", "table"
-    d["x"], d["y"] = n.x + 260.0, n.y
+    from .layout import free_spot
+    d["x"], d["y"] = free_spot(net, n.x + 260.0, n.y, n.submodel)
     from .model import Node
     m = Node.from_dict(d)
     m.later_of = node_id

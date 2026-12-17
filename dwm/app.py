@@ -185,6 +185,8 @@ def main(argv=None, splash=None) -> int:
     app.setApplicationDisplayName(APP_NAME)
     app.setApplicationVersion(__version__)
     app.setOrganizationName("OpenSourceBayesianNetwork")
+    from .gui.document import settings as _settings
+    theme.set_look(_settings().value("look_accent", "blue"), _settings().value("look_canvas", "default"))
     theme.apply(app)
     app.setWindowIcon(theme.app_icon())
     _install_error_reporting()

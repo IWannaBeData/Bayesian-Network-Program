@@ -217,6 +217,11 @@ def test_a_new_state_goes_last_and_its_name_opens(gui):
     item.setSelected(True)
     pump(app, 20, 60)
     from dwm.gui.definition import StatesEditor
+    # the states are one line ("yes, no") until that line is clicked
+    assert not [e for e in w.inspector.findChildren(StatesEditor) if e.nid == b.id and e.isVisible()]
+    fold = w.inspector.page.folds["states"]
+    fold.button.click()
+    pump(app, 10, 40)
     eds = [e for e in w.inspector.findChildren(StatesEditor) if e.nid == b.id and e.isVisible()]
     assert eds
     eds[0]._add()

@@ -626,6 +626,34 @@ class SourceDialog(QDialog):
         return s
 
 
+PAPER_FIELDS = ("citation", "doi", "pmid", "url", "year", "study_type", "setting")
+
+
+def same_paper_elsewhere(net, before: dict, new: Source) -> int:
+    """One paper filed on several arrows is a copy in each place, so that each can hold its own number. What
+    describes the paper itself is kept the same in all of them: a change to one copy is made in the others
+    where they still said what this copy said before (or said nothing). Returns how many copies changed."""
+    def same(o):
+        for k in ("doi", "pmid", "paper_id"):
+            if before.get(k) and getattr(o, k, "") == before[k]:
+                return True
+        return bool(before.get("citation")) and o.citation == before["citation"]
+    changed = 0
+    holders = [net] + list(net.nodes.values()) + list(net.arcs.values()) + list(net.submodels.values())
+    for h in holders:
+        for o in getattr(h, "sources", ()):
+            if o is new or not same(o):
+                continue
+            hit = False
+            for k in PAPER_FIELDS:
+                was, now = before.get(k, ""), getattr(new, k)
+                if now != was and getattr(o, k) in (was, ""):
+                    setattr(o, k, now)
+                    hit = True
+            changed += hit
+    return changed
+
+
 # ------------------------------------------------------------------ sources tab
 
 class Thumb(QLabel):
@@ -983,10 +1011,16 @@ class SourcesTab(QWidget):
         h, s = self._find(uid, key)
         if s is None:
             return
+        before = s.to_dict()
         dlg = SourceDialog(s, self, "Edit source", net=self.doc.net, files=source_files(h, s))
         if run_dialog(dlg) == QDialog.DialogCode.Accepted:
             new = dlg.result_source()
             h.sources[h.sources.index(s)] = new
+            also = same_paper_elsewhere(self.doc.net, before, new)
+            if also:
+                self.doc.message.emit(f"The same paper is filed in {also} other place{'s' if also != 1 else ''}: what "
+                                      "describes the paper itself (citation, year, study type, setting) was changed "
+                                      "there too. Its numbers there were left alone.")
             if dlg.removed:
                 for a in h.attachments:
                     if a.uid in dlg.removed:

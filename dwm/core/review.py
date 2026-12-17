@@ -83,6 +83,8 @@ def add_shared_cause(net: Network, a: str, b: str, name: str = "", remove_arrow:
     x = (na.x + nb.x) / 2
     y = min(na.y, nb.y) - 130
     sub = na.submodel if na.submodel == nb.submodel else ""
+    from .layout import free_spot
+    x, y = free_spot(net, x, y, sub)
     net.add_node(nid, name, CHANCE, ("yes", "no"), x=x, y=y, submodel=sub)
     if remove_arrow:
         for key in ((a, b), (b, a)):

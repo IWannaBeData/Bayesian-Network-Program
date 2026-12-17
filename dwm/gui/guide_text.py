@@ -41,6 +41,7 @@ TOPICS = [
           "delivery rises from 6.9% to 12.2%. Now also double-click <i>yes</i> on <i>Customer complaint</i>: it rises to 49.2%, because "
           "a complaint is a sign that the delivery was late.")
      + here("Everything can be undone with Ctrl+Z. Every panel has a small “?” that opens the matching page of this guide. "
+            "The examples are under <b>Help → Examples</b>. "
             "A whole network can also come from an Excel workbook: see <i>Excel workbooks</i> under Files and code."),
      "delivery", "Open the Late delivery example"),
 
@@ -138,6 +139,10 @@ TOPICS = [
      "<ul><li><b>Risk factors</b>: a baseline chance and one ratio per parent (see <a href=\"guide:effects\">Risk factors</a>).</li>"
      "<li><b>Independent causes</b>: one chance per parent (see <a href=\"guide:noisy\">Independent causes</a>).</li>"
      "<li><b>Keep the full table</b>.</li></ul>"
+     "<p>Under each short form the question says how far it is from the numbers you have now. A table that was never "
+     "filled in, or one that already has the form, fits exactly and no answer changes. A table of numbers that do not have "
+     "that form cannot be squeezed into one number per parent without moving: the question then says by how many "
+     "percentage points the closest fit moves the table, and <b>Keep the full table</b> is the choice already ticked.</p>"
      + ex("A node with six yes/no parents: the full table has 64 rows. As risk factors it needs 7 numbers: the baseline and "
           "six odds ratios. With a hundred parents the table could not exist at all (more rows than atoms in a glass of water), "
           "while risk factors needs 101 numbers.")
@@ -609,7 +614,12 @@ TOPICS = [
           "shows a ring split the same way. As <b>Names only</b> it is a small box with just the title, tinted lightly; "
           "double-click <i>yes</i> on <i>Late delivery</i> and the tint deepens as heavy traffic rises to 57.1%.")
      + here("Switch for the whole network on the toolbar or under <b>View → Show nodes as</b>, or for one node in the Inspector under "
-            "<b>Look</b>. When you zoom far out, nodes simplify automatically."), "delivery", "Open the Late delivery example"),
+            "<b>Look</b>. When you zoom far out, nodes simplify automatically.")
+     + note("<b>View → Look</b> holds the choices that are a matter of taste: the accent color (blue, teal, green, violet, "
+            "rose, graphite), the color of the canvas, and how many decimals a percentage gets (0 to 5; with 2, "
+            "<i>Heavy traffic</i> reads 32.40%). They are kept for this computer, not in the file. In the Inspector, "
+            "<b>States</b>, <b>Parents</b> and <b>Before and after</b> are one line each until you click them, and stay open "
+            "once you do."), "delivery", "Open the Late delivery example"),
 
     ("strength", "Seeing what is going on", "Arrow strength",
      "Make arrows thicker where the influence is stronger.",
@@ -802,6 +812,14 @@ TOPICS = [
           "counting would nearly always answer zero. The app's first answer is instead “about 1 in 250,000”, known for example to "
           "within ±30% of itself. Ask for ±5% and the run goes on until the answer is known to lie between 1 in 263,000 and "
           "1 in 238,000.")
+     + note("<b>Digits appear as they are earned.</b> A sampled percentage is written only as far as it is settled, up to "
+            "the number of decimals chosen under <b>View → Look</b>. With 3 decimals chosen, an answer whose true value is "
+            "98.865% reads 99% while it is known to ±0.2 points, 98.9% at ±0.02, 98.87% at ±0.002 and 98.865% at ±0.0002. "
+            "Each further decimal takes about a hundred times the samples, so the first digits come at once and the last "
+            "ones can take a long run. Exact answers show all the decimals straight away.")
+     + note("<b>Never seen is not the same as impossible.</b> A state that no sample has shown yet is written 0% with an "
+            "error of one over the number of samples: after 20,000 samples that says “under about 1 in 6,700”, not “never”. "
+            "States the node's own table rules out stay at exactly 0.")
      + here("<b>Analyze → Calculate until precise…</b>. Mark the nodes you care about as targets first: only they have to reach "
             "the precision. Chances under 0.1% are written as “1 in N” (or as a small percentage or in scientific notation: "
             "<b>Network → Calculation settings</b>). The progress bar, Pause and Stop are in the status bar.")

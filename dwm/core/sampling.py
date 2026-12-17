@@ -239,6 +239,7 @@ class SamplingRun:
                 # sum w g, sum w^2 g, sum w^2 g^2, largest single w g
                 self.acc[i] = [np.zeros(k), np.zeros(k), np.zeros(k), np.zeros(k)]
         # the rare-parent correction
+        self._never: dict[str, np.ndarray] = {}   # node -> states its own numbers rule out
         self.hits = {i: np.zeros(nodes[i].n) for i in self.acc}       # sum of w over the samples that drew each state
         self.rare: dict[str, list[int]] = {}      # node -> its states that are drawn too rarely
         self.fx: dict[str, dict] = {}             # child -> {(parent, state): [sum w P(child | that state), sum w]}
@@ -567,8 +568,35 @@ class SamplingRun:
                 stack.append(j)
         need.sort(key=self.place.__getitem__)
         for x in need:
-            cache[x] = self._marginal(x, cache)
+            cache[x] = self._unseen(x, *self._marginal(x, cache))
         return cache[nid]
+
+    def _unseen(self, nid, p, se):
+        """A state that no sample has shown is not thereby impossible: in n samples a chance of up to about
+        3 / n goes unseen 19 times in 20. Its error is set to 1 / n (n = the effective number of samples), so
+        the usual three errors give that bound. States the node's own numbers rule out stay at exactly 0."""
+        if nid in self.fixed or not self.sw > 0:
+            return p, se
+        blank = (p <= 0) & (se <= 0)
+        if not blank.any():
+            return p, se
+        never = self._never.get(nid)
+        if never is None:
+            n = self.net.nodes[nid]
+            never = np.zeros(n.n, dtype=bool)
+            try:
+                if nid not in self.overrides and D.cpt_size(self.net, n) <= 1 << 16:
+                    t = D.full_cpt(self.net, n)
+                    never = t.reshape(-1, n.n).max(axis=0) <= 0
+            except Exception:      # noqa: BLE001 - cannot tell: treated as possible
+                pass
+            self._never[nid] = never
+        blank &= ~never
+        if not blank.any():
+            return p, se
+        se = se.copy()
+        se[blank] = self.sw2 / (self.sw * self.sw)
+        return p, se
 
     def _marginal(self, nid, cache):
         p, se = self._plain(nid)

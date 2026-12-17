@@ -1,6 +1,8 @@
 """The Inspector: everything about the selected node, arrow, submodel, or the network itself."""
 from __future__ import annotations
 
+import html
+
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
                                QFormLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QScrollArea, QTabWidget,
@@ -12,12 +14,13 @@ from ..core import review as R
 from ..core import timesteps as TS
 from ..core.model import CHANCE, DECISION, STATUSES, UTILITY, ModelError
 from . import theme as T
-from .charts import DistributionChart
+from .charts import DistributionChart, pct
+from .document import settings
 from .definition import DefinitionEditor, StatesEditor
 from .infotabs import FiguresTab, NotesTab, SourcesTab
 from .relation import RelationTab
 from .response import ResponsePanel
-from .widgets import (ColorButton, HelpButton, NumberEdit, button, fmt, heading, hint, line, link, reading, row,
+from .widgets import (ColorButton, Fold, HelpButton, NumberEdit, button, fmt, heading, hint, line, link, reading, row,
                       run_dialog, tool)
 
 KIND_NAMES = {CHANCE: "Chance node", DECISION: "Decision node", UTILITY: "Utility node"}
@@ -121,15 +124,24 @@ class NodePage(QWidget):
             self.util_label = reading("")
             self.util_label.hide()
             bl.addWidget(self.util_label)
-            bl.addWidget(heading("States", "node"))
+            # what the findings changed: asked for, not always in view
+            self.change_fold = self._fold("change", "Before and after", False, self._change_summary, "evidence")
+            self.change_text = reading("")
+            self.change_text.setTextFormat(Qt.TextFormat.RichText)
+            self.change_fold.add(self.change_text)
+            bl.addWidget(self.change_fold)
+            fo = self._fold("states", "States", False,
+                            lambda: ", ".join(s.label or s.name for s in self.node.states) if self.node else "", "node")
             self.states = StatesEditor(self.doc, nid)
-            bl.addWidget(self.states)
+            fo.add(self.states)
+            bl.addWidget(fo)
         else:
             self.states = None
             self.evbox = None
+            self.change_fold = None
             self.util_label = reading("")
             bl.addWidget(self.util_label)
-        self.parents_head = heading("Parents", "arrow")
+        self.parents_head = self._fold("parents", "Parents", False, self._parents_summary, "arrow")
         bl.addWidget(self.parents_head)
         self.parents = QListWidget()
         self.parents.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -140,14 +152,15 @@ class NodePage(QWidget):
                                  link("Open the arrow", self._open_parent_arrow,
                                       "Sources, notes and settings of the arrow from the selected parent"),
                                  link("Go to parent", self._goto_parent), spacing=2)
-        bl.addWidget(self.parents)
-        bl.addWidget(self.parents_tools)
-        bl.addWidget(heading("Probabilities" if n.kind == CHANCE else ("Scores" if n.kind == UTILITY else "Options"),
-                             "table" if n.kind == CHANCE else "decision"))
+        self.parents_head.add(self.parents)
+        self.parents_head.add(self.parents_tools)
+        fo = self._fold("numbers", "Probabilities" if n.kind == CHANCE else ("Scores" if n.kind == UTILITY else "Options"),
+                        True, self._numbers_summary, "table" if n.kind == CHANCE else "decision")
         self.defn = DefinitionEditor(self.doc, nid)
-        bl.addWidget(self.defn)
+        fo.add(self.defn)
         self.response = ResponsePanel(self.doc, nid)
-        bl.addWidget(self.response)
+        fo.add(self.response)
+        bl.addWidget(fo)
         bl.addStretch(1)
         self.tabs.addTab(scrolled(body), "Numbers")
 
@@ -192,6 +205,74 @@ class NodePage(QWidget):
     def node(self):
         return self.doc.net.nodes.get(self.nid)
 
+    # ---- parts that open when asked for
+    def _fold(self, key: str, title: str, open_: bool, summary, topic=None) -> Fold:
+        """A part of the page that is one line until it is clicked. Whether it is open is remembered for
+        every node, so the page keeps the shape the user gave it."""
+        st = settings()
+        was = st.value(f"inspector_open/{key}", None)
+        if was is not None:
+            open_ = str(was).lower() in ("1", "true")
+        fo = Fold(title, open_, topic=topic, summary=summary)
+        fo.body.setContentsMargins(0, 0, 0, 4)
+        fo.toggled.connect(lambda on, k=key: settings().setValue(f"inspector_open/{k}", "1" if on else "0"))
+        if not hasattr(self, "folds"):
+            self.folds = {}
+        self.folds[key] = fo
+        return fo
+
+    def _parents_summary(self) -> str:
+        n = self.node
+        if n is None:
+            return ""
+        net = self.doc.net
+        return ", ".join(net.nodes[p].name for p in n.parents if p in net.nodes)
+
+    def _numbers_summary(self) -> str:
+        n = self.node
+        if n is None:
+            return ""
+        if n.kind != CHANCE:
+            return ""
+        names = {"table": "A table", "noisy": "Independent causes", "effects": "Risk factors", "expr": "An equation"}
+        return names.get(n.def_type, "") + (f" over {len(n.parents)} parent{'s' if len(n.parents) != 1 else ''}"
+                                             if n.parents else ", no parents")
+
+    def _change_rows(self):
+        n = self.node
+        marg = self.doc.marginal(self.nid)
+        base = self.doc.baseline(self.nid)
+        if n is None or marg is None or base is None or len(marg) != n.n or len(base) != n.n:
+            return []
+        return [(s.label or s.name, float(base[i]), float(marg[i])) for i, s in enumerate(n.states)]
+
+    def _change_summary(self) -> str:
+        rows = self._change_rows()
+        if not rows:
+            return ""
+        name, was, now = max(rows, key=lambda r: abs(r[2] - r[1]))
+        if was != was or now != now or abs(now - was) < 5e-5:
+            return "the findings do not change this node"
+        return f"{name}: {pct(was)} before the findings, {pct(now)} now"
+
+    def _refresh_change(self):
+        fo = self.change_fold
+        if fo is None:
+            return
+        rows = self._change_rows()
+        fo.setVisible(bool(rows))
+        if not rows:
+            return
+        cells = "".join(
+            f"<tr><td style='padding-right:14px'>{html.escape(name)}</td><td align='right' style='padding-right:14px'>"
+            f"{pct(was, 2)}</td><td align='right' style='padding-right:14px'><b>{pct(now, 2)}</b></td>"
+            f"<td align='right'>{'' if was != was or now != now else f'{(now - was) * 100:+.2f} points'}</td></tr>"
+            for name, was, now in rows)
+        self.change_text.setText("<table cellspacing='0' cellpadding='2'><tr><td></td><td align='right' "
+                                 "style='padding-right:14px'>before</td><td align='right' style='padding-right:14px'>now</td>"
+                                 "<td align='right'>change</td></tr>" + cells + "</table>")
+        fo.refresh_summary()
+
     # ---- refreshing
     def refresh_all(self):
         n = self.node
@@ -235,8 +316,9 @@ class NodePage(QWidget):
             self.parents.addItem(it)
         has = bool(n.parents)
         self.parents.setFixedHeight(min(5, max(1, len(n.parents))) * 25 + 8)
-        for w in (self.parents_head, self.parents):
-            w.setVisible(has)
+        self.parents_head.setVisible(has)
+        for fo in self.folds.values():
+            fo.refresh_summary()
         self.parents_tools.setVisible(len(n.parents) > 1)
 
     def refresh_evidence(self):
@@ -274,6 +356,7 @@ class NodePage(QWidget):
             return
         doc = self.doc
         self.response.refresh()
+        self._refresh_change()
         if self.chart is not None:
             marg = doc.marginal(self.nid)
             ev = doc.net.evidence.get(self.nid)
@@ -289,6 +372,8 @@ class NodePage(QWidget):
                 vals = [float(x) for x in marg]
             base = doc.baseline(self.nid)
             band = doc.band(self.nid)
+            se = doc.se(self.nid)
+            self.chart.se = [float(x) for x in se] if se is not None else None
             self.chart.observed_color = T.INTERVENE if ev and ev.get("kind") == "do" else T.EVIDENCE
             self.chart.set_data([s.label or s.name for s in n.states], [("", vals, T.BAR)],
                                 prior=[float(x) for x in base] if base is not None and len(base) == n.n else None,

@@ -1,0 +1,385 @@
+"""Fixes and additions after the hands-on pass on Windows (17 December): each glitch found there has a test here."""
+import os
+import sys
+
+import numpy as np
+import pytest
+from PySide6.QtCore import QSettings
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QDialog
+
+from dwm import examples, io as IO
+from dwm.core import definitions as D
+from dwm.core.engine import Engine, Result
+from dwm.core.layout import auto_layout, free_spot
+from dwm.core.model import Network, Source
+from dwm.core.sampling import SamplingRun
+
+
+@pytest.fixture(scope="module")
+def gui(tmp_path_factory):
+    home = tmp_path_factory.mktemp("appdata")
+    os.environ["APPDATA"] = str(home)
+    QSettings.setDefaultFormat(QSettings.Format.IniFormat)
+    QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(home))
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+    from dwm.gui import theme
+    theme.apply(app)
+    return app
+
+
+def pump(app, n=20, ms=0):
+    for _ in range(n):
+        app.processEvents()
+    if ms:
+        QTest.qWait(ms)
+        app.processEvents()
+
+
+def window(app, net=None):
+    from dwm.gui.mainwindow import MainWindow
+    w = MainWindow(net)
+    w.resize(1400, 900)
+    w.show()
+    pump(app, 30, 60)
+    return w
+
+
+def close(w):
+    w.doc.dirty = False
+    w.close()
+
+
+# ---------------------------------------------------------------- core
+
+def test_ratios_are_fitted_to_the_whole_table_and_exact_tables_stay_exact():
+    for key, *_ in examples.EXAMPLES:
+        net = examples.by_key(key)
+        for n in list(net.nodes.values()):
+            if n.kind == "chance" and n.def_type == "effects" and n.effects.get("scale", "odds") == "odds":
+                want = D.full_cpt(net, n).copy()
+                net.set_def_type(n.id, "table")
+                assert D.conversion_gap(net, n, "effects") < 1e-5
+                net.set_def_type(n.id, "effects")
+                assert np.abs(D.full_cpt(net, n) - want).max() < 1e-5
+    rng = np.random.default_rng(4)
+    net = Network("g")
+    for i in range(6):
+        net.add_node(f"p{i}")
+    t = rng.random((2,) * 6)
+    net.add_node("y", parents=[f"p{i}" for i in range(6)], cpt=np.stack([t, 1 - t], -1).reshape(-1, 2).tolist())
+    y = net.nodes["y"]
+    before = D.full_cpt(net, y).copy()
+    gap = D.conversion_gap(net, y, "effects")
+    assert 0.05 < gap < 1
+    net.set_def_type("y", "effects")
+    after = D.full_cpt(net, y)
+    assert abs(float(np.abs(after - before).max()) - gap) < 1e-9
+    # a fit to every row keeps the average of the table; reading ratios off a few rows did not
+    assert abs(after[..., 0].mean() - before[..., 0].mean()) < 0.01
+    assert np.abs(after - before).mean() < 0.3
+
+
+def test_a_state_no_sample_showed_gets_an_error_and_an_impossible_one_does_not():
+    net = Network("u")
+    net.add_node("a", cpt=[1e-7, 1 - 1e-7])
+    net.add_node("b", states=["x", "y", "never"], parents=["a"], cpt=[[0.5, 0.5, 0.0], [0.3, 0.7, 0.0]])
+    run = SamplingRun(net, {}, rng=np.random.default_rng(1))
+    run.run(4000)
+    res = Result()
+    run.fill(res)
+    pa, sa = res.marginals["a"], res.se["a"]
+    if pa[0] == 0:                                   # not drawn in 4,000 samples
+        assert sa[0] == pytest.approx(1 / run.ess, rel=1e-9) and 3 * sa[0] > 1e-7
+    assert res.marginals["b"][2] == 0 and res.se["b"][2] == 0
+
+
+def test_layout_keeps_a_long_arrow_off_the_box_between():
+    net = Network("c")
+    net.add_node("C")
+    net.add_node("A", parents=["C"])
+    net.add_node("B", parents=["C", "A"])
+    auto_layout(net)
+    c, a, b = (net.nodes[i] for i in "CAB")
+    x_on_line = c.x + (b.x - c.x) * (a.y - c.y) / (b.y - c.y)
+    assert abs(x_on_line - a.x) > 60
+    x, y = free_spot(net, c.x, c.y)
+    assert all(abs(x - n.x) >= 190 or abs(y - n.y) >= 130 for n in net.nodes.values())
+
+
+def test_files_for_other_programs_come_back_with_names_sections_and_places(tmp_path):
+    net = examples.late_delivery()
+    for ext in (".net", ".bif", ".dne", ".xml"):
+        path = str(tmp_path / ("late" + ext))
+        IO.save(net, path)
+        back = IO.load(path)
+        assert back.name == net.name
+        assert set(back.submodels) == set(net.submodels)
+        for i, n in net.nodes.items():
+            m = back.nodes[i]
+            assert (m.name, m.submodel) == (n.name, n.submodel)
+            assert abs(m.x - n.x) < 0.11 and abs(m.y - n.y) < 0.11
+        assert "sections" in back.import_note
+        got, want = Engine(back).infer(), Engine(net).infer()
+        for i in net.nodes:
+            if i in want.marginals:
+                assert np.allclose(got.marginals[i], want.marginals[i], atol=1e-6)
+        os.remove(str(tmp_path / "late.info.json"))
+        alone = IO.load(path)                        # no companion: no sections, and no box hides another
+        spots = {(n.submodel, round(n.x / 40), round(n.y / 30)) for n in alone.nodes.values()}
+        assert len(spots) == len(alone.nodes)
+
+
+def test_a_table_that_is_off_by_rounding_is_reported_in_good_grammar():
+    net = Network("v")
+    net.add_node("a")
+    net.nodes["a"].table = np.array([0.6, 0.39])
+    assert D.validate(net, net.nodes["a"]) == ["1 column of the table does not add up to 1."]
+
+
+# ---------------------------------------------------------------- formats
+
+def test_numbers_are_never_written_as_powers_of_ten_at_ordinary_sizes(gui):
+    from dwm.gui.widgets import fmt
+    assert fmt(100, 3) == "100" and fmt(80.0, 3) == "80" and fmt(25, 3) == "25" and fmt(999.6, 3) == "1000"
+    assert "e" not in "".join(fmt(v, d) for v in (1, 12.5, 100, 250, 999, 1000, 123456) for d in (1, 2, 3, 4))
+
+
+def test_decimals_and_digits_a_sampled_answer_has_earned(gui):
+    from dwm.gui import charts as C
+    assert C.pct(0.98865) == "98.9%" and C.pct(0.0005, short=True) == "<0.1%" and C.pct(0.9995) == ">99.9%"
+    C.set_decimals(3)
+    assert C.pct(0.98865) == "98.865%" and C.pct(0.00005, short=True) == "0.005%"
+    shown = [C.pct(0.98865, se=s) for s in (0.002, 0.0002, 0.00002, 0.000002)]
+    assert shown == ["99%", "98.9%", "98.87%", "98.865%"]         # one more digit per hundredfold run
+    assert C.pct(0.98865, se=0) == "98.865%" and C.pct(0.5, se=None) == "50.000%"
+    C.set_decimals(0)
+    assert C.pct(0.069) == "7%" and C.pct(0.5, 2) == "50.00%"
+    C.set_decimals(1)
+    assert C.pct(float("nan")) == "–" and C.pct(0) == "0%"
+
+
+# ---------------------------------------------------------------- window
+
+def test_run_all_tests_opens_the_results(gui, monkeypatch):
+    app = gui
+    w = window(app, examples.by_key("test"))
+    net = w.doc.net
+    cond = next(n for n in net.nodes.values() if not n.parents)
+    test_ = next(n for n in net.nodes.values() if n.parents)
+    from dwm.core.model import Case
+    from dwm.gui.panels import ScenariosPanel
+    panel = w.findChildren(ScenariosPanel)[0]
+    net.cases.append(Case("positive test", {test_.id: {"kind": "hard", "state": test_.states[0].name}},
+                          expect=[{"node": cond.id, "state": cond.states[0].name, "value": 0.2, "tolerance": 0.0005}]))
+    w.doc.commit("case", "info")
+    pump(app, 10, 30)
+    shown = []
+    from dwm.gui import testcases
+    monkeypatch.setattr(testcases.TestRunDialog, "exec", lambda self: shown.append(self) or 0, raising=False)
+    import dwm.gui.panels as P
+    monkeypatch.setattr(P, "run_dialog", lambda dlg, *a, **k: shown.append(dlg) or 0, raising=False)
+    from PySide6.QtWidgets import QPushButton
+    btn = next(b for b in panel.findChildren(QPushButton) if b.text() == "Run all tests")
+    btn.click()
+    pump(app, 10, 30)
+    assert shown, "the button must show the results, with how far off each test is"
+    close(w)
+
+
+def test_six_parent_dialog_says_how_far_the_fit_is_and_keeps_typed_numbers_by_default(gui):
+    app = gui
+    from dwm.gui.links import ManyParentsDialog
+    rng = np.random.default_rng(4)
+    net = Network("g")
+    for i in range(6):
+        net.add_node(f"p{i}")
+    t = rng.random((2,) * 6)
+    net.add_node("y", parents=[f"p{i}" for i in range(6)], cpt=np.stack([t, 1 - t], -1).reshape(-1, 2).tolist())
+    dlg = ManyParentsDialog(net, "y")
+    assert dlg.choice() == "table"
+    from PySide6.QtWidgets import QLabel
+    text = " ".join(lab.text() for lab in dlg.findChildren(QLabel))
+    assert "percentage points" in text and "answers will change" in text
+    fresh = Network("f")
+    for i in range(6):
+        fresh.add_node(f"p{i}")
+    fresh.add_node("y", parents=[f"p{i}" for i in range(6)])
+    dlg2 = ManyParentsDialog(fresh, "y")
+    assert dlg2.choice() == "effects"
+    assert "fit this form exactly" in " ".join(lab.text() for lab in dlg2.findChildren(QLabel))
+
+
+def test_the_message_banner_lies_over_the_canvas_and_does_not_move_it(gui):
+    app = gui
+    w = window(app, examples.by_key("delivery"))
+    before = (w.view.geometry(), w.view.mapToScene(40, 40))
+    w.say("A message that comes and goes.")
+    pump(app, 10, 30)
+    assert w.toast.isVisible() and w.toast.geometry().top() == w.view.geometry().top()
+    assert (w.view.geometry(), w.view.mapToScene(40, 40)) == before
+    w.toast.hide()
+    pump(app, 10, 30)
+    assert (w.view.geometry(), w.view.mapToScene(40, 40)) == before
+    w.say("")
+    assert not w.toast.isVisible()
+    close(w)
+
+
+def test_examples_are_in_the_help_menu_and_not_on_the_start_card(gui):
+    app = gui
+    from dwm.gui.outline import Welcome
+    from PySide6.QtWidgets import QLabel, QListWidget
+    w = window(app)
+    card = Welcome(w, [(k, t, d) for k, t, d, _f in examples.EXAMPLES], [])
+    assert not card.findChildren(QListWidget)
+    assert not any("Examples" in lab.text() for lab in card.findChildren(QLabel))
+    menus = {a.text().replace("&", ""): a.menu() for a in w.menuBar().actions()}
+    help_titles = [a.text() for a in menus["Help"].actions()]
+    assert "Examples" in help_titles
+    assert "Examples" not in [a.text() for a in menus["File"].actions()]
+    ex = next(a.menu() for a in menus["Help"].actions() if a.text() == "Examples")
+    assert len(ex.actions()) == len(examples.EXAMPLES)
+    card.deleteLater()
+    close(w)
+
+
+def test_parts_of_the_node_page_open_when_asked_and_stay_that_way(gui):
+    app = gui
+    w = window(app, examples.by_key("delivery"))
+    w.go_to_node("late_delivery")
+    pump(app, 20, 60)
+    page = w.inspector.page
+    assert not page.folds["states"].is_open() and not page.folds["parents"].is_open() and page.folds["numbers"].is_open()
+    assert "Heavy traffic" in page._parents_summary() and page._numbers_summary().startswith("Risk factors")
+    assert not page.change_fold.isVisible()                      # nothing observed: nothing to compare
+    page.folds["parents"].button.click()
+    w.doc.set_evidence("heavy_traffic", "hard", "yes")
+    pump(app, 20, 60)
+    w.go_to_node("complaint")
+    pump(app, 20, 60)
+    page = w.inspector.page
+    assert page.folds["parents"].is_open()                       # remembered from the other node
+    assert page.change_fold.isVisible() and "before the findings" in page._change_summary()
+    page.change_fold.button.click()
+    pump(app, 5, 20)
+    assert "before" in page.change_text.text() and "points" in page.change_text.text()
+    rows = page._change_rows()
+    base, now = w.doc.baseline("complaint"), w.doc.marginal("complaint")
+    assert rows[0][1] == pytest.approx(float(base[0])) and rows[0][2] == pytest.approx(float(now[0]))
+    close(w)
+
+
+def test_look_choices_change_colors_and_decimals_and_are_kept(gui):
+    app = gui
+    from dwm.gui import charts as C, theme as T
+    from dwm.gui.document import settings
+    w = window(app, examples.by_key("delivery"))
+    w.set_look("look_accent", "teal")
+    w.set_look("look_canvas", "paper")
+    w.set_look("decimals", 3)
+    pump(app, 10, 30)
+    assert T.ACCENT == T.ACCENTS["teal"][1] and T.BAR == T.ACCENTS["teal"][4] and T.CANVAS == T.CANVASES["paper"][1]
+    assert C.DECIMALS == 3 and settings().value("look_accent") == "teal" and int(settings().value("decimals")) == 3
+    assert w.grab().width() > 0
+    labels = [label for label, _a in w.commands()]
+    assert any(l.startswith("Look: Accent color") for l in labels) and any("Decimals" in l for l in labels)
+    w.set_look("look_accent", "blue")
+    w.set_look("look_canvas", "default")
+    w.set_look("decimals", 1)
+    assert T.ACCENT == "#2B66D9" and C.DECIMALS == 1
+    close(w)
+
+
+def test_typing_a_bare_number_above_one_says_how_it_was_read(gui):
+    app = gui
+    from dwm.gui.tables import CptView
+    w = window(app, examples.by_key("test"))
+    root = next(n for n in w.doc.net.nodes.values() if not n.parents and n.def_type == "table")
+    w.go_to_node(root.id)
+    pump(app, 20, 60)
+    view = next(v for v in w.inspector.findChildren(CptView) if v.isVisible())
+    model = view.model()
+    col = next(c for c in range(model.columnCount()) if model.is_value_col(c))
+    index = model.index(0, col)
+    delegate = view.itemDelegate()
+    from PySide6.QtWidgets import QLineEdit
+    ed = QLineEdit()
+    ed.setText("abc")
+    delegate.setModelData(ed, model, index)
+    assert "not a number" in w.toast.text() and w.toast.isVisible()
+    ed.setText("0.25")
+    delegate.setModelData(ed, model, index)
+    assert not w.toast.isVisible()                               # the refusal is gone with the good entry
+    ed.setText("1.5")
+    delegate.setModelData(ed, model, index)
+    assert "read as 1.5%" in w.toast.text()
+    assert float(root.table.reshape(-1)[0]) == pytest.approx(0.015)
+    close(w)
+
+
+def test_search_puts_whole_word_matches_first_and_says_section(gui):
+    app = gui
+    w = window(app, examples.by_key("delivery"))
+    pal = w.palette
+    pal._search("export r script")
+    first = pal.list.item(0).text()
+    assert "R script" in first, first
+    pal._search("road")
+    texts = [pal.list.item(i).text() for i in range(pal.list.count())]
+    assert any("section" in t for t in texts) and not any("submodel" in t for t in texts)
+    close(w)
+
+
+def test_one_paper_in_two_places_keeps_its_own_facts_in_step(gui):
+    from dwm.gui.infotabs import same_paper_elsewhere
+    net = Network("s")
+    net.add_node("a")
+    net.add_node("b", parents=["a"])
+    one = Source(citation="Example entry (not a real study)", doi="10.0000/example", setting="", value="2.0")
+    two = Source(citation="Example entry (not a real study)", doi="10.0000/example", setting="", value="3.1")
+    other = Source(citation="Another example entry (not a real study)", doi="10.0000/other", setting="Registry")
+    net.nodes["a"].sources.append(one)
+    net.arcs[("a", "b")].sources += [two, other]
+    before = one.to_dict()
+    one.setting, one.year, one.value = "General population", "2020", "2.5"
+    assert same_paper_elsewhere(net, before, one) == 1
+    assert (two.setting, two.year, two.value) == ("General population", "2020", "3.1")     # its own number stays
+    assert other.setting == "Registry" and other.year == ""
+
+
+def test_targets_recalculate_and_uncalculated_nodes_show_a_dash(gui):
+    app = gui
+    from dwm.gui import charts as C
+    w = window(app, examples.by_key("delivery"))
+    net = w.doc.net
+    net.settings["scope"] = "targets"
+    for n in net.nodes.values():
+        n.target = False
+    net.nodes["heavy_traffic"].target = True
+    w.doc.commit("scope", "structure")
+    pump(app, 30, 120)
+    outside = next(i for i in net.nodes if w.doc.marginal(i) is None or np.isnan(w.doc.marginal(i)[0]))
+    w.go_to_node(outside)
+    pump(app, 20, 60)
+    w.toggle_flag("target")
+    pump(app, 30, 120)
+    m = w.doc.marginal(outside)
+    assert m is not None and not np.isnan(m[0])                  # marking it a target calculates it at once
+    assert C.pct(float("nan")) == "–"
+    close(w)
+
+
+def test_file_dialogs_start_in_a_real_folder(gui, tmp_path):
+    from dwm.gui.document import settings
+    from dwm.gui.mainwindow import start_folder
+    st = settings()
+    st.remove("last_dir")
+    st.remove("export_dir")
+    assert os.path.isdir(start_folder("last_dir"))
+    st.setValue("export_dir", str(tmp_path))
+    assert start_folder("last_dir") == str(tmp_path) == start_folder("export_dir")
+    st.setValue("last_dir", str(tmp_path / "gone"))
+    assert start_folder("last_dir") == str(tmp_path)
+    st.remove("last_dir")
+    st.remove("export_dir")
