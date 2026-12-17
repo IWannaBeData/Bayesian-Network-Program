@@ -522,14 +522,30 @@ class CptDelegate(QStyledItemDelegate):
         editor.setGeometry(x, r.top(), min(w, r.right() + 1 - x), r.height())
 
     def setModelData(self, editor, model, index):
-        if not model.setData(index, editor.text()):
+        doc = getattr(model, "doc", None)
+        typed = editor.text()
+        if model.setData(index, typed):
+            if doc is not None:
+                # a refusal shown for the entry before this one no longer applies; a bare number above 1
+                # was read as a percentage, and the user is told so
+                one = _NUM.findall(typed)
+                node = getattr(model, "node", None)
+                if (len(one) == 1 and "%" not in typed and "/" not in typed and float(one[0]) > 1
+                        and node is not None and node.kind == CHANCE):
+                    doc.message.emit(f"{typed.strip()} was read as {typed.strip()}%. A number above 1 is taken as a "
+                                     "percentage; type 0.5 or 50% for a half.")
+                elif getattr(model, "_refused", ""):
+                    doc.message.emit("")
+            model._refused = ""
+            return
+        if True:
             beep()
             why = getattr(model, "problem", "") or "That entry was not understood."
             view = self.parent()
             if isinstance(view, QAbstractItemView):
                 at = view.viewport().mapToGlobal(view.visualRect(index).bottomLeft())
                 QToolTip.showText(at, why, view, view.visualRect(index), 6000)
-            doc = getattr(model, "doc", None)
+            model._refused = why
             if doc is not None:
                 doc.message.emit(why)
 

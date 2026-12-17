@@ -6,7 +6,7 @@ import math
 import os
 import time
 
-from PySide6.QtCore import QPoint, QPointF, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QPoint, QPointF, QSize, QStandardPaths, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QFontMetrics, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout,
                                QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressBar, QSizePolicy,
@@ -96,9 +96,45 @@ class Toast(QWidget):
         return self.label.text()
 
     def show_message(self, text: str, ms: int | None = None):
+        if not text:
+            self.hide()
+            return
         self.label.setText(text)
+        self.place()
         self.show()
+        self.raise_()
         self._timer.start(ms or min(30000, 5000 + 70 * len(text)))
+
+    def lie_over(self, widget):
+        """The message lies over the top edge of `widget` instead of pushing it down: a canvas that moved when
+        the message came or went made the next click land beside its target."""
+        self._over = widget
+        widget.installEventFilter(self)
+
+    def place(self):
+        over = getattr(self, "_over", None)
+        if over is None:
+            return
+        w = over.width()
+        self.setFixedWidth(w)
+        h = max(self.layout().heightForWidth(w) if self.layout().hasHeightForWidth() else 0, self.sizeHint().height())
+        self.setGeometry(over.x(), over.y(), w, h)
+
+    def eventFilter(self, obj, ev):
+        if obj is getattr(self, "_over", None) and ev.type() in (ev.Type.Resize, ev.Type.Move) and self.isVisible():
+            self.place()
+        return False
+
+
+def start_folder(key: str) -> str:
+    """Where a file dialog opens: the folder last used for this kind of file, else the folder last used for
+    the other kind, else the Documents folder (never the program's own folder)."""
+    st = settings()
+    for k in (key, "last_dir" if key == "export_dir" else "export_dir"):
+        folder = st.value(k, "")
+        if folder and os.path.isdir(folder):
+            return folder
+    return QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation) or ""
 
 
 def release_clipboard():
@@ -252,10 +288,10 @@ class MainWindow(QMainWindow):
         cl = QVBoxLayout(central)
         cl.setContentsMargins(0, 0, 0, 0)
         cl.setSpacing(0)
-        self.toast = Toast()
         cl.addWidget(self.crumb)
-        cl.addWidget(self.toast)
         cl.addWidget(self.view, 1)
+        self.toast = Toast(central)
+        self.toast.lie_over(self.view)
         self.setCentralWidget(central)
         self.minimap = MiniMap(self.view)
         self.palette = CommandPalette(self)
@@ -321,10 +357,13 @@ class MainWindow(QMainWindow):
         sc.sceneRectChanged.connect(lambda _r: self._place_rename())
         self.view.resized.connect(self._place_rename)
         sc.open_submodel.connect(self.enter_submodel)
-        sc.node_menu.connect(self.node_menu)
-        sc.arc_menu.connect(self.arc_menu)
-        sc.submodel_menu.connect(self.submodel_menu)
-        sc.canvas_menu.connect(self.canvas_menu)
+        # queued: a right-click on something not yet selected selects it first, and the inspector that fills
+        # in for the new selection would otherwise close the menu the moment it opens
+        queued = Qt.ConnectionType.QueuedConnection
+        sc.node_menu.connect(self.node_menu, queued)
+        sc.arc_menu.connect(self.arc_menu, queued)
+        sc.submodel_menu.connect(self.submodel_menu, queued)
+        sc.canvas_menu.connect(self.canvas_menu, queued)
         sc.bundle_menu.connect(self.bundle_menu)
         sc.add_requested.connect(self.add_at)
         sc.link_dropped.connect(self.link_dropped)
@@ -354,6 +393,7 @@ class MainWindow(QMainWindow):
         self._autosave.start()
         self._loaded()
         self._title()
+        self._calc_changed()          # menu entries for a running calculation start in their true state
         if os.name == "nt":
             QTimer.singleShot(0, self._taskbar_identity)
 
@@ -556,11 +596,6 @@ class MainWindow(QMainWindow):
         m.addActions([self.a_new, self.a_open])
         self.recent_menu = m.addMenu("Open recent")
         self.recent_menu.aboutToShow.connect(self._fill_recent)
-        ex = m.addMenu("Examples")
-        for key, title, text, _fn in examples.EXAMPLES:
-            a = ex.addAction(title, lambda k=key: self.open_example(k))
-            a.setToolTip(text)
-            self._commands.append((f"Example: {title}", a))
         m.addSeparator()
         m.addActions([self.a_save, self.a_save_as, self.a_snapshot])
         m.addSeparator()
@@ -653,6 +688,12 @@ class MainWindow(QMainWindow):
 
         m = mb.addMenu("&Help")
         m.addActions([self.a_guide, self.a_tour, self.a_keys])
+        ex = m.addMenu("Examples")
+        ex.setToolTipsVisible(True)
+        for key, title, text, _fn in examples.EXAMPLES:
+            a = ex.addAction(title, lambda k=key: self.open_example(k))
+            a.setToolTip(text)
+            self._commands.append((f"Example: {title}", a))
         m.addSeparator()
         m.addAction("Welcome screen", self.show_welcome)
         from ..app import can_associate
@@ -1190,6 +1231,8 @@ class MainWindow(QMainWindow):
                 "submodel": "Click to place an empty section.", "note": "Click to place a note."}
         if key in tips:
             self.statusBar().showMessage(tips[key], 6000)
+        elif self.statusBar().currentMessage() in tips.values():
+            self.statusBar().clearMessage()
         self.scene.update()
 
     def set_setting(self, key, value, relayout: bool = False):
@@ -1502,6 +1545,8 @@ class MainWindow(QMainWindow):
         for i in nodes:
             setattr(net.nodes[i], attr, on)
         self.doc.commit("Set target" if attr == "target" else "Watch", "look")
+        if attr == "target" and net.settings.get("scope", "all") != "all":
+            self.doc.recompute()        # the targets decide what is calculated
         if on:
             self.show_panel(self.watch)
 
@@ -1833,7 +1878,7 @@ class MainWindow(QMainWindow):
     def merge_file(self):
         st = settings()
         filt = ("Networks and workbooks (*.dwm *.xlsx *.xlsm *.csv *.tsv *.xdsl *.net *.bif *.xml *.xmlbif *.dne *.json);;All files (*)")
-        path, _ = QFileDialog.getOpenFileName(self, "Merge another network into this one", st.value("last_dir", ""), filt)
+        path, _ = QFileDialog.getOpenFileName(self, "Merge another network into this one", start_folder("last_dir"), filt)
         if not path:
             return
         QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
@@ -2211,7 +2256,7 @@ class MainWindow(QMainWindow):
         filt = ("Networks and workbooks (*.dwm *.xlsx *.xlsm *.csv *.xdsl *.net *.bif *.xml *.xmlbif *.dne *.json);;"
                 f"{APP_NAME} files (*.dwm);;Excel workbook or CSV table (*.xlsx *.xlsm *.csv *.tsv);;"
                 "GeNIe (*.xdsl);;Hugin (*.net);;BIF (*.bif);;XMLBIF (*.xml *.xmlbif);;Netica (*.dne);;All files (*)")
-        path, _ = QFileDialog.getOpenFileName(self, "Open a network", st.value("last_dir", ""), filt)
+        path, _ = QFileDialog.getOpenFileName(self, "Open a network", start_folder("last_dir"), filt)
         if path:
             self.open_path(path)
 
@@ -2296,7 +2341,7 @@ class MainWindow(QMainWindow):
     def excel_example(self):
         """Save the example workbook that shows how a network is laid out in Excel."""
         st = settings()
-        folder = st.value("export_dir", st.value("last_dir", ""))
+        folder = start_folder("export_dir")
         path, _ = QFileDialog.getSaveFileName(self, "Save the Excel example workbook",
                                               os.path.join(folder, "Example network workbook.xlsx"), "Excel workbook (*.xlsx)")
         if not path:
@@ -2311,7 +2356,7 @@ class MainWindow(QMainWindow):
         st.setValue("export_dir", os.path.dirname(path))
         info(self, "Example workbook saved", f"Saved {os.path.basename(path)} and the folder with its one picture.",
              "Open it in Excel to see how a network is laid out: its first sheet explains every sheet. It is the example "
-             "File > Examples > Late delivery, so you can compare the two.\n\nTo bring a workbook in, drop it on this "
+             "Help > Examples > Late delivery, so you can compare the two.\n\nTo bring a workbook in, drop it on this "
              "window or use File > Open.")
 
     def open_example(self, key: str):
@@ -2340,7 +2385,7 @@ class MainWindow(QMainWindow):
 
     def save_as(self) -> bool:
         st = settings()
-        base = self.doc.path or os.path.join(st.value("last_dir", ""), (self.doc.net.name or "Untitled") + ".dwm")
+        base = self.doc.path or os.path.join(start_folder("last_dir"), (self.doc.net.name or "Untitled") + ".dwm")
         path, _ = QFileDialog.getSaveFileName(self, "Save the network", base, f"{APP_NAME} file (*.dwm)")
         if not path:
             return False
@@ -2380,7 +2425,7 @@ class MainWindow(QMainWindow):
 
     def _export_path(self, title, ext, filt):
         st = settings()
-        folder = st.value("export_dir", st.value("last_dir", ""))
+        folder = start_folder("export_dir")
         name = (os.path.splitext(os.path.basename(self.doc.path))[0] if self.doc.path else self.doc.net.name or "network")
         path, _ = QFileDialog.getSaveFileName(self, title, os.path.join(folder, name + ext), filt)
         if path:
@@ -2427,7 +2472,7 @@ class MainWindow(QMainWindow):
 
     def export_csv(self):
         st = settings()
-        folder = QFileDialog.getExistingDirectory(self, "Choose a folder for the spreadsheets", st.value("export_dir", st.value("last_dir", "")))
+        folder = QFileDialog.getExistingDirectory(self, "Choose a folder for the spreadsheets", start_folder("export_dir"))
         if not folder:
             return
         try:
@@ -2580,7 +2625,7 @@ class MainWindow(QMainWindow):
              "A Bayesian network editor for any subject: nodes, arrows, and the evidence behind every number.\n\n"
              "Runs entirely on this computer. Files are ordinary zip archives with readable JSON inside, and can be exported "
              "to Excel, GeNIe, Hugin, BIF, Netica, Python and R.\n\nOpen source under the MIT License: "
-             "github.com/IWannaBeData/Open-Source-Bayesian-Network\n\nBuilt with Python, Qt (PySide6) and NumPy.")
+             "github.com/IWannaBeData/Bayesian-Network-Program\n\nBuilt with Python, Qt (PySide6) and NumPy.")
 
 
 # ---------------------------------------------------------------------- guided examples ("Show me")

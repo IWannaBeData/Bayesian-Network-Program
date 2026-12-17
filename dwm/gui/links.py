@@ -120,15 +120,33 @@ class ManyParentsDialog(QDialog):
             lab.setContentsMargins(22, 0, 0, 4)
             lay.addWidget(lab)
             return rb
+        from ..core import definitions as D
+        self.gaps = {code: D.conversion_gap(net, n, code) for code in (DEF_EFFECTS, DEF_NOISY)}
+
+        def fit(code):
+            g = self.gaps[code]
+            if g is None:
+                return ""
+            if g < 0.0005:
+                return " The numbers you have now fit this form exactly, so no answer changes."
+            pts = f"{g * 100:.0f}" if g >= 0.01 else f"{g * 100:.1f}"
+            return (f" The numbers you have now do not have this form: the closest fit moves rows of the table by up to "
+                    f"{pts} percentage point{'' if pts == '1' else 's'}, so answers will change.")
         option(DEF_EFFECTS, "Risk factors: one ratio per parent",
                "A baseline chance, and for each parent how much it multiplies the odds or the risk (an odds ratio or "
-               "relative risk, as studies report them). The current table is converted as closely as possible.")
+               "relative risk, as studies report them)." + fit(DEF_EFFECTS))
         option(DEF_NOISY, "Independent causes: one chance per parent",
                "Each parent can bring the result about on its own with its own chance, plus a chance that it happens "
-               "with no cause listed (noisy-OR).")
+               "with no cause listed (noisy-OR)." + fit(DEF_NOISY))
         option(DEF_TABLE, f"Keep the full table ({rows:,} rows)",
-               "Every combination keeps its own row. You can still switch later in the Inspector.")
-        self.options[DEF_EFFECTS if two else DEF_NOISY].setChecked(True)
+               "Every combination keeps its own row and no answer changes. You can still switch later in the Inspector.")
+        first = DEF_EFFECTS if two else DEF_NOISY
+        known = {c: g for c, g in self.gaps.items() if g is not None}
+        if known:
+            best = min(known, key=lambda c: (known[c], c != first))
+            # numbers that were typed in on purpose are not thrown away by pressing Enter
+            first = best if known[best] <= 0.02 else DEF_TABLE
+        self.options[first].setChecked(True)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)

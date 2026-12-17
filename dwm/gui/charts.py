@@ -171,6 +171,7 @@ class DistributionChart(ChartWidget):
         self.prior: list[float] | None = None
         self.band: tuple[list[float], list[float]] | None = None
         self.observed: int | None = None
+        self.observed_color = T.EVIDENCE         # the inspector switches it for a value set by intervention
         self.setMinimumHeight(60)
 
     def set_data(self, states, series, prior=None, band=None, observed=None, title=""):
@@ -212,19 +213,19 @@ class DistributionChart(ChartWidget):
         ns = len(self.series)
         for i, s in enumerate(self.states):
             ry = y + i * row_h
-            p.setPen(T.qc(T.EVIDENCE if self.observed == i else T.TEXT))
+            p.setPen(T.qc(self.observed_color if self.observed == i else T.TEXT))
             p.drawText(QRectF(r.left(), ry, label_w - 6, row_h), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
                        _elide(fm, s, label_w - 6))
             bh = min(13.0, (row_h - 5) / ns)
             top = ry + (row_h - bh * ns) / 2
             for k, (lab, vals, col) in enumerate(self.series):
-                v = vals[i] if i < len(vals) else 0.0
+                raw = v = vals[i] if i < len(vals) else 0.0      # not calculated shows as a dash, not as 0%
                 v = 0.0 if v is None or (isinstance(v, float) and math.isnan(v)) else v
                 br = QRectF(x0, top + k * bh + 0.5, w, bh - 1.5)
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(T.qc(T.TRACK))
                 p.drawRoundedRect(br, 2, 2)
-                colr = T.qc(T.EVIDENCE if (self.observed == i and ns == 1) else col)
+                colr = T.qc(self.observed_color if (self.observed == i and ns == 1) else col)
                 p.setBrush(colr)
                 if v > 0:
                     p.drawRoundedRect(QRectF(br.left(), br.top(), max(1.5, br.width() * v), br.height()), 2, 2)
@@ -239,7 +240,7 @@ class DistributionChart(ChartWidget):
                     p.drawLine(QPointF(br.left() + br.width() * lo, cy), QPointF(br.left() + br.width() * hi, cy))
                     for xx in (lo, hi):
                         p.drawLine(QPointF(br.left() + br.width() * xx, cy - 3), QPointF(br.left() + br.width() * xx, cy + 3))
-                tip = f"{s}: {pct(v, 2)}" + (f"  ({lab})" if ns > 1 else "")
+                tip = f"{s}: {pct(raw, 2)}" + (f"  ({lab})" if ns > 1 else "")
                 if ns == 1 and self.prior is not None and i < len(self.prior):
                     tip += f"\nbefore evidence: {pct(self.prior[i], 2)}"
                 if ns == 1 and self.band is not None:
@@ -247,7 +248,7 @@ class DistributionChart(ChartWidget):
                 self._hit.append((QRectF(r.left(), ry, r.width(), row_h) if ns == 1 else br, i, tip))
                 p.setPen(T.qc(T.TEXT_2))
                 if ns == 1:
-                    p.drawText(QRectF(x0 + w + 4, ry, val_w, row_h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, pct(v))
+                    p.drawText(QRectF(x0 + w + 4, ry, val_w, row_h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, pct(raw))
             if ns > 1:
                 best = max((vals[i] if i < len(vals) and vals[i] is not None else 0.0) for _, vals, _ in self.series)
                 p.setPen(T.qc(T.TEXT_3))

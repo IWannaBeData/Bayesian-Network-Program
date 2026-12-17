@@ -116,7 +116,8 @@ def button(text: str, slot=None, primary: bool = False, icon: str = "", tip: str
     if tip:
         b.setToolTip(tip)
     if slot is not None:
-        b.clicked.connect(slot)
+        # clicked carries a "checked" flag; never hand it to the slot as an argument
+        b.clicked.connect(lambda _checked=False, f=slot: f())
     return b
 
 
@@ -511,6 +512,8 @@ def fmt(v, digits: int = 4) -> str:
     if a < 1e-4 or a >= 1e7:
         return f"{v:.3g}"
     s = f"{v:.{digits}f}" if a < 1 else f"{v:.{max(0, digits - 1)}g}" if a < 1000 else f"{v:.2f}"
+    if "e" in s:                 # 100 at two significant digits would print as 1e+02
+        s = f"{v:.0f}"
     if "." in s:
         s = s.rstrip("0").rstrip(".")
     return s

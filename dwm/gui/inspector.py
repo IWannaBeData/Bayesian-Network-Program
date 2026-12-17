@@ -258,7 +258,8 @@ class NodePage(QWidget):
             k = ev.get("kind", "hard")
             if k == "soft":
                 idx = self.evbox.count() - 1
-                self.evbox.setItemText(idx, "Uncertain: " + " / ".join(fmt(v * 100, 3) for v in ev["likelihood"]))
+                self.evbox.setItemText(idx, "Uncertain: " + " / ".join(
+                    fmt(v * 100 / (sum(ev["likelihood"]) or 1), 3) for v in ev["likelihood"]))
             else:
                 for i in range(self.evbox.count()):
                     if self.evbox.itemData(i) == (k, ev.get("state")):
@@ -288,6 +289,7 @@ class NodePage(QWidget):
                 vals = [float(x) for x in marg]
             base = doc.baseline(self.nid)
             band = doc.band(self.nid)
+            self.chart.observed_color = T.INTERVENE if ev and ev.get("kind") == "do" else T.EVIDENCE
             self.chart.set_data([s.label or s.name for s in n.states], [("", vals, T.BAR)],
                                 prior=[float(x) for x in base] if base is not None and len(base) == n.n else None,
                                 band=([float(x) for x in band["lo"]], [float(x) for x in band["hi"]]) if band else None,

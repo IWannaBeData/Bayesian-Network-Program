@@ -54,7 +54,25 @@ def load(path: str) -> Network:
         note = read_companion(net, path)
         if note:
             net.import_note = note
+        _unstack(net)
     return net
+
+
+def _unstack(net: Network):
+    """Other programs' files have no sections, so boxes that sat in different sections can come back on top
+    of each other. When two boxes of one level cover each other, the network is laid out afresh."""
+    seen = set()
+    for n in net.nodes.values():
+        spot = (n.submodel, round(n.x / 40), round(n.y / 30))
+        if spot in seen:
+            from ..core.layout import auto_layout
+            auto_layout(net)
+            return
+        seen.add(spot)
+
+
+def _plain(text: str) -> str:
+    return "".join(ch for ch in str(text).lower() if ch.isalnum())
 
 
 _INFO = ("description", "notes", "sources", "attachments", "tags", "status", "grade", "custom")
@@ -92,7 +110,24 @@ def read_companion(net: Network, path: str) -> str:
     if not both or (len(both) * 2 < len(net.nodes) and not timed):
         return ""                       # belongs to some other network
     for i in both:
-        _take_info(net.nodes[i], whole.nodes[i], ("icd10", "color", "target"))
+        mine, theirs = net.nodes[i], whole.nodes[i]
+        _take_info(mine, theirs, ("icd10", "color", "target"))
+        # formats that only allow letters and digits in a name hand back the identifier, or the name with
+        # its spaces and signs replaced: the name as it was typed comes back from the companion file
+        if theirs.name and mine.name != theirs.name and _plain(mine.name) in (_plain(theirs.name), _plain(i), ""):
+            mine.name = theirs.name
+    if whole.name and _plain(net.name) in (_plain(whole.name), ""):
+        net.name = whole.name
+    if not timed and len(both) == len(net.nodes) and not net.submodels:
+        import copy
+        # the same nodes as were exported: sections and the places of the boxes are put back as drawn
+        net.submodels = {k: copy.deepcopy(v) for k, v in whole.submodels.items()}
+        for i in both:
+            mine, theirs = net.nodes[i], whole.nodes[i]
+            mine.submodel = theirs.submodel if theirs.submodel in net.submodels else ""
+            mine.x, mine.y = theirs.x, theirs.y
+        if not net.textboxes:
+            net.textboxes = [copy.deepcopy(t) for t in whole.textboxes]
     marks = 0
     for key, a in whole.arcs.items():
         if a.parent not in net.nodes or a.child not in net.nodes:
@@ -119,7 +154,7 @@ def read_companion(net: Network, path: str) -> str:
     if timed:
         return (f"This file holds the network written out step by step. The network with its time settings is in "
                 f"{base}; open that file to work on it.")
-    return f"Sources, notes, custom fields, arrow marks and scenarios were read back from {base}."
+    return f"Names, sections, sources, notes, custom fields, arrow marks and scenarios were read back from {base}."
 
 
 def written_out(net: Network) -> tuple[Network, list[str]]:

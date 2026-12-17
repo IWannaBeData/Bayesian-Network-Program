@@ -91,7 +91,8 @@ def validate(net, n: Node) -> list[str]:
             s = t.sum(axis=-1)
             if np.any(np.abs(s - 1) > 1e-6):
                 bad = int(np.sum(np.abs(s - 1) > 1e-6))
-                out.append(f"{bad} column{'s' if bad != 1 else ''} of the table do not add up to 1.")
+                out.append(f"1 column of the table does not add up to 1." if bad == 1
+                           else f"{bad} columns of the table do not add up to 1.")
         elif n.def_type == DEF_EXPR:
             compile_expression(n.expression)
             if cpt_size(net, n) <= 4096:
@@ -295,7 +296,77 @@ def effects_from_table(net, n: Node, scale="odds") -> dict:
             else:
                 v = (row[:-1] / row[-1]) / (base[:-1] / base[-1])
             d["factors"][pid][p.states[si].name] = {"v": [float(round(x, 6)) for x in v]}
+    if scale == "odds" and n.parents and t.size <= 1 << 17:
+        better = _effects_fit(net, n, t, cards, d)
+        if better is not None:
+            return better
     return d
+
+
+def _effects_fit(net, n: Node, t, cards, read_off: dict) -> dict | None:
+    """Reading one ratio per parent off the rows next to the reference row is exact when the table really is
+    "baseline times one ratio per parent". When it is not, those few rows can be far from the rest of the
+    table, so the ratios are fitted to every row instead (a logistic fit of the table on its parents)."""
+    shadow = Node.__new__(Node)
+    shadow.__dict__.update(n.__dict__)
+    shadow.effects = read_off
+    cfg = all_configs(cards)
+    want = np.asarray(t, dtype=float).reshape(-1, n.n)
+    if np.abs(_effects_dist(net, shadow, cfg) - want).max() < 1e-6:
+        return None                      # the table is of this form already
+    cols, names = [np.ones(len(cfg))], []
+    for i, pid in enumerate(n.parents):
+        p = net.nodes[pid]
+        for si in range(p.n - 1):
+            cols.append((cfg[:, i] == si).astype(float))
+            names.append((pid, p.states[si].name))
+    X = np.stack(cols, axis=1)
+    k = n.n - 1
+    beta = np.zeros((X.shape[1], k))
+    if k == 1:
+        y = np.clip(want[:, 0], 0.0, 1.0)
+        b = np.zeros(X.shape[1])
+        b[0] = np.log(max(y.mean(), 1e-9) / max(1 - y.mean(), 1e-9))
+        for _ in range(60):
+            mu = 1 / (1 + np.exp(-np.clip(X @ b, -30, 30)))
+            w = np.maximum(mu * (1 - mu), 1e-9)
+            step = np.linalg.lstsq(X.T @ (X * w[:, None]) + 1e-9 * np.eye(X.shape[1]), X.T @ (y - mu), rcond=None)[0]
+            b = np.clip(b + step, -25, 25)
+            if np.abs(step).max() < 1e-10:
+                break
+        beta[:, 0] = b
+    else:
+        w = np.clip(want, 1e-6, 1.0)
+        for j in range(k):
+            beta[:, j] = np.linalg.lstsq(X, np.log(w[:, j] / w[:, -1]), rcond=None)[0]
+        beta = np.clip(beta, -25, 25)
+    odds = np.exp(beta[0])
+    base = np.append(odds, 1.0) / (1 + odds.sum())
+    d = {"scale": "odds", "baseline": [float(x) for x in base], "ref": {}, "factors": {pid: {} for pid in n.parents}}
+    for row, (pid, state) in zip(beta[1:], names):
+        d["factors"][pid][state] = {"v": [float(f"{x:.6g}") for x in np.exp(row)]}
+    return d
+
+
+def conversion_gap(net, n: Node, def_type: str) -> float | None:
+    """How far the node's table would move if it were filled in the compact way `def_type`: the largest
+    difference in any cell, as a probability. None when it cannot be worked out."""
+    import copy
+    try:
+        before = full_cpt(net, n).copy()
+        trial = copy.copy(n)
+        trial.__dict__ = dict(n.__dict__)
+        if def_type == DEF_NOISY:
+            trial.noisy = noisy_from_table(net, n)
+        elif def_type == DEF_EFFECTS:
+            trial.effects = effects_from_table(net, n)
+        else:
+            return None
+        trial.def_type = def_type
+        trial.invalidate()
+        return float(np.abs(full_cpt(net, trial) - before).max())
+    except Exception:      # noqa: BLE001
+        return None
 
 
 # ------------------------------------------------------------------ expressions

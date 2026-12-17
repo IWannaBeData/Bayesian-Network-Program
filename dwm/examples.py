@@ -44,7 +44,7 @@ def _example_source(measure, value, lo="", hi="", where="Table 2", used=True) ->
 def sample_web() -> Network:
     """A small made-up health network showing submodels, the four ways to define a node, intervals,
     embedded sources, tags and a reference-only arrow. Every number is illustrative."""
-    net = Network("Sample web (made-up numbers)")
+    net = Network("Sample health network (made-up numbers)")
     net.description = ("A made-up web for trying things out. Every number is illustrative and none comes from the "
                        "literature. It shows sections, independent causes, risk factors with intervals, embedded "
                        "sources and a reference-only arrow.")

@@ -579,8 +579,16 @@ class CommandPalette(QDialog):
                     n_hits += 1
             for s in net.submodels.values():
                 if all(w in s.name.lower() for w in q):
-                    self._add(T.icon("submodel", T.TEXT_2, 16), s.name, "submodel", ("sub", s.id))
-        for label, act in self.main.commands():
+                    self._add(T.icon("submodel", T.TEXT_2, 16), s.name, "section", ("sub", s.id))
+        cmds = self.main.commands()
+        if q:
+            import re as _re
+
+            def whole_words(label):         # "r script" finds the R export before "…Python script, standalone"
+                words = set(_re.findall(r"[a-z0-9]+", label.lower()))
+                return -sum(1 for w in q if w.strip(":,.") in words)
+            cmds = sorted(cmds, key=lambda c: whole_words(c[0]))
+        for label, act in cmds:
             if not q or all(w in label.lower() for w in q):
                 if not act.isEnabled():
                     continue
@@ -607,13 +615,13 @@ class CommandPalette(QDialog):
 # ------------------------------------------------------------------ welcome
 
 class Welcome(QDialog):
-    """Shown at start: new, open, recent files, examples."""
+    """Shown at start: new, open, the tour and recent files. Examples are in the Help menu."""
 
     def __init__(self, main, examples, recent):
         super().__init__(main)
         self.setWindowTitle(APP_NAME)
         self.choice = None
-        self.setMinimumWidth(760)
+        self.setMinimumWidth(680)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(26, 24, 26, 22)
         lay.setSpacing(30)
@@ -660,21 +668,11 @@ class Welcome(QDialog):
                 rl.addItem(it)
             rl.itemClicked.connect(lambda it: self._pick(("file", it.data(ID_ROLE))))
             right.addWidget(rl)
-        h = QLabel("Examples to explore")
-        h.setProperty("role", "section")
-        right.addWidget(h)
-        el = QListWidget()
-        el.setItemDelegate(TwoLineDelegate(el))
-        el.setMouseTracking(True)
-        el.setCursor(Qt.CursorShape.PointingHandCursor)
-        for key, title, text in examples:
-            it = QListWidgetItem(T.icon("chance", T.ACCENT, 16), f"{title}\n{text}")
-            it.setData(ID_ROLE, key)
-            el.addItem(it)
-        el.itemClicked.connect(lambda it: self._pick(("example", it.data(ID_ROLE))))
-        el.setMinimumHeight(len(examples) * 46 + 10)
-        right.addWidget(el, 1)
-        lay.addLayout(right, 1)
+        if recent:
+            right.addStretch(1)
+            lay.addLayout(right, 1)
+        else:
+            self.setMinimumWidth(360)
 
     def _pick(self, choice):
         self.choice = choice

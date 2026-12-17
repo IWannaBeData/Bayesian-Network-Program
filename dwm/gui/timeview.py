@@ -544,4 +544,8 @@ class TimeDialog(QDialog):
             self.out_note.setText(str(e))
             return
         if self.open_network is not None:
-            self.open_network(u)
+            w = self.open_network(u)
+            self.accept()               # this dialog would keep the new window behind it
+            if w is not None:
+                w.raise_()
+                w.activateWindow()
