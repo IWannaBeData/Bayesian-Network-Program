@@ -309,6 +309,7 @@ class MainWindow(QMainWindow):
         left_tabs.addTab(self.outline, "Outline")
         left_tabs.addTab(self.library, "Saved nodes")
         left_tabs.setMinimumWidth(236)
+        self._left_tabs = left_tabs
         self.dock_left = self._dock("Outline", left_tabs, Qt.DockWidgetArea.LeftDockWidgetArea)
         self.inspector = Inspector(self.doc)
         self.inspector.setMinimumWidth(404)
@@ -362,6 +363,7 @@ class MainWindow(QMainWindow):
         # changes size everything shifts on screen without any scrolling, so the name box follows it then too.
         sc.sceneRectChanged.connect(lambda _r: self._place_rename())
         self.view.resized.connect(self._place_rename)
+        self.view.pressed.connect(self._pressed_on_canvas)
         sc.open_submodel.connect(self.enter_submodel)
         # queued: a right-click on something not yet selected selects it first, and the inspector that fills
         # in for the new selection would otherwise close the menu the moment it opens
@@ -571,6 +573,8 @@ class MainWindow(QMainWindow):
         self.a_sens = A_("Sensitivity analysis", lambda: self.show_panel(self.sens), None, "chart", menu_path="Analyze")
         self.a_impact = A_("Evidence impact", lambda: self.show_panel(self.impact), None, "impact", menu_path="Analyze")
         self.a_scen = A_("Scenarios", lambda: self.show_panel(self.scenarios), None, "scenario", menu_path="Analyze")
+        self.a_run_tests = A_("Run all tests", self._run_all_tests, tip="Check every scenario that has expected answers (test cases)",
+                              menu_path="Analyze")
         self.a_path = A_("Show connection between two nodes", self.show_connection, None, "path",
                          tip="Select two nodes, then trace how information flows between them", menu_path="Analyze")
         self.a_mpe = A_("Most likely explanation…", self.mpe, menu_path="Analyze")
@@ -636,10 +640,13 @@ class MainWindow(QMainWindow):
             app.setStyleSheet(T.stylesheet())
         for w in WINDOWS:
             w.scene.refresh(relayout=True)
-            w.view.viewport().update()
             w._results_changed()
+            # parts that were built with the old colors or the old number of decimals are built again
+            w.inspector.show_selection(*w.inspector.sel, force=True)
             for child in w.findChildren(QWidget):
                 QWidget.update(child)
+            w.scene.update()
+            w.view.viewport().repaint()
         if key != "decimals":
             self.say("Colors changed. A few buttons and frames keep the old color until the program is started again.")
 
@@ -728,7 +735,7 @@ class MainWindow(QMainWindow):
         m.addActions([self.a_add_test, self.a_save_lib, self.a_settings])
 
         m = mb.addMenu("&Analyze")
-        m.addActions([self.a_ask, self.a_sens, self.a_impact, self.a_scen])
+        m.addActions([self.a_ask, self.a_sens, self.a_impact, self.a_scen, self.a_run_tests])
         m.addSeparator()
         m.addActions([self.a_path, self.a_mpe, self.a_time])
         m.addSeparator()
@@ -793,16 +800,19 @@ class MainWindow(QMainWindow):
         tb.addSeparator()
         tb.addActions(self.displays.actions())
         tb.addSeparator()
+        self._worded = [tb.widgetForAction(self.tool_actions[k]) for k in ("chance", "arrow")]
         for a, text in ((self.a_strength, "Strength"), (self.a_bands, "Error bands")):
             tb.addAction(a)
             b = tb.widgetForAction(a)
             b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
             a.setIconText(text)
+            self._worded.append(b)
         tb.addSeparator()
         tb.addAction(self.a_clear_ev)
         b = tb.widgetForAction(self.a_clear_ev)
         b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.a_clear_ev.setIconText("Clear evidence")
+        self._worded.append(b)
         tb.addSeparator()
         tb.addActions([self.a_layout, self.a_fit])
         spacer = QWidget()
@@ -816,11 +826,33 @@ class MainWindow(QMainWindow):
                          f"QToolButton:hover {{ border-color: {T.ACCENT}; }}")
         sb.clicked.connect(self.palette.open_at)
         sb.setMinimumWidth(270)
+        sb.setToolTip("Search nodes and commands (Ctrl+K)")
         tb.addWidget(sb)
         tb.addSeparator()
         tb.addAction(self.a_guide)
         b = tb.widgetForAction(self.a_guide)
         b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self._worded.append(b)
+        self._search_button = sb
+        self._roomy = True
+
+    def _fit_to_width(self):
+        """A narrow window keeps every button: the words beside the icons go (they stay as tool tips), the search
+        box shrinks to its icon and the side panels may be made narrower."""
+        if not hasattr(self, "_roomy"):
+            return
+        w = self.width()
+        roomy = w >= 1180
+        if roomy != self._roomy:
+            self._roomy = roomy
+            style = Qt.ToolButtonStyle.ToolButtonTextBesideIcon if roomy else Qt.ToolButtonStyle.ToolButtonIconOnly
+            for b in self._worded:
+                b.setToolButtonStyle(style)
+            self._search_button.setToolButtonStyle(style)
+            self._search_button.setMinimumWidth(270 if roomy else 0)
+        small = w < 1000
+        self._left_tabs.setMinimumWidth(170 if small else 236)
+        self.inspector.setMinimumWidth(320 if small else 404)
 
     def _build_status(self):
         sb = self.statusBar()
@@ -1051,7 +1083,7 @@ class MainWindow(QMainWindow):
         if getattr(self, "_used_key", None) != key:
             self._used_key, self._used_count = key, sum(1 for a in net.arcs.values() if a.used)
         used = self._used_count
-        self.count_label.setText(f"{len(net.nodes):,} nodes · {used:,} arrows" + (f" · {len(net.arcs) - used:,} reference" if len(net.arcs) != used else ""))
+        self.count_label.setText(f"{len(net.nodes):,} node{'' if len(net.nodes) == 1 else 's'} · {used:,} arrow{'' if used == 1 else 's'}" + (f" · {len(net.arcs) - used:,} reference" if len(net.arcs) != used else ""))
         r = self.doc.results
         if r is None:
             self.method_label.setText("Not calculated")
@@ -1096,6 +1128,10 @@ class MainWindow(QMainWindow):
         if self._closing:
             return
         nodes, arcs, subs, notes = self.scene.selected()
+        if self._rename_edit is not None:
+            key = self.scene.ctx.renaming or ""
+            if not (len(nodes) + len(subs) == 1 and not arcs and (nodes == [key] or ["@" + s for s in subs] == [key])):
+                self._commit_rename()       # the name box belongs to the selected box only
         bundle = self.scene.selected_bundle() if not (nodes or arcs or subs) else None
         if bundle:
             self.inspector.show_bundle(bundle)
@@ -1133,6 +1169,7 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, ev):
         super().resizeEvent(ev)
+        self._fit_to_width()
         QTimer.singleShot(0, self.minimap.place)
 
     def showEvent(self, ev):
@@ -1527,6 +1564,15 @@ class MainWindow(QMainWindow):
         net = self.doc.net
         return (key[1:] not in net.submodels) if key.startswith("@") else (key not in net.nodes)
 
+    def _run_all_tests(self):
+        self.show_panel(self.scenarios)
+        self.scenarios.run_tests()
+
+    def _pressed_on_canvas(self, key: str):
+        """A press anywhere but on the box being renamed closes its name box (what was typed is kept)."""
+        if self._rename_edit is not None and key != self.scene.ctx.renaming:
+            self._commit_rename()
+
     def _commit_rename(self):
         ed = getattr(self, "_rename_edit", None)
         if ed is not None:
@@ -1574,7 +1620,9 @@ class MainWindow(QMainWindow):
             elif len(subs) == 1:
                 self.rename_inline("@" + subs[0])
         elif name == "escape":
-            if self.scene.ctx.highlight_nodes is not None:
+            if self._rename_edit is not None:
+                self._cancel_rename()
+            elif self.scene.ctx.highlight_nodes is not None:
                 self.clear_highlight()
             elif self.scene.tool != "select":
                 self.set_tool("select")

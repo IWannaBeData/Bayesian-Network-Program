@@ -342,7 +342,9 @@ class MiniMap(QWidget):
 
     def _tick(self):
         """The map only earns its space when part of the network is out of sight."""
-        want = self.enabled and self._something_hidden()
+        vp = self.view.viewport().size()
+        room = vp.width() >= 2.5 * self.width() and vp.height() >= 2 * self.height()   # never cover a small canvas
+        want = self.enabled and room and self._something_hidden()
         if want != self.isVisibleTo(self.view):
             self.setVisible(want)
         if want:

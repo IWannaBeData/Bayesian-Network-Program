@@ -84,6 +84,30 @@ def pct(p, digits: int | None = None, short: bool = False, se=None) -> str:
     return f"{v:.{digits}f}%"
 
 
+def tick_pct(t: float) -> str:
+    """The label of a tick on a percentage axis: as short as the tick allows, whatever number of decimals
+    is chosen for results ("50%", "2.5%")."""
+    return ("%.3f" % (t * 100)).rstrip("0").rstrip(".") + "%"
+
+
+def plain(x: float, sig: int = 2) -> str:
+    """A small number written out without an exponent ("0.000024")."""
+    if x != x:
+        return "–"
+    if x == 0:
+        return "0"
+    places = max(0, sig - 1 - int(math.floor(math.log10(abs(x)))))
+    return f"{x:.{places}f}"
+
+
+def points(x: float, sig: int = 3) -> str:
+    """A difference between two percentages, in words: "1 point", "2.5 points"."""
+    s = ("%.*g" % (sig, x)) if abs(x) >= 1e-4 or x == 0 else plain(x, 2)
+    if "e" in s:
+        s = f"{x:.0f}"
+    return f"{s} point" + ("" if s == "1" else "s")
+
+
 def sampled_note(r, nid: str, n) -> str:
     """One line on how well a sampled answer is known, e.g. "≈ sampled: yes is known to within ±4%"."""
     se = getattr(r, "se", {}).get(nid)
@@ -408,7 +432,7 @@ class TornadoChart(ChartWidget):
             p.setPen(QPen(T.qc(T.GRID), 1))
             p.drawLine(QPointF(X(t), top), QPointF(X(t), top + row_h * len(rows)))
             p.setPen(T.qc(T.TEXT_3))
-            p.drawText(QRectF(X(t) - 30, top + row_h * len(rows) + 3, 60, 16), Qt.AlignmentFlag.AlignCenter, pct(t))
+            p.drawText(QRectF(X(t) - 30, top + row_h * len(rows) + 3, 60, 16), Qt.AlignmentFlag.AlignCenter, tick_pct(t))
         for i, (lab, a, b, tip) in enumerate(rows):
             ry = top + i * row_h
             if i == self.selected:
@@ -494,7 +518,7 @@ class WaterfallChart(ChartWidget):
             p.setPen(QPen(T.qc(T.GRID), 1))
             p.drawLine(QPointF(X(t), top), QPointF(X(t), top + row_h * len(self.steps)))
             p.setPen(T.qc(T.TEXT_3))
-            p.drawText(QRectF(X(t) - 30, top + row_h * len(self.steps) + 3, 60, 16), Qt.AlignmentFlag.AlignCenter, pct(t))
+            p.drawText(QRectF(X(t) - 30, top + row_h * len(self.steps) + 3, 60, 16), Qt.AlignmentFlag.AlignCenter, tick_pct(t))
         prev = None
         for i, (lab, v) in enumerate(self.steps):
             ry = top + i * row_h
@@ -564,7 +588,7 @@ class CurveChart(ChartWidget):
             p.setPen(QPen(T.qc(T.GRID), 1))
             p.drawLine(P(0, t), P(1, t))
             p.setPen(T.qc(T.TEXT_3))
-            p.drawText(QRectF(r.left(), P(0, t).y() - 8, 38, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, pct(t))
+            p.drawText(QRectF(r.left(), P(0, t).y() - 8, 38, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, tick_pct(t))
         for t in (0, 0.25, 0.5, 0.75, 1.0):
             p.setPen(T.qc(T.TEXT_3))
             p.drawText(QRectF(P(t, lo).x() - 25, plot.bottom() + 3, 50, 14), Qt.AlignmentFlag.AlignCenter, f"{t:g}")
@@ -626,8 +650,8 @@ class CalibrationChart(ChartWidget):
             p.drawLine(P(0, t), P(1, t))
             p.drawLine(P(t, 0), P(t, 1))
             p.setPen(T.qc(T.TEXT_3))
-            p.drawText(QRectF(r.left(), P(0, t).y() - 8, 38, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, pct(t, 0))
-            p.drawText(QRectF(P(t, 0).x() - 25, plot.bottom() + 3, 50, 14), Qt.AlignmentFlag.AlignCenter, pct(t, 0))
+            p.drawText(QRectF(r.left(), P(0, t).y() - 8, 38, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, tick_pct(t))
+            p.drawText(QRectF(P(t, 0).x() - 25, plot.bottom() + 3, 50, 14), Qt.AlignmentFlag.AlignCenter, tick_pct(t))
         p.setPen(QPen(T.qc(T.TEXT_3), 1, Qt.PenStyle.DashLine))
         p.drawLine(P(0, 0), P(1, 1))
         nmax = max((b["n"] for b in self.bins), default=1)

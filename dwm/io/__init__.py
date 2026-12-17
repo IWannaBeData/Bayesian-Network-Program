@@ -116,6 +116,12 @@ def read_companion(net: Network, path: str) -> str:
         # its spaces and signs replaced: the name as it was typed comes back from the companion file
         if theirs.name and mine.name != theirs.name and _plain(mine.name) in (_plain(theirs.name), _plain(i), ""):
             mine.name = theirs.name
+        # the same goes for the names of its states ("6.5 or more" comes back as "s6_5_or_more")
+        if len(mine.states) == len(theirs.states):
+            for a, b in zip(mine.states, theirs.states):
+                shown = b.label or b.name
+                if (a.label or a.name) != shown and _plain(a.name).endswith(_plain(b.name)) and _plain(b.name):
+                    a.label = shown
     if whole.name and _plain(net.name) in (_plain(whole.name), ""):
         net.name = whole.name
     if not timed and len(both) == len(net.nodes) and not net.submodels:
@@ -134,7 +140,7 @@ def read_companion(net: Network, path: str) -> str:
             continue
         mine = net.arcs.get(key)
         if mine is None:
-            if a.used or (a.child, a.parent) in net.arcs:
+            if a.used:
                 continue                # an arrow in the calculation comes from the imported file only
             try:
                 mine = net.add_arc(a.parent, a.child, used=False)
@@ -154,7 +160,8 @@ def read_companion(net: Network, path: str) -> str:
     if timed:
         return (f"This file holds the network written out step by step. The network with its time settings is in "
                 f"{base}; open that file to work on it.")
-    return f"Names, sections, sources, notes, custom fields, arrow marks and scenarios were read back from {base}."
+    return (f"Names of nodes and states, sections, sources, notes, custom fields, arrow marks, arrows for reference and "
+            f"scenarios were read back from {base}.")
 
 
 def written_out(net: Network) -> tuple[Network, list[str]]:

@@ -422,7 +422,7 @@ def undo_redo_all(env, w, start: dict, where: str, reopened: bool = False):
     opens in an empty window), which starts a new history, so undo cannot go back past it."""
     doc = w.doc
     # Redo goes as far forward as the history reaches: past the present when some steps were just undone.
-    end = (json.loads(zlib.decompress(doc._redo[0][1]).decode("utf-8")) if doc._redo
+    end = (json.loads(json.dumps(doc.snapshot_dict(doc._redo[0][1]), ensure_ascii=False)) if doc._redo
            else json.loads(json.dumps(doc.net.to_dict(), ensure_ascii=False)))
     # The undo list keeps the last 300 steps. Once the oldest have dropped off, its first entry is no longer the
     # network as it was opened, and undoing everything cannot reach the start.

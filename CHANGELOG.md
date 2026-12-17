@@ -4,6 +4,14 @@
 
 After the hands-on test on Windows (same version, 17 December)
 
+- Second hands-on pass: a file for another program (.net, .bif, .dne) now brings back an arrow kept for reference
+  beside its reverse, with its studies, and the names of states as they were typed. A right-click on a node that is not
+  selected opens its menu at once. The name box closes when another box is selected or Esc is pressed on the canvas.
+  Space for moving the view no longer stays held when the window loses focus. A narrow window keeps every toolbar
+  button (icons only), hides the overview map when the canvas is small and lets the side panels go narrower. A change
+  of look repaints at once, the open node page included. Axis labels stay short at any number of decimals; small
+  errors are written out ("0.000024"); "1 node", "1 point". Undoing back to the saved state leaves nothing to save.
+  Analyze > Run all tests. Every built-in example with invented numbers says so in its title.
 - A sampled percentage shows only the digits that are settled and gains one as the run goes on (98%, 98.8%, 98.86%), up
   to the number of decimals chosen under View > Look. A state that no sample has shown yet gets an error of one over
   the number of samples instead of a flat 0.

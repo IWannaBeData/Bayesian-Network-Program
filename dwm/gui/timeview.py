@@ -13,7 +13,7 @@ from ..core import timesteps as TS
 from ..core.engine import Engine
 from ..core.model import CHANCE, ModelError
 from . import theme as T
-from .charts import ChartWidget, _ticks, pct
+from .charts import ChartWidget, _ticks, pct, tick_pct
 from .widgets import Fold, HelpButton, NumberEdit, button, hint, link, natural_key, reading, row
 
 LIST_LIMIT = 3000       # above this many nodes the pickers list only the nodes that change
@@ -65,7 +65,7 @@ class TimeChart(ChartWidget):
             p.setPen(QPen(T.qc(T.GRID), 1))
             p.drawLine(P(0, t), QPointF(plot.right(), P(0, t).y()))
             p.setPen(T.qc(T.TEXT_3))
-            p.drawText(QRectF(r.left(), P(0, t).y() - 8, 42, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, pct(t))
+            p.drawText(QRectF(r.left(), P(0, t).y() - 8, 42, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, tick_pct(t))
         every = max(1, math.ceil(n / max(1, int(plot.width() // 58))))
         p.setPen(T.qc(T.TEXT_3))
         for i in range(0, n, every):

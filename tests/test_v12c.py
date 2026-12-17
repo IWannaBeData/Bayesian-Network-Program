@@ -383,3 +383,158 @@ def test_file_dialogs_start_in_a_real_folder(gui, tmp_path):
     assert start_folder("last_dir") == str(tmp_path)
     st.remove("last_dir")
     st.remove("export_dir")
+
+
+# ---------------------------------------------------------------- second hands-on pass on Windows (17 December)
+
+def test_reference_arrows_and_state_names_come_back_from_other_programs_files(tmp_path):
+    net = examples.sample_web()
+    refs = [k for k, a in net.arcs.items() if not a.used]
+    assert refs, "the health example has an arrow kept for reference only"
+    count = lambda n: sum(len(a.sources) for a in n.arcs.values()) + sum(len(x.sources) for x in n.nodes.values())
+    for ext in (".net", ".bif", ".dne", ".xdsl"):
+        p = str(tmp_path / ("h" + ext))
+        IO.save(net, p)
+        back = IO.load(p)
+        assert set(back.arcs) == set(net.arcs), ext
+        assert [k for k, a in back.arcs.items() if not a.used] == refs, ext
+        assert count(back) == count(net), ext
+        for i, n in net.nodes.items():
+            assert [s.label or s.name for s in back.nodes[i].states] == [s.label or s.name for s in n.states], (ext, i)
+        assert "arrows for reference" in back.import_note
+
+
+def test_right_button_selects_what_is_under_it_before_the_menu(gui):
+    from PySide6.QtCore import Qt
+    w = window(gui, examples.late_delivery())
+    try:
+        nid = next(iter(w.doc.net.nodes))
+        other = [i for i in w.doc.net.nodes if i != nid and w.doc.net.nodes[i].submodel == w.doc.net.nodes[nid].submodel]
+        w.enter_submodel(w.doc.net.nodes[nid].submodel)
+        pump(gui)
+        w.scene.ctx.items[other[0]].setSelected(True)
+        it = w.scene.ctx.items[nid]
+        pos = w.view.mapFromScene(it.sceneBoundingRect().center())
+        QTest.mousePress(w.view.viewport(), Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, pos)
+        pump(gui)
+        assert w.scene.selected()[0] == [nid]
+        assert w.inspector.sel[0] == (nid,)
+        QTest.mouseRelease(w.view.viewport(), Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, pos)
+    finally:
+        w.doc.dirty = False
+        w.close()
+
+
+def test_space_does_not_stay_held_and_the_name_box_closes_with_the_selection(gui):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QFocusEvent
+    from PySide6.QtCore import QEvent
+    w = window(gui, examples.screening_test())
+    try:
+        w.view.setFocus()
+        QTest.keyPress(w.view, Qt.Key.Key_Space)
+        assert w.view._space
+        w.view.focusOutEvent(QFocusEvent(QEvent.Type.FocusOut))
+        assert not w.view._space
+        a, b = list(w.doc.net.nodes)[:2]
+        w.scene.clearSelection()
+        w.scene.ctx.items[a].setSelected(True)
+        w.rename_inline(a)
+        pump(gui)
+        assert w._rename_edit is not None
+        w.scene.clearSelection()
+        w.scene.ctx.items[b].setSelected(True)
+        pump(gui)
+        assert w._rename_edit is None and not w.scene.ctx.renaming
+        w.rename_inline(b)
+        pump(gui)
+        w.key_action("escape")
+        pump(gui)
+        assert w._rename_edit is None
+        assert w.scene.selected()[0] == [b]          # Escape closed the name box first, the selection stays
+        w.rename_inline(b)
+        pump(gui)
+        w._pressed_on_canvas("")
+        assert w._rename_edit is None
+    finally:
+        w.doc.dirty = False
+        w.close()
+
+
+def test_undo_back_to_the_saved_state_leaves_nothing_to_save(gui, tmp_path):
+    w = window(gui, examples.screening_test())
+    try:
+        p = str(tmp_path / "t.dwm")
+        IO.save(w.doc.net, p)
+        w.doc.path = p
+        w.doc.mark_saved()
+        nid = next(iter(w.doc.net.nodes))
+        w.doc.rename_node(nid, "Another name")
+        assert w.doc.dirty
+        w.doc.undo()
+        assert not w.doc.dirty
+        w.doc.redo()
+        assert w.doc.dirty
+    finally:
+        w.doc.dirty = False
+        w.close()
+
+
+def test_axis_ticks_small_numbers_and_one_point_read_well(gui):
+    from dwm.gui import charts as CH
+    CH.set_decimals(3)
+    try:
+        assert CH.tick_pct(1.0) == "100%" and CH.tick_pct(0.025) == "2.5%" and CH.tick_pct(0) == "0%"
+    finally:
+        CH.set_decimals(1)
+    assert CH.plain(2.4e-05) == "0.000024" and "e" not in CH.plain(7.1e-07)
+    assert CH.points(1.0) == "1 point" and CH.points(2.5) == "2.5 points"
+    w = window(gui)
+    try:
+        w.doc.net.add_node("a", "A", states=["yes", "no"], cpt=[0.5, 0.5])
+        w.doc.commit("Add", "structure")
+        pump(gui)
+        assert w.count_label.text().startswith("1 node ·")
+    finally:
+        w.doc.dirty = False
+        w.close()
+
+
+def test_a_narrow_window_keeps_every_toolbar_button_and_hides_the_overview_map(gui):
+    from PySide6.QtCore import Qt
+    w = window(gui, examples.sample_web())
+    try:
+        assert w._roomy and w._search_button.minimumWidth() == 270
+        w.resize(900, 700)
+        pump(gui, 30, 60)
+        assert not w._roomy
+        assert all(b.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonIconOnly for b in w._worded)
+        assert w._search_button.minimumWidth() == 0
+        if w.view.viewport().width() < 2.5 * w.minimap.width():
+            assert not w.minimap.isVisibleTo(w.view)
+        w.resize(1400, 900)
+        pump(gui, 30, 60)
+        assert w._roomy and all(b.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonTextBesideIcon for b in w._worded)
+        assert any(c[0] == "Run all tests" or getattr(c, "name", "") == "Run all tests" or "Run all tests" in str(c)
+                   for c in w.commands())
+    finally:
+        w.doc.dirty = False
+        w.close()
+
+
+def test_a_look_change_rebuilds_the_node_page_and_table_bars_follow_the_accent(gui):
+    from dwm.gui import theme as T
+    w = window(gui, examples.screening_test())
+    try:
+        nid = list(w.doc.net.nodes)[-1]
+        w.scene.ctx.items[nid].setSelected(True)
+        pump(gui)
+        before = w.inspector.page
+        w.set_look("look_accent", "teal")
+        pump(gui)
+        assert w.inspector.page is not before and w.inspector.sel[0] == (nid,)
+        assert T.BAR == T.ACCENTS["teal"][4]
+    finally:
+        w.set_look("look_accent", "blue")
+        w.doc.dirty = False
+        w.close()

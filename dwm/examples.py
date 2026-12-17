@@ -244,7 +244,7 @@ def late_delivery() -> Network:
 
 def screening_test() -> Network:
     """A condition and a test for it, defined by sensitivity and specificity."""
-    net = Network("A test and a condition")
+    net = Network("A test and a condition (made-up numbers)")
     net.description = ("The smallest useful network. A condition with 2% prevalence and a test with 90% sensitivity "
                        "and 95% specificity. Click “positive” to see how likely the condition is after a positive test.")
     d = net.add_node("condition", "Condition", states=["present", "absent"], cpt=[0.02, 0.98], x=300, y=120)
@@ -259,7 +259,7 @@ def screening_test() -> Network:
 
 
 def noisy_example() -> Network:
-    net = Network("Independent causes (noisy-OR)")
+    net = Network("Independent causes, noisy-OR (made-up numbers)")
     net.description = "An alarm can be set off by smoke or by steam, each on its own. Three numbers describe it."
     net.add_node("smoke", "Smoke", cpt=[0.1, 0.9], x=160, y=100)
     net.add_node("steam", "Steam", cpt=[0.08, 0.92], x=460, y=100)
@@ -272,7 +272,7 @@ def noisy_example() -> Network:
 
 
 def effects_example() -> Network:
-    net = Network("Risk factors (odds ratios)")
+    net = Network("Risk factors, odds ratios (made-up numbers)")
     net.description = "A baseline risk and one reported odds ratio per risk factor. Made-up numbers."
     net.add_node("worn_part", "Worn part", cpt=[0.1, 0.9], x=160, y=100)
     net.add_node("overheating", "Overheating", cpt=[0.3, 0.7], x=460, y=100)
@@ -287,7 +287,7 @@ def effects_example() -> Network:
 
 
 def decision_example() -> Network:
-    net = Network("Repair or wait")
+    net = Network("Repair or wait (made-up numbers)")
     net.description = ("A decision with a utility. Repairing costs 10 and removes the harm of the fault; "
                        "a fault left alone costs 100. Enter the inspection result and watch the best option change.")
     net.add_node("fault", "Fault", states=["present", "absent"], cpt=[0.3, 0.7], x=160, y=100)

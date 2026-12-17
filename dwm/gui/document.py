@@ -352,13 +352,15 @@ class Document(QObject):
 
     def _after_history(self):
         self._last_commit = ("", 0.0)
-        self.dirty = True
+        # back at the state that was saved or opened, there is nothing to save
+        self.dirty = self._undo[-1][1] is not getattr(self, "_saved_snap", None)
         self.titleChanged.emit()
         self.changed.emit("all", None)
         self.recompute()
 
     def mark_saved(self):
         self.dirty = False
+        self._saved_snap = self._undo[-1][1] if self._undo else None
         self.titleChanged.emit()
 
     # ------------------------------------------------------------ results
@@ -713,6 +715,7 @@ class Document(QObject):
         self._baseline_key = self._infl_key = self._bands_key = None
         self.show_bands = bool(net.settings.get("show_bands", False))
         self._undo = [("Open", self._snapshot())]
+        self._saved_snap = self._undo[0][1] if path else None
         self._redo = []
         self._last_commit = ("", 0.0)
         self.loaded.emit()

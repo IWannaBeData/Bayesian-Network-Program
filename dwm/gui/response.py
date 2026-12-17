@@ -12,7 +12,7 @@ from ..core import analysis as A
 from ..core import definitions as D
 from ..core.model import CHANCE, DEF_EXPR, ModelError
 from . import theme as T
-from .charts import ChartWidget, _ticks, num, pct
+from .charts import ChartWidget, _ticks, num, pct, points, tick_pct
 from .widgets import HelpButton, NumberEdit, beep, fmt, heading, hint, reading, row
 
 
@@ -76,7 +76,7 @@ class ResponseChart(ChartWidget):
             p.drawLine(QPointF(plot.left(), Y(t)), QPointF(plot.right(), Y(t)))
             p.setPen(T.qc(T.TEXT_3))
             p.drawText(QRectF(r.left(), Y(t) - 8, 40, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-                       pct(t, 0 if hi > 0.2 else 1) if self.prob else num(t))
+                       tick_pct(t) if self.prob else num(t))
         # x labels: thin them out when they would collide
         widest = max(fm.horizontalAdvance(n) for n in self.x_names) + 8
         room = (plot.width() / max(1, len(self.x_names)))
@@ -199,7 +199,7 @@ class ResponsePanel(QWidget):
         if max(vals) - min(vals) < 1e-9:
             self.text.setText(f"{p.name} makes no difference here: {what} is {show_v(a)} at every one of its states.")
         elif len(vals) == 2:
-            change = f"{fmt(abs(a - b) * 100, 3)} points" if (n.n == 2 or exp is None) else num(abs(a - b), 3)
+            change = points(abs(a - b) * 100) if (n.n == 2 or exp is None) else num(abs(a - b), 3)
             self.text.setText(f"With {p.name} = {names[0]}, {what} is {show_v(a)}. With {names[1]} it is {show_v(b)}: "
                               f"{change} {'higher' if a > b else 'lower' if a < b else 'apart'} with {names[0]}.")
         else:

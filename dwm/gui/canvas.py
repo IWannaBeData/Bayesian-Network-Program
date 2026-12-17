@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QFrame, QGraphicsItem, QGraphicsScene, QGraphicsT
 
 from ..core.model import CHANCE, DECISION, UTILITY, Arc, ModelError, Network, Node, Submodel, TextBox
 from . import theme as T
-from .charts import paint_pie, pct, num
+from .charts import paint_pie, pct, num, plain
 from .document import CLIP_MIME, Document
 
 NODE_W = 178.0
@@ -545,7 +545,7 @@ class NodeItem(BoxItem):
                 se = self.ctx.doc.se(self.nid)
                 tip += f": {pct(float(marg[row]), 2, se=float(se[row]) if se is not None else None)}"
                 if se is not None and float(se[row]) > 0:
-                    tip += f" ± {float(se[row]) * 100:.2g} points (sampled, still settling)"
+                    tip += f" ± {plain(float(se[row]) * 100)} points (sampled)"
             base = self.ctx.doc.baseline(self.nid)
             if base is not None:
                 tip += f"\nBefore evidence: {pct(float(base[row]), 2)}"
@@ -1167,6 +1167,7 @@ class CanvasView(QGraphicsView):
     files_dropped = Signal(list, object, object)     # paths, node id or None, scene pos
     key_action = Signal(str)
     resized = Signal()
+    pressed = Signal(str)                # a mouse button went down; the key of the box under it, or ""
 
     def __init__(self, scene: CanvasScene, parent=None):
         super().__init__(scene, parent)
@@ -1243,6 +1244,16 @@ class CanvasView(QGraphicsView):
 
     def mousePressEvent(self, ev):
         left = ev.button() == Qt.MouseButton.LeftButton
+        under = next((i for i in self.items(ev.position().toPoint()) if isinstance(i, (BoxItem, ArcItem, NoteItem))), None)
+        self.pressed.emit(under.key() if isinstance(under, BoxItem) else "")
+        if ev.button() == Qt.MouseButton.RightButton:
+            # The menu belongs to what is under the pointer: it is selected here, when the button goes down, so the
+            # menu that follows (on some systems only when the button comes up) finds everything settled.
+            if under is not None and not under.isSelected():
+                self.scene().clearSelection()
+                under.setSelected(True)
+            ev.accept()
+            return
         boxing = ev.modifiers() & (Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.ControlModifier)
         if ev.button() == Qt.MouseButton.MiddleButton or (left and self._space) or (left and not boxing and self._on_background(ev)):
             # Dragging the background moves the view; Shift- or Ctrl-drag draws a box to select several nodes.
@@ -1308,6 +1319,13 @@ class CanvasView(QGraphicsView):
                 self.key_action.emit(letters[k])
                 return
         super().keyPressEvent(ev)
+
+    def focusOutEvent(self, ev):
+        # Space held for moving the view must not stay "held" when the key comes up somewhere else
+        if self._space:
+            self._space = False
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+        super().focusOutEvent(ev)
 
     def keyReleaseEvent(self, ev):
         if ev.key() == Qt.Key.Key_Space and not ev.isAutoRepeat():

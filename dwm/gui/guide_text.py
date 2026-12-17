@@ -454,7 +454,7 @@ TOPICS = [
      "<p><b>Several studies, one node.</b> A node’s Sources tab lists the studies about the node itself and then, under a heading "
      "for each arrow that touches it, the studies about that link. So everything known about a node is in one place, while each "
      "arrow still holds only what belongs between its two nodes.</p>"
-     "<p><b>One study, several places.</b> When you add or edit a source, the list <b>This study is about</b> lets you tick this "
+     "<p><b>One study, several places.</b> When you add or edit a source on a node's Sources tab, the part <b>This study is about</b> lets you tick this "
      "node, any of its arrows, or another node. The study is filed in each place you tick, and each card then says "
      "<i>Same paper in N other places</i>; click that to see them and jump there.</p>"
      "<p>Sources are information. They do not change the calculation unless you use their numbers in the node’s definition. "
