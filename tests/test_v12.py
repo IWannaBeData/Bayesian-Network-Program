@@ -289,9 +289,8 @@ def test_large_network_is_calculated_in_the_background(app, heavy, tmp_path):
         from dwm import io as IO
         net2 = IO.load(path)
         assert net2.kept and "results" in net2.kept
-        w2 = MainWindow(net2)
+        w2 = MainWindow(net2, path)       # as File > Open does from a window that already holds a network
         try:
-            w2.doc.load(net2, path)
             assert not w2.doc.calculating()
             assert w2.doc.results is not None and len(w2.doc.results.marginals) == 1200
             assert np.allclose(w2.doc.results["n9"], doc.results["n9"])

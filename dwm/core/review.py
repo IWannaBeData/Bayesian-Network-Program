@@ -7,7 +7,8 @@ import re
 from .model import CHANCE, Case, ModelError, Network, unique_id
 
 RATIO_MEASURES = ("OR", "RR", "HR")
-DEFAULT_TOLERANCE = 0.005           # half a percentage point
+DEFAULT_TOLERANCE = 0.005     # half a percentage point
+ROUNDING = 1e-9               # an answer this close to the limit counts as on it
 
 
 # ------------------------------------------------------------------ the arrow button
@@ -188,12 +189,17 @@ def check_case(net: Network, case: Case, engine=None) -> list[dict]:
             se = float(res.se[n.id][i]) if n.id in res.se and n.id not in res.exact_ids else 0.0
             row["got"], row["se"] = got, se
             diff = abs(got - row["value"])
-            if diff <= row["tol"] + 1e-12:
-                row["ok"] = True if diff + 2 * se <= row["tol"] + 1e-12 or se == 0 else None
+            if diff <= row["tol"] + ROUNDING:
+                row["ok"] = True if diff + 2 * se <= row["tol"] + ROUNDING or se == 0 else None
             else:
-                row["ok"] = False if diff - 2 * se > row["tol"] or se == 0 else None
+                row["ok"] = False if diff - 2 * se > row["tol"] + ROUNDING or se == 0 else None
             if row["ok"] is None:
                 row["why"] = "sampled answer too rough to tell"
+            elif getattr(case, "lost", None):
+                if row["ok"]:
+                    row["ok"] = None        # right, but for another question than the one the answer was written for
+                row["why"] = ("the scenario lost a finding when its node was deleted (" + ", ".join(case.lost)
+                              + "); open Expected… and confirm the answers for the scenario as it is now")
         out.append(row)
     return out
 
@@ -212,5 +218,5 @@ def expect_from_result(net: Network, result, node_ids, tol: float = DEFAULT_TOLE
         m = result.marginals.get(nid) if result is not None else None
         if n is None or m is None or not n.states:
             continue
-        out.append({"node": nid, "state": n.states[0].name, "value": round(float(m[0]), 6), "tol": tol})
+        out.append({"node": nid, "state": n.states[0].name, "value": float(m[0]), "tol": tol})
     return out

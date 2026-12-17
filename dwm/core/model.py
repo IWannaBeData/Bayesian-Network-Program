@@ -577,18 +577,24 @@ class Case:
     uid: str = field(default_factory=new_uid)
     # the answers this scenario should give: [{"node": id, "state": name, "value": chance 0-1, "tol": allowed difference}]
     expect: list = field(default_factory=list)
+    # findings this scenario lost because their node was deleted ("Heavy traffic = yes"): with expected answers
+    # the scenario then asks another question than the one the answers were written for
+    lost: list = field(default_factory=list)
 
     def to_dict(self):
         d = {"uid": self.uid, "name": self.name, "evidence": _clean(self.evidence), "notes": self.notes,
              "color": self.color}
         if self.expect:
             d["expect"] = _clean(self.expect)
+        if self.lost:
+            d["lost"] = [str(x) for x in self.lost]
         return d
 
     @classmethod
     def from_dict(cls, d):
         return cls(d.get("name", "Scenario"), dict(d.get("evidence", {})), d.get("notes", ""), d.get("color", ""),
-                   d.get("uid") or new_uid(), [dict(e) for e in d.get("expect", []) if isinstance(e, dict)])
+                   d.get("uid") or new_uid(), [dict(e) for e in d.get("expect", []) if isinstance(e, dict)],
+                   [str(x) for x in d.get("lost", [])])
 
 
 # ---------------------------------------------------------------- network
@@ -784,6 +790,7 @@ class Network(Info):
     def remove_node(self, id: str):
         if id not in self.nodes:
             raise KeyError(id)
+        gone_name = self.nodes[id].name or id
         for c in list(self.children(id)):
             self.remove_arc(id, c)
         for k in [k for k in self.arcs if id in k]:
@@ -791,8 +798,10 @@ class Network(Info):
         del self.nodes[id]
         self.evidence.pop(id, None)
         for c in self.cases:
-            c.evidence.pop(id, None)
+            e = c.evidence.pop(id, None)
             if c.expect:
+                if e is not None:
+                    c.lost.append(f"{gone_name} = {e.get('state', 'an uncertain finding')}")
                 c.expect = [e for e in c.expect if e.get("node") != id]
         for m in self.nodes.values():
             if m.later_of == id:

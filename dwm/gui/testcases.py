@@ -36,6 +36,22 @@ def _item(text, right=False, color=None, tip=""):
     return it
 
 
+def points(text):
+    """The allowed difference as typed, in percentage points ("0.5", "0.5%", "0.5 points") -> a share (0.005), or None."""
+    t = str(text or "").lower().replace("±", "").replace("%", "").replace("points", "").replace("point", "")
+    t = t.replace("pts", "").replace(",", ".").strip()
+    try:
+        v = float(t)
+    except ValueError:
+        return None
+    return v / 100.0 if 0 <= v <= 100 else None
+
+
+def points_text(tol) -> str:
+    v = float(tol) * 100
+    return f"{v:.4g} point{'' if abs(v - 1) < 1e-12 else 's'}"
+
+
 def verdict(ok) -> tuple[str, str]:
     """(word, colour) for a comparison: passed, failed or cannot tell."""
     if ok is True:
@@ -72,24 +88,33 @@ class ExpectDialog(QDialog):
         self.state = QComboBox()
         self.value = NumberEdit(True, "chance", 80)
         self.value.setToolTip("The chance this state should have: 0.25 or 25%")
-        self.tol = NumberEdit(True, "± allowed", 80)
-        self.tol.setToolTip("How far the answer may be from it and still pass: 0.005 or 0.5%")
-        self.tol.set_value(R.DEFAULT_TOLERANCE, 4)
+        self.tol = NumberEdit(False, "points", 70)
+        self.tol.setToolTip("How far the answer may be from it and still pass, in percentage points.\n"
+                            "With 0.5, an expected 12.2% passes anywhere from 11.7% to 12.7%.")
+        self.tol.set_value(R.DEFAULT_TOLERANCE * 100, 4)
         lay.addWidget(row(self.node, QLabel("is"), self.state, None))
-        lay.addWidget(row(QLabel("with chance"), self.value, QLabel("± allowed"), self.tol, button("Add", self._add), None))
+        lay.addWidget(row(QLabel("with chance"), self.value, QLabel("±"), self.tol, QLabel("percentage points allowed"),
+                          button("Add", self._add), None))
         lay.addWidget(row(link("Fill in from the model as it is now", self._from_now,
                                "Adds the targets and watched nodes with the answers the model gives today for this scenario.\n"
                                "Do this once you trust the answers; the test then guards them."),
                           link("Remove the selected row", self._remove), None, spacing=14))
         self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(["Node", "State", "Expected", "± allowed", "Now", ""])
+        self.lost = None
+        if case.lost and case.expect:
+            self.lost = hint("This scenario lost a finding when its node was deleted: " + ", ".join(case.lost)
+                             + ". Check that the answers below are still what you expect for the scenario as it is "
+                             "now, then press OK to confirm them.")
+            lay.addWidget(self.lost)
         self.table.verticalHeader().hide()
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.table.itemChanged.connect(self._edited)
         lay.addWidget(self.table, 1)
-        lay.addWidget(hint("Double-click an expected chance or its allowance to change it. Chances can be typed as 0.25 or 25%."))
+        lay.addWidget(hint("Double-click an expected chance or its allowance to change it. Chances can be typed as 0.25 or 25%; "
+                           "the allowance is in percentage points (0.5 means half a point either way)."))
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
@@ -120,7 +145,7 @@ class ExpectDialog(QDialog):
             self.table.setItem(i, 0, _item(n.name if n is not None else f"{e.get('node')} (gone)"))
             self.table.setItem(i, 1, _item(e.get("state", "")))
             for c, key in ((2, "value"), (3, "tol")):
-                it = QTableWidgetItem(pct(float(e.get(key, 0.0)), 4) if key == "value" else f"{float(e.get(key, 0.0)) * 100:.4g}%")
+                it = QTableWidgetItem(pct(float(e.get(key, 0.0)), 4) if key == "value" else points_text(e.get(key, 0.0)))
                 it.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 self.table.setItem(i, c, it)
             word, col = verdict(res.get("ok"))
@@ -132,12 +157,15 @@ class ExpectDialog(QDialog):
         r_, c = it.row(), it.column()
         if c not in (2, 3) or not (0 <= r_ < len(self.rows)):
             return
-        try:
-            v = parse_number(it.text())
-        except (ValueError, TypeError):
-            v = None
-        if v is not None and "%" not in it.text() and v > 1:
-            v = v / 100.0                   # 25 typed for 25%
+        if c == 3:
+            v = points(it.text())
+        else:
+            try:
+                v = parse_number(it.text())
+            except (ValueError, TypeError):
+                v = None
+            if v is not None and "%" not in it.text() and v > 1:
+                v = v / 100.0               # 25 typed for 25%
         if v is not None and 0 <= v <= 1:
             self.rows[r_]["value" if c == 2 else "tol"] = float(v)
         self._fill()
@@ -148,10 +176,10 @@ class ExpectDialog(QDialog):
         if not nid or state is None or v is None or not (0 <= v <= 1):
             self.value.setFocus()
             return
-        tol = self.tol.value()
+        tol = points(self.tol.text())
         self.rows = [e for e in self.rows if not (e.get("node") == nid and e.get("state") == state)]
         self.rows.append({"node": nid, "state": state, "value": float(v),
-                          "tol": float(tol) if tol is not None and 0 <= tol <= 1 else R.DEFAULT_TOLERANCE})
+                          "tol": float(tol) if tol is not None else R.DEFAULT_TOLERANCE})
         self.value.set_value(None)
         self._fill()
 
@@ -217,7 +245,7 @@ class TestRunDialog(QDialog):
             t.setItem(i, 0, _item(c.name))
             t.setItem(i, 1, _item(n.name if n is not None else str(r["node"])))
             t.setItem(i, 2, _item(r["state"]))
-            t.setItem(i, 3, _item(f"{pct(r['value'], 4)} ± {r['tol'] * 100:.3g}", True))
+            t.setItem(i, 3, _item(f"{pct(r['value'], 4)} ± {points_text(r['tol'])}", True))
             t.setItem(i, 4, _item(pct(r["got"], 4) if r["got"] is not None else "", True))
             t.setItem(i, 5, _item(f"{(r['got'] - r['value']) * 100:+.3f} points" if r["got"] is not None else "", True))
             t.setItem(i, 6, _item(word + (f": {r['why']}" if r["why"] else ""), color=col))

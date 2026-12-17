@@ -425,12 +425,14 @@ TOPICS = [
     ("testcases", "Asking questions", "Test cases: scenarios with expected answers",
      "Write down what a scenario should give, and let the app tell you when a change breaks it.",
      "<p>A scenario becomes a test case when you add <b>expected answers</b> to it: for chosen nodes, the chance a state "
-     "should have with the scenario's findings entered, and how far off it may be (± allowed). <b>Run all tests</b> runs every "
-     "such scenario and marks it ✓ (all pass), ✗ (one fails) or ? (a sampled answer too rough to tell).</p>"
+     "should have with the scenario's findings entered, and how far off it may be (± allowed, in percentage points). "
+     "<b>Run all tests</b> runs every such scenario and marks it ✓ (all pass), ✗ (one fails) or ? (cannot tell: a sampled "
+     "answer is too rough, or the scenario lost a finding because its node was deleted). The marks are cleared as soon as "
+     "the model changes, so a ✓ always belongs to the model you are looking at.</p>"
      "<p>Use them two ways: put in answers you know from elsewhere (a published figure, a hand calculation) to check the model, "
      "or freeze today's answers once you trust them so a later edit cannot change them unnoticed.</p>"
      + ex("In the Late delivery example save the scenario <i>Heavy traffic = yes</i> and expect <i>Late delivery = yes</i> "
-          "at 12.2% ± 0.5. The test passes. Now change the odds ratio of heavy traffic from 3.2 to 4: the model gives 14.7%, "
+          "at 12.2% ± 0.5 points (type 0.5 in the allowance box: anything from 11.7% to 12.7% passes). The test passes. Now change the odds ratio of heavy traffic from 3.2 to 4: the model gives 14.7%, "
           "the test fails by +2.5 points, and the list shows ✗ next to the scenario.")
      + here("<b>Scenarios</b> panel: select a scenario, click <b>Expected…</b>, add rows or <b>Fill in from the model as it is "
             "now</b>. <b>Run all tests</b> is at the top of the panel. Expected answers travel with the file and the Excel workbook."),

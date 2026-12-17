@@ -736,6 +736,8 @@ class ScenariosPanel(Panel):
             text = f"{c.name}   ({len(c.evidence)} finding{'s' if len(c.evidence) != 1 else ''}"
             if c.expect:
                 text += f", {len(c.expect)} expected"
+            if c.expect and c.lost:
+                text += ", a finding was deleted"
             text += ")"
             if c.expect and c.uid in self.test_marks:
                 text = self.test_marks[c.uid] + "  " + text
@@ -798,6 +800,13 @@ class ScenariosPanel(Panel):
         c.evidence = copy.deepcopy(self.doc.net.evidence)
         self.doc.commit("Update scenario", "info")
 
+    def _changed(self, kind, origin):
+        if kind in ("structure", "params", "all") and self.test_marks:
+            # the model is no longer the one the tests were run on: their marks say nothing now
+            self.test_marks = {}
+            self.structure_changed()
+        super()._changed(kind, origin)
+
     def expected(self, uid):
         c = self._case(uid)
         if c is None:
@@ -806,8 +815,9 @@ class ScenariosPanel(Panel):
         dlg = ExpectDialog(self.doc, c, self)
         if run_dialog(dlg) == QDialog.DialogCode.Accepted:
             rows = dlg.result_rows()
-            if rows != c.expect:
+            if rows != c.expect or c.lost:
                 c.expect = rows
+                c.lost = []                 # looked at and confirmed: the scenario is a test case again
                 self.test_marks.pop(c.uid, None)
                 self.doc.commit("Expected answers", "info")
 

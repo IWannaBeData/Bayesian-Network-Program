@@ -99,7 +99,7 @@ def test_time_step_rules_are_checked():
     with pytest.raises(ModelError):
         TS.unroll(net)
     net.remove_arc(new, "other")
-    net.rename_state(new, 0, "worn")
+    net.nodes[new].states[0].name = "worn"         # (renaming through the model keeps the two alike)
     assert any("same states" in msg for _nid, msg in TS.problems(net))
     # removing the node frees its copy; renaming keeps the tie
     net2, new2 = worn_part()
@@ -892,3 +892,56 @@ def test_findings_the_steps_cannot_use_are_named():
     assert TS.plural(1, "step") == "1 step" and TS.plural(3, "step") == "3 steps"
     u, _ = TS.unroll(net, steps=1)
     assert u.name.endswith("(1 step)")
+
+
+def test_frozen_answers_pass_with_no_allowance_and_a_deleted_finding_is_not_passed_over():
+    net = examples.late_delivery()
+    ids = [i for i, n in net.nodes.items() if n.kind == "chance"]
+    ev_node, other = ids[0], ids[1]
+    target = next(i for i in ids if i not in (ev_node, other) and (ev_node in net.nodes[i].parents or True))
+    ev = {ev_node: {"state": net.nodes[ev_node].states[0].name}, other: {"state": net.nodes[other].states[0].name}}
+    res = net.engine().infer(ev)
+    rows = R.expect_from_result(net, res, [target], tol=0.0)
+    case = Case("frozen", dict(ev), expect=rows)
+    net.cases.append(case)
+    assert [r["ok"] for r in R.check_case(net, case)] == [True]          # used to fail: the answer was rounded
+    name = net.nodes[other].name
+    net.remove_node(other)
+    assert case.lost and name in case.lost[0]
+    out = R.check_case(net, case)
+    assert all(r["ok"] is not True for r in out) and "lost a finding" in " ".join(r["why"] for r in out)
+    back = Network.from_dict(net.to_dict())
+    assert back.cases[0].lost == case.lost
+
+
+def test_the_allowance_is_typed_in_percentage_points(app):
+    from dwm.gui.testcases import points, points_text
+    assert points("0.5") == pytest.approx(0.005)
+    assert points("0.5%") == pytest.approx(0.005) and points("± 2 points") == pytest.approx(0.02)
+    assert points("abc") is None and points("250") is None
+    assert points_text(0.005) == "0.5 points" and points_text(0.01) == "1 point"
+
+
+def test_test_marks_go_when_the_model_changes(app):
+    from dwm.gui.mainwindow import MainWindow
+    w = MainWindow(examples.late_delivery())
+    try:
+        net = w.doc.net
+        ids = [i for i, n in net.nodes.items() if n.kind == "chance"]
+        ev = {ids[0]: {"state": net.nodes[ids[0]].states[0].name}}
+        res = net.engine().infer(ev)
+        net.cases.append(Case("guard", dict(ev), expect=R.expect_from_result(net, res, [ids[-1]])))
+        w.doc.commit("Add scenario", "info")
+        panel = w.scenarios
+        panel.run_tests(show=False)
+        assert list(panel.test_marks.values()) == ["✓"]
+        w.doc.commit("Edit description", "info")
+        assert panel.test_marks                      # nothing that changes an answer
+        node = net.nodes[ids[-1]]
+        net.touch_params(node)
+        w.doc.commit("Change a number", "params")
+        assert not panel.test_marks
+    finally:
+        w.doc.dirty = False
+        w.doc.shutdown()
+        w.close()
