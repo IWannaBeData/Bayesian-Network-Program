@@ -516,6 +516,79 @@ def fmt(v, digits: int = 4) -> str:
     return s
 
 
+class Fold(QWidget):
+    """A section that opens and closes when its title is clicked. Closed, it shows one line saying
+    what is inside, so a long form stays short until a part of it is wanted."""
+    toggled = Signal(bool)
+
+    def __init__(self, title: str, open_: bool = True, topic: str | None = None, extra: list | None = None,
+                 summary=None, parent=None):
+        super().__init__(parent)
+        self._summary = summary             # callable -> text shown while closed
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.setSpacing(4)
+        self.button = QToolButton()
+        self.button.setText(title)
+        self.button.setCheckable(True)
+        self.button.setChecked(open_)
+        self.button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.button.setArrowType(Qt.ArrowType.DownArrow if open_ else Qt.ArrowType.RightArrow)
+        self.button.setAutoRaise(True)
+        self.button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.button.setStyleSheet(f"QToolButton {{ border: none; background: transparent; font-weight: 600; "
+                                  f"color: {T.TEXT}; padding: 3px 2px; }}")
+        self.button.setToolTip("Click to open or close this part")
+        self.button.toggled.connect(self.set_open)
+        head.addWidget(self.button)
+        if topic:
+            head.addWidget(HelpButton(topic))
+        self.summary = ElidedLabel("")
+        self.summary.setProperty("role", "hint")
+        self.summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        head.addWidget(self.summary, 1)
+        for e in extra or []:
+            head.addWidget(e)
+        lay.addLayout(head)
+        self.content = QWidget()
+        self.body = QVBoxLayout(self.content)
+        self.body.setContentsMargins(18, 0, 0, 4)
+        self.body.setSpacing(6)
+        lay.addWidget(self.content)
+        self.content.setVisible(open_)
+        self.refresh_summary()
+
+    def is_open(self) -> bool:
+        return self.button.isChecked()
+
+    def set_open(self, on: bool):
+        on = bool(on)
+        if self.button.isChecked() != on:
+            self.button.blockSignals(True)
+            self.button.setChecked(on)
+            self.button.blockSignals(False)
+        self.button.setArrowType(Qt.ArrowType.DownArrow if on else Qt.ArrowType.RightArrow)
+        self.content.setVisible(on)
+        self.refresh_summary()
+        self.toggled.emit(on)
+
+    def refresh_summary(self):
+        text = ""
+        if not self.is_open() and self._summary is not None:
+            try:
+                text = self._summary() or ""
+            except Exception:       # noqa: BLE001
+                text = ""
+        self.summary.setText(text)
+
+    def add(self, w):
+        self.body.addWidget(w)
+        return w
+
+
 class Card(QFrame):
     def __init__(self, parent=None, padding: int = 10, spacing: int = 6):
         super().__init__(parent)

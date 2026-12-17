@@ -28,6 +28,9 @@ DEF_TABLE, DEF_NOISY, DEF_EFFECTS, DEF_EXPR = "table", "noisy", "effects", "expr
 STATUSES = ["", "draft", "needs review", "verified"]
 RELATIONS = ["", "causes", "raises the chance of", "lowers the chance of", "is a sign of", "is measured by",
              "is associated with", "is a kind of", "is part of", "comes before", "depends on"]
+SETTINGS = ["", "General population", "Whole-population statistic", "Primary care", "Hospital",
+            "Disease registry", "Trial", "Other"]      # where the people (or things) in a study came from
+CONFOUNDING = ["", "none", "possible"]                 # the arrow button: could something else explain this link?
 MEASURES = ["", "Prevalence", "Incidence", "OR", "RR", "HR", "Sensitivity", "Specificity",
             "LR+", "LR-", "PPV", "NPV", "Risk difference", "Correlation", "Other"]
 
@@ -107,6 +110,7 @@ class Source:
     population: str = ""
     n: str = ""
     followup: str = ""
+    setting: str = ""       # where the study's cases came from (see SETTINGS); free text is kept as typed
     location: str = ""      # where in the paper (table / figure / page)
     quote: str = ""         # verbatim excerpt
     notes: str = ""
@@ -116,7 +120,7 @@ class Source:
 
     FIELDS = ["uid", "citation", "paper_id", "doi", "pmid", "url", "year", "study_type", "measure",
               "value", "ci_low", "ci_high", "p_value", "adjustment", "comparator", "population", "n",
-              "followup", "location", "quote", "notes", "used", "row_id", "figures"]
+              "followup", "setting", "location", "quote", "notes", "used", "row_id", "figures"]
 
     def to_dict(self):
         d = {}

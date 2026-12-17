@@ -15,11 +15,11 @@ from PySide6.QtGui import QColor, QCursor, QDesktopServices, QGuiApplication, QI
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
                                QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListView,
                                QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QRadioButton, QScrollArea, QSizePolicy,
-                               QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                               QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
-from ..core.model import MEASURES, STATUSES, Attachment, ModelError, Source, file_type, new_uid
+from ..core.model import MEASURES, SETTINGS, STATUSES, Attachment, ModelError, Source, file_type, new_uid
 from . import theme as T
-from .widgets import (Card, ElidedLabel, FlowLayout, HelpButton, TagBar, ask_text, button, clear_layout, heading, hint,
+from .widgets import (Card, ElidedLabel, FlowLayout, Fold, HelpButton, TagBar, ask_text, button, clear_layout, heading, hint,
                       link, natural_key, row, run_dialog, tool)
 
 SOURCE_MIME = "application/x-dwm-source"
@@ -288,7 +288,7 @@ class SourceDialog(QDialog):
                  node_id: str | None = None):
         super().__init__(parent)
         self.setWindowTitle(title)
-        self.setMinimumWidth(900)
+        self.setMinimumWidth(600)
         self.setAcceptDrops(True)
         self.net = net
         self.node_id = node_id
@@ -297,104 +297,162 @@ class SourceDialog(QDialog):
         self.removed: set[str] = set()       # uids of attachments taken off
         self.new_files: list[tuple] = []     # (name, bytes, mime) to add
         outer = QVBoxLayout(self)
-        outer.setSpacing(10)
-        cols = QHBoxLayout()
-        cols.setSpacing(18)
-        outer.addLayout(cols)
-        left, right = QVBoxLayout(), QVBoxLayout()
-        left.setSpacing(7)
-        right.setSpacing(7)
-        cols.addLayout(left, 1)
-        cols.addLayout(right, 1)
-
-        # ---- left: the paper
-        left.addWidget(heading("Where it comes from", "sources"))
-        self.citation = QPlainTextEdit(self.src.citation)
-        self.citation.setFixedHeight(58)
-        self.citation.setPlaceholderText("Citation: authors, title, journal, year")
-        self.citation.setTabChangesFocus(True)
-        left.addWidget(self.citation)
-        g = QGridLayout()
-        g.setHorizontalSpacing(8)
-        g.setVerticalSpacing(6)
+        outer.setSpacing(8)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        inner = QWidget()
+        form = QVBoxLayout(inner)
+        form.setContentsMargins(0, 0, 6, 0)
+        form.setSpacing(4)
+        scroll.setWidget(inner)
+        outer.addWidget(scroll, 1)
         self.f = {}
+        self.folds = {}
+        s0 = self.src
 
-        def field(key, label, r, c, span=1, placeholder=""):
+        def grid():
+            g = QGridLayout()
+            g.setHorizontalSpacing(8)
+            g.setVerticalSpacing(6)
+            return g
+
+        def field(g, key, label, r, c, span=1, placeholder=""):
             g.addWidget(QLabel(label), r, c * 2)
             e = QLineEdit(str(getattr(self.src, key) or ""))
             e.setPlaceholderText(placeholder)
             g.addWidget(e, r, c * 2 + 1, 1, span * 2 - 1)
             self.f[key] = e
-        field("paper_id", "Paper ID", 0, 0)
-        field("year", "Year", 0, 1)
-        field("doi", "DOI", 1, 0, placeholder="10.xxxx/…")
-        field("pmid", "PMID", 1, 1)
-        field("url", "Link", 2, 0, 2, "https://…")
-        field("study_type", "Study type", 3, 0, placeholder="cohort, survey, meta-analysis…")
-        field("n", "N", 3, 1)
-        field("population", "Population", 4, 0, 2, "who or what was studied")
-        field("followup", "Follow-up", 5, 0)
-        field("comparator", "Comparator", 5, 1)
-        left.addLayout(g)
+            return e
+
+        def texts(*keys):
+            return lambda: " · ".join(t for t in (self.f[k].text().strip() for k in keys) if t)
+
+        def fold(name, title, open_, summary, topic=None, extra=None):
+            fo = Fold(title, open_, topic=topic, extra=extra, summary=summary)
+            self.folds[name] = fo
+            form.addWidget(fo)
+            return fo
+
+        # ---- 1. the paper
+        fo = fold("paper", "1. The paper", True,
+                  lambda: " ".join(self.citation.toPlainText().split()) or "Citation, link, DOI, PMID", "sources")
+        self.citation = QPlainTextEdit(s0.citation)
+        self.citation.setFixedHeight(58)
+        self.citation.setPlaceholderText("Citation: authors, title, journal, year")
+        self.citation.setTabChangesFocus(True)
+        fo.add(self.citation)
+        g = grid()
+        field(g, "url", "Link", 0, 0, 2, "https://…")
+        field(g, "doi", "DOI", 1, 0, placeholder="10.xxxx/…")
+        field(g, "pmid", "PMID", 1, 1)
+        field(g, "paper_id", "Paper ID", 2, 0, placeholder="your own number for it")
+        field(g, "year", "Year", 2, 1)
+        fo.body.addLayout(g)
+
+        # ---- 2. what it reports
+        def reports():
+            m = _measure_code(self.measure)
+            v = self.f["value"].text().strip()
+            lo, hi = self.f["ci_low"].text().strip(), self.f["ci_high"].text().strip()
+            out = " ".join(x for x in (m, v) if x)
+            if lo and hi:
+                out += f" ({lo} to {hi})"
+            return out or "Measure, value, interval, p"
+        fo = fold("reports", "2. What it reports (exactly as written)", True, reports)
+        g2 = grid()
+        self.measure = QComboBox()
+        self.measure.setEditable(True)
+        for m in MEASURES:                      # the list spells each one out; the short name is what is stored
+            self.measure.addItem(MEASURE_NAMES.get(m, m), m)
+        i = self.measure.findData(s0.measure)
+        if i >= 0:
+            self.measure.setCurrentIndex(i)
+        else:
+            self.measure.setCurrentText(s0.measure)
+        self.measure.setToolTip("Pick the kind of number the study reports, or type your own.")
+        g2.addWidget(QLabel("Measure"), 0, 0)
+        g2.addWidget(self.measure, 0, 1, 1, 7)
+        for i, (key, label) in enumerate((("value", "Value"), ("ci_low", "95% low"), ("ci_high", "95% high"), ("p_value", "p"))):
+            g2.addWidget(QLabel(label), 1, i * 2)
+            e = QLineEdit(str(getattr(s0, key) or ""))
+            e.setMinimumWidth(56)
+            g2.addWidget(e, 1, i * 2 + 1)
+            self.f[key] = e
+        g2.addWidget(QLabel("Where in it"), 2, 0)
+        e = QLineEdit(s0.location)
+        e.setPlaceholderText("Table 2, row 4; Figure 3; page 7")
+        g2.addWidget(e, 2, 1, 1, 7)
+        self.f["location"] = e
+        fo.body.addLayout(g2)
+
+        # ---- 3. what it is about (only on a node's page)
         self.about = None
         if about:
-            left.addWidget(heading("This study is about", "sources"))
+            def about_text():
+                n = len(self.about_keys())
+                return f"{n} place{'s' if n != 1 else ''} ticked"
+            fo = fold("about", "3. This study is about", True, about_text, "sources")
             self.about = QListWidget()
             self.about.setToolTip("Tick every place this study belongs. It is filed on the node itself, or on the arrow between two nodes.")
             for key, label in about:
                 self._about_item(key, label, key == about_default)
             self.about.setFixedHeight(min(5, max(2, self.about.count())) * 24 + 6)
-            left.addWidget(self.about)
-            left.addWidget(row(link("Another node…", self._another_node,
-                                    "File the study under the link with a node this one is not connected to yet"), None))
-        left.addStretch(1)
+            fo.add(self.about)
+            fo.add(row(link("Another node…", self._another_node,
+                            "File the study under the link with a node this one is not connected to yet"), None))
+        k = 4 if about else 3
 
-        # ---- right: what it reports
-        right.addWidget(heading("What it reports (exactly as written)"))
-        g2 = QGridLayout()
-        g2.setHorizontalSpacing(8)
-        g2.setVerticalSpacing(6)
-        self.measure = QComboBox()
-        self.measure.setEditable(True)
-        for m in MEASURES:                      # the list spells each one out; the short name is what is stored
-            self.measure.addItem(MEASURE_NAMES.get(m, m), m)
-        i = self.measure.findData(self.src.measure)
-        if i >= 0:
-            self.measure.setCurrentIndex(i)
-        else:
-            self.measure.setCurrentText(self.src.measure)
-        self.measure.setToolTip("Pick the kind of number the study reports, or type your own.")
-        g2.addWidget(QLabel("Measure"), 0, 0)
-        g2.addWidget(self.measure, 0, 1, 1, 3)
-        for i, (key, label) in enumerate((("value", "Value"), ("ci_low", "95% low"), ("ci_high", "95% high"), ("p_value", "p"))):
-            g2.addWidget(QLabel(label), 1, i * 2)
-            e = QLineEdit(str(getattr(self.src, key) or ""))
-            e.setMinimumWidth(56)
-            g2.addWidget(e, 1, i * 2 + 1)
-            self.f[key] = e
-        g2.addWidget(QLabel("Adjusted for"), 2, 0)
-        e = QLineEdit(self.src.adjustment)
-        g2.addWidget(e, 2, 1, 1, 7)
-        self.f["adjustment"] = e
-        g2.addWidget(QLabel("Where in it"), 3, 0)
-        e = QLineEdit(self.src.location)
-        e.setPlaceholderText("Table 2, row 4; Figure 3; page 7")
-        g2.addWidget(e, 3, 1, 1, 7)
-        self.f["location"] = e
-        right.addLayout(g2)
-        self.quote = QPlainTextEdit(self.src.quote)
+        # ---- how the study was done
+        done_keys = ("study_type", "n", "population", "followup", "comparator", "adjustment")
+
+        def done_text():
+            parts = [self.setting.currentText().strip()] + [self.f[x].text().strip() for x in done_keys]
+            return " · ".join(x for x in parts if x) or "Study type, setting, N, population, follow-up, adjusted for"
+        filled = bool(s0.setting or any(getattr(s0, x) for x in done_keys))
+        fo = fold("done", f"{k}. How the study was done", filled, done_text, "setting")
+        g3 = grid()
+        field(g3, "study_type", "Study type", 0, 0, placeholder="cohort, survey, meta-analysis…")
+        field(g3, "n", "N", 0, 1)
+        g3.addWidget(QLabel("Setting"), 1, 0)
+        self.setting = QComboBox()
+        self.setting.setEditable(True)
+        self.setting.addItems(SETTINGS)
+        self.setting.setCurrentText(s0.setting)
+        self.setting.setToolTip("Where the people (or things) in the study came from. Pick one or type your own.\n"
+                                "“Whole-population statistic” is for a figure counted over everyone, such as a national register.")
+        g3.addWidget(self.setting, 1, 1, 1, 3)
+        field(g3, "population", "Population", 2, 0, 2, "who or what was studied")
+        field(g3, "followup", "Follow-up", 3, 0)
+        field(g3, "comparator", "Comparator", 3, 1)
+        field(g3, "adjustment", "Adjusted for", 4, 0, 2, "what the number was adjusted for, as the paper lists it")
+        fo.body.addLayout(g3)
+
+        # ---- quote and notes
+        def quote_text():
+            q = " ".join(self.quote.toPlainText().split())
+            n = " ".join(self.notes.toPlainText().split())
+            return " · ".join(x for x in (f"“{q}”" if q else "", n) if x) or "A word-for-word excerpt and your own notes"
+        fo = fold("quote", f"{k + 1}. Quote and notes", bool(s0.quote or s0.notes), quote_text)
+        self.quote = QPlainTextEdit(s0.quote)
         self.quote.setFixedHeight(52)
         self.quote.setPlaceholderText("Word-for-word excerpt")
         self.quote.setTabChangesFocus(True)
-        right.addWidget(self.quote)
-        self.notes = QPlainTextEdit(self.src.notes)
+        fo.add(self.quote)
+        self.notes = QPlainTextEdit(s0.notes)
         self.notes.setFixedHeight(42)
         self.notes.setPlaceholderText("Your notes about this source")
         self.notes.setTabChangesFocus(True)
-        right.addWidget(self.notes)
-        right.addWidget(heading("Pictures and files", "figures", extra=[
+        fo.add(self.notes)
+
+        # ---- pictures and files
+        def files_text():
+            n = self.strip.count()
+            return f"{n} file{'s' if n != 1 else ''}" if n else "None yet. Add, paste or drop a picture, a PDF or any file"
+        fo = fold("files", f"{k + 2}. Pictures and files", bool(self.files), files_text, "figures", extra=[
             link("Add…", self._add_files, "Attach a picture, a PDF or any other file to this source"),
-            link("Paste", self._paste, "Attach the picture or files on the clipboard (Ctrl+V)")]))
+            link("Paste", self._paste, "Attach the picture or files on the clipboard (Ctrl+V)")])
         self.strip = QListWidget()
         self.strip.setViewMode(QListView.ViewMode.IconMode)
         self.strip.setIconSize(QSize(52, 52))
@@ -408,16 +466,18 @@ class SourceDialog(QDialog):
         self.strip.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.strip.customContextMenuRequested.connect(self._strip_menu)
         self.strip.setToolTip("Drop pictures or files here. Right-click one to take it off.")
-        right.addWidget(self.strip)
+        fo.add(self.strip)
+        form.addStretch(1)
+
         self.used = QCheckBox("Numbers in the model come from this source")
-        self.used.setChecked(bool(self.src.used))
-        right.addWidget(self.used)
-        right.addStretch(1)
+        self.used.setChecked(bool(s0.used))
+        outer.addWidget(self.used)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         bb.accepted.connect(self._ok)
         bb.rejected.connect(self.reject)
         outer.addWidget(bb)
         self._fill_strip()
+        self.resize(660, min(760, inner.sizeHint().height() + 110))
 
     # ---- what it is about
     def _about_item(self, key, label, checked=False):
@@ -480,6 +540,11 @@ class SourceDialog(QDialog):
             it.setData(Qt.ItemDataRole.UserRole, ("new", i))
             it.setToolTip(name)
             self.strip.addItem(it)
+        fo = getattr(self, "folds", {}).get("files")
+        if fo is not None:
+            if self.new_files and not fo.is_open():
+                fo.set_open(True)           # a file just added is shown, not hidden in a closed part
+            fo.refresh_summary()
 
     def add_file_paths(self, paths):
         for path in paths:
@@ -552,6 +617,7 @@ class SourceDialog(QDialog):
         for k, e in self.f.items():
             setattr(s, k, e.text().strip())
         s.measure = _measure_code(self.measure)
+        s.setting = self.setting.currentText().strip()
         s.quote = self.quote.toPlainText().strip()
         s.notes = self.notes.toPlainText().strip()
         s.used = self.used.isChecked()
@@ -593,8 +659,18 @@ class SourceCard(Card):
         self.key = key
         self.tab = tab
         self.setAcceptDrops(True)
+        self.open = tab.card_is_open(src.uid)
         top = QHBoxLayout()
-        top.setSpacing(6)
+        top.setSpacing(4)
+        self.arrow = QToolButton()
+        self.arrow.setArrowType(Qt.ArrowType.DownArrow if self.open else Qt.ArrowType.RightArrow)
+        self.arrow.setAutoRaise(True)
+        self.arrow.setFixedSize(18, 18)
+        self.arrow.setStyleSheet("QToolButton { border: none; background: transparent; }")
+        self.arrow.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.arrow.setToolTip("Show or hide the details of this source")
+        self.arrow.clicked.connect(lambda: tab.toggle_card(self.uid))
+        top.addWidget(self.arrow)
         title = ElidedLabel(src.label())
         title.setStyleSheet("font-weight: 600;")
         top.addWidget(title, 1)
@@ -603,6 +679,10 @@ class SourceCard(Card):
             chip.setStyleSheet(f"background: {T.ACCENT_SOFT}; color: {T.ACCENT_DARK}; border-radius: 8px; padding: 1px 8px;")
             chip.setToolTip("The measure exactly as reported")
             top.addWidget(chip)
+        if not self.open:
+            top.addWidget(link("Edit", lambda: tab.edit(self.uid, self.key)))
+            self.lay.addLayout(top)
+            return
         self.lay.addLayout(top)
         if src.citation and src.citation.strip() != src.label().strip():     # no need to say the same words twice
             c = QLabel(src.citation)
@@ -611,7 +691,7 @@ class SourceCard(Card):
             c.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             c.setMaximumHeight(52)
             self.lay.addWidget(c)
-        meta = [x for x in (src.study_type, src.population, f"N = {src.n}" if src.n else "", src.location) if x]
+        meta = [x for x in (src.study_type, src.setting, src.population, f"N = {src.n}" if src.n else "", src.location) if x]
         if meta:
             m = ElidedLabel(" · ".join(meta))
             m.setProperty("role", "hint")
@@ -682,6 +762,8 @@ class SourcesTab(QWidget):
         self.open_arc = open_arc
         self.setAcceptDrops(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.card_open: dict[str, bool] = {}     # sources opened or closed by hand
+        self.group_closed: set = set()           # arrow groups folded away
         lay = QVBoxLayout(self)
         lay.setContentsMargins(10, 8, 10, 10)
         lay.setSpacing(8)
@@ -735,6 +817,10 @@ class SourcesTab(QWidget):
             self.cards.addWidget(hint("No sources yet. Add what this is based on: the citation, the measure exactly as "
                                       "reported, where it is written, a quote, and pictures or files (a screenshot of the "
                                       "table, the PDF). Sources travel with the file."))
+        if self.total() > self.OPEN_UP_TO:
+            self.cards.addWidget(row(None, link("Open all", lambda: self.set_all_open(True), "Show the details of every source"),
+                                     link("Close all", lambda: self.set_all_open(False), "Show every source as one line"),
+                                     spacing=10))
         if arrows and own.sources:
             self.cards.addWidget(self._group_head("About this node itself", len(own.sources), None, False))
         for s in own.sources:
@@ -745,9 +831,38 @@ class SourcesTab(QWidget):
                                                "between the two. They are all listed here."))
             for key, a, title in arrows:
                 self.cards.addWidget(self._group_head(title, len(a.sources), key, not a.used))
+                if key in self.group_closed:
+                    continue
                 for s in a.sources:
                     self.cards.addWidget(SourceCard(s, self, key))
         self.cards.addStretch(1)
+
+    # ---- opening and closing
+    OPEN_UP_TO = 3      # with more sources than this on the page, each starts as one line
+
+    def card_is_open(self, uid: str) -> bool:
+        if uid in self.card_open:
+            return self.card_open[uid]
+        return self.total() <= self.OPEN_UP_TO
+
+    def toggle_card(self, uid: str):
+        self.card_open[uid] = not self.card_is_open(uid)
+        self.build()
+
+    def toggle_group(self, key):
+        if key in self.group_closed:
+            self.group_closed.discard(key)
+        else:
+            self.group_closed.add(key)
+        self.build()
+
+    def set_all_open(self, on: bool):
+        for _k, h, _t in self.groups():
+            for s in h.sources:
+                self.card_open[s.uid] = on
+        if on:
+            self.group_closed.clear()
+        self.build()
 
     def _section(self, text, tip=""):
         lab = QLabel(text)
@@ -770,12 +885,23 @@ class SourcesTab(QWidget):
         if key is None:
             items.append(None)
         if key is not None:
+            closed = key in self.group_closed
+            arrow = QToolButton()
+            arrow.setArrowType(Qt.ArrowType.RightArrow if closed else Qt.ArrowType.DownArrow)
+            arrow.setAutoRaise(True)
+            arrow.setFixedSize(18, 18)
+            arrow.setStyleSheet("QToolButton { border: none; background: transparent; }")
+            arrow.setCursor(Qt.CursorShape.PointingHandCursor)
+            arrow.setToolTip("Show or hide the studies of this arrow")
+            arrow.clicked.connect(lambda: self.toggle_group(key))
+            arrow.setVisible(n > 0)
+            items.insert(0, arrow)
             if self.open_arc is not None:
                 items.append(link("Open arrow", lambda: self.open_arc((key[1], key[2])), "Everything this arrow holds"))
             items.append(link("Add", lambda: self.add(key=key), "Add a study about these two nodes"))
         w = row(*items, spacing=6, margins=(0, 4, 0, 0))
         lab.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        w.layout().setStretch(0, 1)
+        w.layout().setStretch(w.layout().indexOf(lab), 1)
         return w
 
     def count(self):

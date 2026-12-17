@@ -472,13 +472,16 @@ FUNCTIONS = {
 }
 
 FUNCTION_HELP = [
+    ("clip(x)", "A straight line (linear) for a yes/no node: the chance is the sum, held between 0 and 1. "
+                "Example: clip(0.05 + 0.30*late_delivery + 0.001*distance)"),
+    ("normal(mean, sd)", "A straight line (linear) for a numeric node with ranges: spreads probability around the line. "
+                         "Example: normal(20 + 15*late_delivery, 5)"),
+    ("logistic(x)", "Turns a score into a probability (logistic regression). Example: logistic(-3.5 + 2.4*late_delivery + 0.012*distance)"),
     ("noisy_or(c1, c2, ..., leak=0)", "Each active cause can produce the effect on its own. Example: noisy_or(0.6*smoke, 0.4*steam, leak=0.05)"),
     ("noisy_and(r1, r2, ..., leak=0)", "The effect needs every requirement. Example: noisy_and(0.9*spark, 0.5*fuel)"),
     ("m_from_n(m, a, b, c, ...)", "True when at least m of the listed parents are present. Example: m_from_n(2, alarm_a, alarm_b, alarm_c)"),
     ("odds_ratio(baseline, or1, or2, ...)", "Baseline risk moved by odds ratios. Example: odds_ratio(0.08, 1.37 if worn_part else 1)"),
     ("relative_risk(baseline, rr1, ...)", "Baseline risk times relative risks, capped at 1. Example: relative_risk(0.05, 2.1 if overheating else 1)"),
-    ("logistic(x)", "Turns a score into a probability. Example: logistic(-3.5 + 2.4*late_delivery + 0.012*distance)"),
-    ("normal(mean, sd)", "For a numeric node with ranges: spreads probability over its ranges. Example: normal(20 + 15*late_delivery, 5)"),
     ("iff(test, a, b)  or  a if test else b", "Choose between two values."),
     ("val(parent)", "The numeric value of the parent's current state."),
     ("count(a, b, c)", "How many of the listed parents are present."),
@@ -709,10 +712,11 @@ def _num_text(v: float) -> str:
 def regression_formula(spec: dict) -> str:
     """The formula text for a regression.
 
-    spec = {"kind": "logistic" | "linear", "intercept": b0, "sd": residual sd (linear only),
+    spec = {"kind": "additive" | "logistic" | "linear", "intercept": b0, "sd": residual sd (linear only),
             "terms": [{"parent": id, "state": None | state name, "coef": b}]}
     A term with state None multiplies the parent's number (1/0 for a yes/no parent); a term with a state adds its
     coefficient only when the parent is in that state.
+    Additive (the straight-line form for a yes/no node):  P(first state) = b0 + b1*x1 + ..., held between 0 and 1.
     Logistic:  P(first state) = 1 / (1 + exp(-(b0 + b1*x1 + ...))).   Linear:  node ~ Normal(b0 + b1*x1 + ..., sd)."""
     parts = [_num_text(spec.get("intercept", 0.0))]
     for t in spec.get("terms", []):
@@ -726,6 +730,8 @@ def regression_formula(spec: dict) -> str:
     score = " ".join(parts)
     if spec.get("kind") == "linear":
         return f"normal({score}, {_num_text(spec.get('sd', 1.0))})"
+    if spec.get("kind") == "additive":
+        return f"clip({score})"
     return f"logistic({score})"
 
 
@@ -735,11 +741,11 @@ def parse_regression(text: str) -> dict | None:
         tree = ast.parse((text or "").strip().replace("\n", " "), mode="eval").body
     except SyntaxError:
         return None
-    if not (isinstance(tree, ast.Call) and isinstance(tree.func, ast.Name) and tree.func.id in ("logistic", "normal")
+    if not (isinstance(tree, ast.Call) and isinstance(tree.func, ast.Name) and tree.func.id in ("logistic", "normal", "clip")
             and not tree.keywords):
         return None
-    kind = "logistic" if tree.func.id == "logistic" else "linear"
-    if len(tree.args) != (1 if kind == "logistic" else 2):
+    kind = {"logistic": "logistic", "clip": "additive"}.get(tree.func.id, "linear")
+    if len(tree.args) != (2 if kind == "linear" else 1):
         return None
 
     def const(n):

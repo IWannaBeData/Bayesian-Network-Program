@@ -233,10 +233,14 @@ class RegressionDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.setSpacing(9)
         vals = n.state_values()
-        self.kind = "logistic" if n.n == 2 else ("linear" if vals is not None else "")
+        # a yes/no node starts with the straight-line form (each parent adds to the chance); logistic is the other choice
+        self.kind = "additive" if n.n == 2 else ("linear" if vals is not None else "")
         old = D.parse_regression(n.expression) if n.def_type == DEF_EXPR else None
-        if old and old.get("kind") != self.kind:
+        if old and n.n == 2 and old.get("kind") in ("additive", "logistic"):
+            self.kind = old["kind"]
+        elif old and old.get("kind") != self.kind:
             old = None
+        self.first_name = ""
         self.terms = []         # (parent id, state or None, NumberEdit)
         self.ok_button = None
         if not self.kind:
@@ -248,9 +252,20 @@ class RegressionDialog(QDialog):
             lay.addWidget(bb)
             return
         first = n.states[0].label or n.states[0].name
-        if self.kind == "logistic":
-            lay.addWidget(row(reading(f"Logistic regression: the chance that {n.name} is {first} is worked out from a score, "
-                                      "score = intercept + coefficient × each parent."), HelpButton("regression"), spacing=4))
+        self.first_name = first
+        self.form_linear = self.form_logistic = None
+        self.intro = None
+        if n.n == 2:
+            self.form_linear = QRadioButton("Linear: each parent adds to the chance")
+            self.form_logistic = QRadioButton("Logistic: each parent multiplies the odds")
+            self.form_linear.setToolTip("chance = intercept + coefficient × each parent. A coefficient of 0.10 adds ten "
+                                        "percentage points. The simplest form to read.")
+            self.form_logistic.setToolTip("chance = logistic(intercept + coefficient × each parent). Use it when a paper "
+                                          "reports a logistic regression or odds ratios.")
+            (self.form_linear if self.kind == "additive" else self.form_logistic).setChecked(True)
+            lay.addWidget(row(self.form_linear, self.form_logistic, None, HelpButton("regression"), spacing=12))
+            self.intro = reading("")
+            lay.addWidget(self.intro)
         else:
             lay.addWidget(row(reading(f"Linear regression: {n.name} is spread around a line, "
                                       "average = intercept + coefficient × each parent, with the spread you give below."),
@@ -262,8 +277,10 @@ class RegressionDialog(QDialog):
         self.as_b = QRadioButton("Coefficients")
         self.as_b.setChecked(True)
         r = 0
-        if self.kind == "logistic":
-            g.addWidget(row(QLabel("I am typing"), self.as_b, self.as_or, None), r, 0, 1, 3)
+        self.scale_row = None
+        if n.n == 2:
+            self.scale_row = row(QLabel("I am typing"), self.as_b, self.as_or, None)
+            g.addWidget(self.scale_row, r, 0, 1, 3)
             self.as_or.setToolTip("An odds ratio per unit of the parent, as papers often report it. The coefficient is its natural logarithm.")
             self.as_b.toggled.connect(self._switch_scale)
             r += 1
@@ -276,10 +293,18 @@ class RegressionDialog(QDialog):
         g.addWidget(QLabel("Intercept"), r, 0)
         g.addWidget(self.intercept, r, 1)
         self.base = None
-        if self.kind == "logistic":
+        self.base_row = self.zero_note = None
+        if n.n == 2:
             self.base = NumberEdit(True, "or a chance", 90)
             self.base.setToolTip(f"Instead of an intercept: the chance of {first} when every term below is zero")
-            g.addWidget(row(_small("or the chance when every term is zero:"), self.base, None), r, 2)
+            self.base_row = row(_small("or the chance when every term is zero:"), self.base, None)
+            self.zero_note = _small(f"the chance of {first} when every term is zero (0.05 is 5%)")
+            cell = QWidget()
+            cl = QVBoxLayout(cell)
+            cl.setContentsMargins(0, 0, 0, 0)
+            cl.addWidget(self.base_row)
+            cl.addWidget(self.zero_note)
+            g.addWidget(cell, r, 2)
             self.base.committed.connect(self._base_typed)
             self.intercept.committed.connect(self._intercept_typed)
         else:
@@ -322,7 +347,7 @@ class RegressionDialog(QDialog):
         g.setColumnStretch(2, 1)
         lay.addLayout(g)
         self.intercept.set_value((old or {}).get("intercept", 0.0), 6)
-        if self.base is not None:
+        if self.base is not None and self.kind == "logistic":
             self._intercept_typed()
         if not n.parents:
             lay.addWidget(hint("This node has no parents yet, so the equation is only its intercept. Draw arrows into it first."))
@@ -348,6 +373,38 @@ class RegressionDialog(QDialog):
         for e in (self.intercept, self.sd, self.base):
             if e is not None:
                 e.textChanged.connect(lambda _t: self._update())
+        if self.form_linear is not None:
+            self.form_linear.toggled.connect(self._switch_form)
+            self._show_form()
+        self._update()
+
+    # ---- linear or logistic (yes/no nodes)
+    def _show_form(self):
+        n = self.doc.net.nodes[self.nid]
+        logistic = self.kind == "logistic"
+        self.scale_row.setVisible(logistic)
+        self.base_row.setVisible(logistic)
+        self.zero_note.setVisible(not logistic)
+        if logistic:
+            self.intro.setText(f"Logistic regression: the chance that {n.name} is {self.first_name} is worked out from a score, "
+                               "score = intercept + coefficient × each parent, and chance = 1 / (1 + e^−score).")
+            self.col_title.setText("Odds ratio" if self.as_or.isChecked() else "Coefficient")
+        else:
+            self.intro.setText(f"Linear: the chance that {n.name} is {self.first_name} = intercept + coefficient × each parent. "
+                               "A coefficient of 0.10 adds ten percentage points. A result below 0% or above 100% is held at the edge.")
+            self.col_title.setText("Adds to the chance")
+
+    def _switch_form(self, _on=None):
+        """Change between the two forms. The numbers typed stay as they are: they mean different things in each form."""
+        kind = "additive" if self.form_linear.isChecked() else "logistic"
+        if kind == self.kind:
+            return
+        if self.kind == "logistic" and self.as_or.isChecked():
+            self.as_b.setChecked(True)          # back to plain coefficients before leaving the logistic form
+        self.kind = kind
+        self._show_form()
+        if kind == "logistic":
+            self._intercept_typed()
         self._update()
 
     # ---- reading the fields as they stand (also while typing)
@@ -428,6 +485,10 @@ class RegressionDialog(QDialog):
             p0 = 1 / (1 + math.exp(-spec["intercept"]))
             self.says.setText(f"With every term at zero the chance of {n.states[0].label or n.states[0].name} is {pct(p0)}. "
                               "A coefficient of 0.69 doubles the odds for each step; 0 leaves them unchanged.")
+        elif self.kind == "additive":
+            p0 = min(1.0, max(0.0, spec["intercept"]))
+            self.says.setText(f"With every term at zero the chance of {n.states[0].label or n.states[0].name} is {pct(p0)}. "
+                              "Each coefficient is added to that chance for one step of its parent.")
         else:
             self.says.setText(f"With every term at zero the average of {n.name} is {num(spec['intercept'], 4)}.")
 

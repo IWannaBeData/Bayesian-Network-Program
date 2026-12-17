@@ -411,12 +411,12 @@ class FormulaEditor(_Base):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
         lay.addWidget(row(button("Build a regression…", self._regression,
-                                 tip="Type an intercept and one coefficient (or odds ratio) per parent; the equation is written for you"),
+                                 tip="Type an intercept and one number per parent; the equation is written for you.\nLinear first; logistic is the other choice."),
                           None, HelpButton("regression")))
         self.edit = QPlainTextEdit()
         self.edit.setFont(T.font(9.5, mono=True))
         self.edit.setFixedHeight(84)
-        self.edit.setPlaceholderText("for example  logistic(-3.5 + 2.4*late_delivery + 0.012*distance)")
+        self.edit.setPlaceholderText("for example  clip(0.05 + 0.30*late_delivery + 0.001*distance)")
         lay.addWidget(self.edit)
         self.status = QLabel()
         self.status.setWordWrap(True)
