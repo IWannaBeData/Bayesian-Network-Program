@@ -8,6 +8,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
 
 from ..core import analysis as A
 from ..core import definitions as D
+from ..core import review as R
+from ..core import timesteps as TS
 from ..core.model import CHANCE, DECISION, STATUSES, UTILITY, ModelError
 from . import theme as T
 from .charts import DistributionChart
@@ -750,6 +752,11 @@ class NetworkPage(QWidget):
                         items.append((n.id, f"{n.name}: {msg.replace('column', 'row')}", T.BAD))
                 except Exception as e:      # noqa: BLE001
                     items.append((n.id, f"{n.name}: {e}", T.BAD))
+        for nid, msg in TS.problems(net):
+            items.append((nid, msg, T.BAD))
+        for nid, msg in R.double_counting(net, 40):
+            items.append((nid, msg, T.WARN))
+
         def group(members, line, more, col, limit=6):
             for n in members[:limit]:
                 items.append((n.id, line(n), col))

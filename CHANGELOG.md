@@ -1,5 +1,51 @@
 # Changelog
 
+## 1.2.0 (17 December 2026)
+
+Very large networks and rare events
+
+- Sampling runs in batches and keeps only running totals, one byte per value, so memory no longer grows with the number
+  of samples. A memory limit (15 GB to start with, Network > Calculation settings) is never exceeded; a larger network
+  takes longer instead. 3,000 nodes need about a fifth of the memory they did, and 200,000 nodes can be calculated.
+- Findings steer the samples (likelihood weighting with one step of look-ahead) and every answer is an average of
+  chances, not a count, so events far rarer than one in the number of samples get a usable answer. Each sampled answer
+  says how well it is known, and chances under 0.1% are written out ("1 in 250,000", a small percentage or scientific
+  notation).
+- Analyze > Calculate until precise keeps sampling in the background until the answers are known to within the share you
+  choose. It can be paused, stopped with the answers kept, and continued later, also after saving and reopening.
+- Networks above 2,500 nodes are calculated in the background with a progress bar; earlier answers stay on screen
+  meanwhile, and finished answers are saved inside the file so it opens with them.
+- "Calculate: targets only" skips everything the targets and findings do not depend on.
+- Editing stays quick on very large networks: undo steps record only what changed, and the outline, the node pickers
+  and the checks list fill in on demand.
+
+Building a model that holds up
+
+- Each arrow has a mark, "Could something else explain this link?": not set, no (clean), or maybe something else. It
+  changes no number. When a node is set by intervention, the answer lists the arrows on the way that are not marked
+  clean. "Maybe" offers to add the something else as a node pointing at both ends.
+- Drawing an arrow that would close a loop opens a choice of four ways to say what is meant: a reference-only arrow,
+  one direction is enough, a shared cause, or time steps.
+- When a table node gets its sixth parent the app offers risk factors or independent causes in place of the table.
+- Sources have a Setting (where the cases came from), including "Whole-population statistic" for figures counted over
+  everyone.
+- The Checks list warns when several arrows into one node carry ratios from studies that adjusted for different
+  things, which can count one effect twice.
+- A scenario can hold expected answers and so becomes a test case; Run all tests says which still pass.
+- Time steps: nodes can be fixed or change at every step, a next-step copy says how a node carries over, the step can be
+  any length in any unit, and the answer is a curve (Analyze > Time steps). A helper turns a rate into a chance per
+  step. For other programs a network with time steps is written out with every step as its own node.
+
+Easier to use
+
+- The source form is in parts that open and close with a click (the paper, what it reports, how the study was done,
+  quote and notes, pictures and files); a closed part shows one line of what it holds. Sources in the list fold the
+  same way, and so do the groups per arrow.
+- "Build a regression" starts with the linear form (each parent adds to the chance); logistic is the second choice,
+  and switching carries the numbers across.
+- Everything new travels in the file, in the Excel workbook (new columns: Setting, Could something else explain it,
+  Over time) and, for formats that cannot hold it, in the .info.json written next to an export.
+
 ## 1.1.2 (15 December 2026)
 
 - The program is called OSBayN for short: window titles, the shortcut, the start screen and About. The project keeps

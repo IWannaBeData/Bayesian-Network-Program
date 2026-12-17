@@ -52,6 +52,7 @@ NODE_COLS = [
     ("grade", "Evidence grade", 14, ("grade",)),
     ("code", "Code", 12, ("icd 10", "icd10", "classification code")),
     ("target", "Target", 9, ()),
+    ("time", "Over time", 22, ("changes over time", "time", "time step")),
     ("x", "X", 8, ()),
     ("y", "Y", 8, ()),
     ("color", "Color", 10, ("colour",)),
@@ -74,6 +75,7 @@ SOURCE_FIELDS = [
     ("population", "Population", 26, ()),
     ("n", "N", 9, ("sample size",)),
     ("followup", "Follow-up", 12, ("follow up",)),
+    ("setting", "Setting", 20, ("study setting", "source type", "where the cases came from")),
     ("location", "Where in the paper", 20, ("where in paper", "where", "location")),
     ("quote", "Quote", 50, ("verbatim excerpt", "excerpt")),
     ("src_notes", "Source notes", 30, ("extraction notes",)),
@@ -87,6 +89,7 @@ CONN_COLS = [
     ("to", "To", 26, ("child", "effect", "outcome", "condition b", "condition b outcome", "to node")),
     ("used", "Used in calculation", 12, ("used", "in calculation", "use in the calculation")),
     ("relation", "Relationship", 22, ("relation", "how they relate")),
+    ("confounding", "Could something else explain it", 18, ("something else", "other explanation", "confounding", "confounded")),
     ("description", "Description", 40, ()),
     ("label", "Label", 16, ("arrow label",)),
     ("notes", "Notes", 36, ()),
@@ -166,6 +169,21 @@ KIND_WORDS = {CHANCE: ("chance", "", "uncertain", "variable", "node"), DECISION:
 
 
 # ------------------------------------------------------------------ small readers
+
+CONFOUNDING_WORDS = {"": "", "none": "no: clean", "possible": "maybe"}
+
+
+def _confounding(text) -> str:
+    """The arrow mark from what a cell says: "no: clean" / "maybe"; anything else is "not set"."""
+    w = " ".join(str(text or "").lower().replace(":", " ").split())
+    if not w:
+        return ""
+    if w.startswith(("no", "clean", "none")):
+        return "none"
+    if w.startswith(("maybe", "possible", "yes", "perhaps", "unsure", "not sure")):
+        return "possible"
+    return ""
+
 
 def _norm(text) -> str:
     """A header or a name reduced to what matters for matching: lower case, letters and digits, single spaces."""
@@ -357,7 +375,7 @@ def _source_row(s: Source, files: str = "") -> dict:
     return {"citation": s.citation, "paper_id": s.paper_id, "doi": s.doi, "pmid": s.pmid, "url": s.url, "year": s.year,
             "study_type": s.study_type, "measure": s.measure, "value": s.value, "ci_low": s.ci_low, "ci_high": s.ci_high,
             "p_value": s.p_value, "adjustment": s.adjustment, "comparator": s.comparator, "population": s.population,
-            "n": s.n, "followup": s.followup, "location": s.location, "quote": s.quote, "src_notes": s.notes,
+            "n": s.n, "followup": s.followup, "setting": s.setting, "location": s.location, "quote": s.quote, "src_notes": s.notes,
             "src_used": "yes" if s.used else "", "files": files, "row_id": s.row_id, "uid": s.uid}
 
 
@@ -428,7 +446,9 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
              "scale": "yes" if n.ordered else "", "defined": DEFINED_LABEL.get(n.def_type, "") if n.kind == CHANCE else "",
              "equation": n.expression if n.def_type == DEF_EXPR else "", "description": n.description, "notes": n.notes,
              "tags": "; ".join(n.tags), "status": n.status, "grade": n.grade, "code": n.icd10,
-             "target": "yes" if n.target else "", "x": _n(n.x), "y": _n(n.y), "color": n.color}
+             "target": "yes" if n.target else "", "x": _n(n.x), "y": _n(n.y), "color": n.color,
+             "time": (f"next step of {net.nodes[n.later_of].name}" if n.later_of in net.nodes
+                      else ("every step" if n.time == "each" else ""))}
         if n.kind == CHANCE and n.def_type == DEF_TABLE and not n.parents and n.table is not None:
             d["baseline"] = _n(n.table[0]) if n.n == 2 else "; ".join(str(_n(v)) for v in n.table)
         for k, v in n.custom.items():
@@ -440,7 +460,8 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
     conn_rows = []
     for a in net.arcs.values():
         d = {"from": net.nodes[a.parent].name, "to": net.nodes[a.child].name, "used": "yes" if a.used else "no",
-             "relation": a.relation, "description": a.description, "label": a.label, "notes": a.notes,
+             "relation": a.relation, "confounding": CONFOUNDING_WORDS.get(a.confounding, ""),
+             "description": a.description, "label": a.label, "notes": a.notes,
              "tags": "; ".join(a.tags), "status": a.status, "grade": a.grade, "color": a.color,
              "width": _n(a.width) if a.width else "", "style": a.style}
         for k, v in a.custom.items():
@@ -568,9 +589,10 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
         {"name": "Network", "rows": net_rows, "widths": [22, 90], "wrap": [1]},
         _sheet("Nodes", NODE_COLS, node_rows, node_custom, ("description", "notes", "equation"),
                {"kind": [CHANCE, DECISION, UTILITY], "defined": list(DEFINED_LABEL.values()), "scale": ["yes", "no"],
-                "target": ["yes", "no"], "status": [s for s in STATUSES if s]}),
+                "target": ["yes", "no"], "status": [s for s in STATUSES if s], "time": ["every step"]}),
         _sheet("Connections", CONN_COLS, conn_rows, arc_custom, ("description", "notes"),
                {"used": ["yes", "no"], "relation": [r for r in RELATIONS if r], "status": [s for s in STATUSES if s],
+                "confounding": [w for w in CONFOUNDING_WORDS.values() if w],
                 "style": ["dash", "dot"]}),
         _sheet("Sources", SOURCE_ABOUT + SOURCE_FIELDS, src_rows, (), ("citation", "quote", "src_notes"),
                {"src_used": ["yes", "no"]}),
@@ -676,6 +698,7 @@ def load(path: str) -> Network:
                          "Nodes (with a Node column) or Connections (with From and To columns). "
                          "Help > Save the Excel example shows the layout.")
     net = Network(os.path.splitext(os.path.basename(path))[0])
+    later_pending: dict[str, str] = {}      # node id -> name of the node it is the next-step copy of
     by_name: dict[str, str] = {}
 
     def find_node(text, create=True):
@@ -779,6 +802,11 @@ def load(path: str) -> Network:
             n.status, n.grade, n.icd10 = t.get(row, "status").lower() if t.get(row, "status").lower() in STATUSES else t.get(row, "status"), \
                 t.get(row, "grade"), t.get(row, "code")
             n.target = bool(_yes(t.get(row, "target"), False))
+            when = _norm(t.get(row, "time"))
+            if when.startswith("next step of"):
+                later_pending[n.id] = t.get(row, "time").strip()[len("next step of"):].strip()
+            elif when in ("every step", "each step", "each", "changes", "yes"):
+                n.time = "each"
             n.color = t.get(row, "color")
             x, y = _num(t.get(row, "x")), _num(t.get(row, "y"))
             if x is not None and y is not None:
@@ -824,6 +852,8 @@ def load(path: str) -> Network:
                 rep.add("connections")
             if first or not arc.relation:
                 arc.relation = arc.relation or t.get(row, "relation")
+            if first or not arc.confounding:
+                arc.confounding = arc.confounding or _confounding(t.get(row, "confounding"))
             if first:
                 arc.description, arc.label, arc.notes = t.get(row, "description"), t.get(row, "label"), t.get(row, "notes")
                 arc.tags = _items(t.get(row, "tags"))
@@ -979,6 +1009,12 @@ def load(path: str) -> Network:
     _attach_files(net, path, pending_files, rep)
 
     # ---- things without a column
+    for nid, name in later_pending.items():
+        x = find_node(name, False)
+        if x is not None and x.id != nid and nid in net.nodes:
+            net.nodes[nid].later_of = x.id
+        else:
+            rep.note(f"“{net.nodes[nid].name}” is marked as the next step of “{name}”, which is not in the workbook.", "later-of")
     if "program" in found:
         _apply_program_data(net, found["program"], rep)
 

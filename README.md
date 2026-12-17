@@ -54,7 +54,12 @@ else: in a spreadsheet, a folder of PDFs, or someone's memory. This program keep
   - **independent causes** (noisy-OR and noisy-MAX): one number per cause plus a background chance;
   - **risk factors**: a baseline risk and the odds ratio or relative risk reported for each factor, with intervals;
   - an **equation** in the parents, such as `logistic(-3.5 + 2.4*late_delivery + 0.012*distance)`. "Build a regression"
-    writes a logistic or linear regression from coefficients or odds ratios, so one node does the work of a huge table.
+    writes a linear or logistic regression from coefficients or odds ratios, so one node does the work of a huge table.
+- **Time steps**: nodes that change, a next-step copy that says how a node carries over, any step length, and the
+  answer as a curve. For other programs the steps are written out as ordinary nodes.
+- **Guards while you build**: an arrow that would close a loop opens a choice (reference-only arrow, one direction, a
+  shared cause, time steps); a table node that gets its sixth parent is offered a form with one number per parent; the
+  checks list warns when ratios from differently adjusted studies meet in one node.
 - Fill a table from a reported measure: sensitivity and specificity, an odds ratio, a relative risk, or counts.
 - A **test of a node** models measurement error: a result node built from sensitivity and specificity, separate from
   the truth it measures.
@@ -88,6 +93,9 @@ else: in a spreadsheet, a folder of PDFs, or someone's memory. This program keep
   caused it). Answers are exact, from a junction tree. When a network is too dense for that, the nodes marked as
   targets are still calculated exactly, the rest are estimated by sampling (likelihood weighting), and the status bar
   says which is which.
+- **Test cases**: a scenario can hold the answers it should give, and one button reruns them all.
+- A mark on every arrow, **could something else explain this link?**, that stays silent until a node is set by
+  intervention; the answer then lists the arrows on the way that are not marked clean.
 - **Uncertain evidence** (an 80/20 reading instead of a certain one), **interventions** ("set" a value, which is not
   the same as observing it), targets and a watch list, the **most likely explanation**, and named **scenarios** compared
   side by side.
@@ -127,9 +135,15 @@ else: in a spreadsheet, a folder of PDFs, or someone's memory. This program keep
 
 ### Scale
 
-Networks of thousands of nodes open, calculate and stay navigable. On a test network of 3,000 nodes and 4,460 arrows
-(too dense for exact calculation) every answer took about 3 seconds on a laptop-class processor. Exact calculation is
-used whenever the network allows it, and the program can use all of the computer's memory for it.
+Networks of thousands of nodes open, calculate and stay navigable. Exact calculation is used whenever the network
+allows it. Denser networks are sampled in batches that keep only running totals, so memory does not grow with the
+number of samples and stays under a limit you set (15 GB to start with). On a 4-core test machine a network of 3,000
+nodes and 4,460 arrows that is too dense for exact calculation took about 2 seconds and 115 MB per answer, 30,000 nodes
+about 22 seconds, and 200,000 nodes about two and a half minutes within 3.5 GB. Large networks are calculated in the
+background, and their answers are saved with the file.
+
+Rare events are estimated from the chance in each sample, not by counting, each sampled answer says how well it is
+known, and **Calculate until precise** runs on until the answers are known as closely as you ask.
 
 ![The Sources tab of the node Late delivery: one study about the node itself, then the studies grouped by the arrow they belong to, each with its reported measure and interval, a picture attached to one of them, and links to the other places that cite the same paper](docs/images/sources.png)
 
@@ -296,7 +310,11 @@ tests with sensitivity and specificity, ICD-10 codes and sorting) are still here
 - Descriptions and notes are plain text.
 - UAI, GraphML, DOT, Python and R are export only.
 - The ready-to-run folder is for Windows. On macOS and Linux the program runs from source.
-- Very dense networks fall back to sampling, which gives approximate answers (marked as such in the status bar).
+- Very dense networks fall back to sampling, which gives approximate answers (marked as such, each with how well it is
+  known).
+- Sampling uses one processor core and no graphics card.
+- On networks of a hundred thousand nodes and more, undo and redo take many seconds.
+- Time steps are calculated by writing every step out, so the size is the number of changing nodes times the steps.
 
 ## License
 

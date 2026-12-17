@@ -111,6 +111,67 @@ TOPICS = [
             "so nothing changes your results until you decide."),
      "delivery", "Open the Late delivery example"),
 
+    ("twoway", "Building a network", "When two things affect each other",
+     "A network cannot have a loop. Four ways to say what you mean instead.",
+     "<p>Sometimes A changes B and B changes A. Drawn as two arrows that would be a loop, and the calculation cannot go round a "
+     "loop. When you draw the second arrow the app asks what you mean:</p>"
+     "<ul><li><b>A reference-only arrow.</b> The second direction is drawn and keeps its studies and notes, and changes no result.</li>"
+     "<li><b>One direction is enough.</b> An arrow already works both ways for questions: knowing either end changes the "
+     "chance of the other. Often nothing more is needed.</li>"
+     "<li><b>A shared cause.</b> The two go together because a third thing drives both. The app adds that node with an arrow "
+     "to each.</li>"
+     "<li><b>Time steps.</b> A now affects B later, and B now affects A later. The app adds a next-step copy and switches "
+     "time steps on (see <a href=\"guide:time\">Time steps</a>).</li></ul>"
+     + ex("In the Late delivery example <i>Late delivery</i> leads to <i>Customer complaint</i>. Drag an arrow from Customer "
+          "complaint back to Late delivery: the dialog opens. Choosing <b>reference-only</b> draws a dashed arrow that holds "
+          "its own studies; the chance of a late delivery stays 6.9%. Choosing <b>time steps</b> adds "
+          "<i>Late delivery (next step)</i> with arrows from Late delivery and from Customer complaint: complaints now can "
+          "change lateness one step later.")
+     + here("Just draw the arrow. The dialog appears only when the new arrow would close a loop. Nothing is added if you cancel."),
+     "", ""),
+
+    ("manyparents", "Building a network", "A node with many parents",
+     "A table doubles with every parent. From six parents on, the app offers a shorter way.",
+     "<p>A probability table needs a row for every combination of the parents. With yes/no parents that is 2 rows for one "
+     "parent, 4 for two, 64 for six and 1,024 for ten, and no study reports that many numbers. When a table node gets its "
+     "sixth parent the app asks how you want to fill it in:</p>"
+     "<ul><li><b>Risk factors</b>: a baseline chance and one ratio per parent (see <a href=\"guide:effects\">Risk factors</a>).</li>"
+     "<li><b>Independent causes</b>: one chance per parent (see <a href=\"guide:noisy\">Independent causes</a>).</li>"
+     "<li><b>Keep the full table</b>.</li></ul>"
+     + ex("A node with six yes/no parents: the full table has 64 rows. As risk factors it needs 7 numbers: the baseline and "
+          "six odds ratios. With a hundred parents the table could not exist at all (more rows than atoms in a glass of water), "
+          "while risk factors needs 101 numbers.")
+     + here("The question comes once, when the sixth arrow is drawn into a table node. You can switch at any time under "
+            "<b>Defined by</b> in the Inspector.")
+     + note("Both short forms assume each parent acts in its own right. If two parents only matter together, keep a table for "
+            "those two in a node of their own and feed that node in."),
+     "", ""),
+
+    ("time", "Building a network", "Time steps",
+     "Things that change: draw “now and later” once, and the app repeats it for as many steps as you want.",
+     "<p>An ordinary network is one snapshot. With time steps a node can have a value at every step, and its value can depend on "
+     "the step before.</p>"
+     "<ul><li><b>Fixed</b> nodes have one value for the whole run (a trait that does not change).</li>"
+     "<li><b>Changing</b> nodes have a value at every step. Tick <i>Has a value at every step</i>; a node that depends on a "
+     "changing node changes too.</li>"
+     "<li>A <b>next-step copy</b> says how a node carries over. It is an ordinary node named “… (next step)” with an arrow "
+     "from the node itself. Its table holds the chance of each state <i>given the state one step before</i>. An arrow into the "
+     "copy from another changing node means that node's value one step earlier; an arrow from another next-step copy means "
+     "the same step.</li></ul>"
+     "<p>The step can be any length in any unit (0.5 hours, 1 day, 5 years), and the number of steps can be changed at any "
+     "time. Findings on the canvas count at the start; findings at later steps are added in the dialog. The answer is a curve: "
+     "the chance of each state at each step.</p>"
+     + ex("Made-up numbers. <i>Worn part</i> starts at 10%. Its next-step copy says: a worn part stays worn (100%), a sound "
+          "part becomes worn with chance 5% per step. Over four steps the chance of a worn part is 10%, 14.5%, 18.8% and 22.8%. "
+          "A rate turns into a chance per step as 1 − e^(−rate × step length): 0.02 per year with a step of 5 years is 9.5% per "
+          "step. A chance of 5% per step of 1 becomes 46.0% per step of 12.")
+     + here("<b>Analyze → Time steps…</b>, or right-click a node → <b>Over time</b>. Set the number of steps and the step "
+            "length, add next-step copies, pick a node and click <b>Calculate</b>. <b>Open the written-out network</b> shows every "
+            "step as its own node. Exports to other programs are written out the same way, so they give the same answers.")
+     + note("The tables are yours: changing the step length does not rewrite them. Use the rate helper in the dialog to work out "
+            "the numbers for the new length. The size grows with the number of steps (nodes that change × steps)."),
+     "", ""),
+
     ("submodels", "Building a network", "Sections (submodels)",
      "Group nodes into sections so a large web stays readable.",
      "<p>A section is a folder for nodes (other programs call it a submodel). On the canvas it shows as one box; double-click it to go inside. Arrows that cross "
@@ -324,7 +385,9 @@ TOPICS = [
           "late yourself, say by holding the van at the depot, tells you nothing about the traffic, which stays at 32.4%. Downstream "
           "both do the same: <i>Customer complaint</i> goes to 33.3%.")
      + here("Right-click a node and choose <b>Set by intervention</b>. The node gets a violet outline. Nodes downstream change; "
-            "its parents do not.") + note("Interventions only mean something if the arrows really are causal."),
+            "its parents do not.") + note("Interventions only mean something if the arrows really are causal. Each arrow has a mark "
+            "for that (<a href=\"guide:confounding\">Could something else explain this link?</a>); the answer lists the arrows "
+            "on the way that are not marked clean."),
      "do", "Show me the difference"),
 
     ("target", "Asking questions", "Targets and the watch list",
@@ -356,7 +419,22 @@ TOPICS = [
      + ex("Scenario A: heavy traffic with a new driver. Scenario B: heavy traffic with an experienced driver. The compare table shows "
           "late delivery at 15.5% in A and 10.1% in B.")
      + here("Open the <b>Scenarios</b> panel, set some evidence, click <b>Save current</b>. Double-click a scenario to load it. "
-            "Tick two or more to compare them."), "", ""),
+            "Tick two or more to compare them. <b>Expected…</b> turns a scenario into a "
+            "<a href=\"guide:testcases\">test case</a>."), "", ""),
+
+    ("testcases", "Asking questions", "Test cases: scenarios with expected answers",
+     "Write down what a scenario should give, and let the app tell you when a change breaks it.",
+     "<p>A scenario becomes a test case when you add <b>expected answers</b> to it: for chosen nodes, the chance a state "
+     "should have with the scenario's findings entered, and how far off it may be (± allowed). <b>Run all tests</b> runs every "
+     "such scenario and marks it ✓ (all pass), ✗ (one fails) or ? (a sampled answer too rough to tell).</p>"
+     "<p>Use them two ways: put in answers you know from elsewhere (a published figure, a hand calculation) to check the model, "
+     "or freeze today's answers once you trust them so a later edit cannot change them unnoticed.</p>"
+     + ex("In the Late delivery example save the scenario <i>Heavy traffic = yes</i> and expect <i>Late delivery = yes</i> "
+          "at 12.2% ± 0.5. The test passes. Now change the odds ratio of heavy traffic from 3.2 to 4: the model gives 14.7%, "
+          "the test fails by +2.5 points, and the list shows ✗ next to the scenario.")
+     + here("<b>Scenarios</b> panel: select a scenario, click <b>Expected…</b>, add rows or <b>Fill in from the model as it is "
+            "now</b>. <b>Run all tests</b> is at the top of the panel. Expected answers travel with the file and the Excel workbook."),
+     "", ""),
 
     # ------------------------------------------------------------------ embedding information
     ("sources", "Embedding information", "Sources: where the information comes from",
@@ -377,7 +455,9 @@ TOPICS = [
           "<i>Rush hour → Late delivery</i>. The entry “depot records 2024” is filed in three places (two nodes and the arrow "
           "between them), and its card says so. Every entry in this example is invented.")
      + here("Select a node or arrow and open the <b>Sources</b> tab. <b>Add source</b> opens the form; <b>Paste citation</b> makes "
-            "a source from text you copied; <b>Picture or file</b> adds a picture or document to a study you pick, or as a new "
+            "a source from text you copied. The form is in parts that open and close with a click (the paper, what it reports, "
+            "how the study was done, quote and notes, pictures and files), and so is each source in the list, so a long list stays "
+            "short until you open an entry. <b>Picture or file</b> adds a picture or document to a study you pick, or as a new "
             "source. Drop a file on a source card to attach it to that study. A small badge on the node shows how many sources it has. Sources travel with the file and go out to Excel with "
             "everything else."),
      "sources", "Show me"),
@@ -403,6 +483,48 @@ TOPICS = [
             "arrow; ticking <b>Used in the model</b> on a study marks it as the one your numbers come from. A reference-only "
             "arrow has the same page, without the part about the model."),
      "arrowinfo", "Show me"),
+
+    ("setting", "Embedding information", "How a study was done: setting and adjustment",
+     "Where a number comes from decides what it can be used for.",
+     "<p>The part <b>How the study was done</b> of a source holds the study type, the <b>setting</b>, the number studied, who "
+     "or what was studied, the follow-up, the comparator and what the number was <b>adjusted for</b>.</p>"
+     "<p>The <b>setting</b> says where the cases came from: the general population, a place where cases are already selected "
+     "(a specialist unit, a claims desk), a registry, a trial. The choice <b>Whole-population statistic</b> is for figures "
+     "counted over everyone, such as a national register or a census table, as opposed to a study of a sample. A number "
+     "measured among selected cases is usually much higher than the same number among everyone, so the two should not be mixed "
+     "in one table without thought.</p>"
+     + ex("Made-up numbers. Among all deliveries, 3% lead to a complaint (a whole-population statistic from the company's full "
+          "records). Among the deliveries the claims desk looked into, 40% did. Both are true. A node for “complaint” in a model "
+          "of all deliveries should start from the 3%; the 40% belongs to a model of the claims desk.")
+     + here("In the source form open <b>How the study was done</b> and pick the <b>Setting</b> or type your own. It is shown on "
+            "the source card and has its own column in the Excel workbook. It is information: it changes no number.")
+     + note("<b>Counting the same thing twice.</b> When several arrows into one node each carry a ratio (OR, RR, HR) from studies "
+            "that adjusted for different things, multiplying them can count one effect twice. The Checks list on the network page "
+            "warns when the “Adjusted for” entries of such studies differ. Prefer ratios from one study that adjusted for all the "
+            "parents. Example: new drivers mostly work nights. A ratio of 2.0 for new drivers that ignores night work, times a "
+            "ratio of 1.8 for night work that ignores experience, gives 3.6, more than the two together really do."),
+     "", ""),
+
+    ("confounding", "Embedding information", "Could something else explain this link?",
+     "A three-way mark on each arrow. It stays silent until you ask a what-if question.",
+     "<p>Two things can go together because one causes the other, or because something else drives both. For questions of the "
+     "kind “I see this, what does it tell me?” the difference does not matter, and the arrow works the same either way. It "
+     "matters for “what if I <i>make</i> this happen?” (see <a href=\"guide:do\">Setting a value</a>), because forcing A only "
+     "changes B if A really causes B.</p>"
+     "<p>Each arrow therefore has a mark with three positions:</p>"
+     "<ul><li><b>Not set</b> (the start): nothing is claimed.</li>"
+     "<li><b>No: clean</b>: you are confident nothing else sits behind both nodes.</li>"
+     "<li><b>Maybe something else</b>: something else may move both. The app offers to add that something as a node pointing "
+     "at both ends, which puts the other explanation into the model itself.</li></ul>"
+     "<p>The mark never changes a number and raises no warning. Only when a node is <b>set by intervention</b>, the answer of "
+     "each node downstream lists in one line the arrows on the way that are not marked clean.</p>"
+     + ex("In the Late delivery example set <i>Heavy traffic</i> by intervention and watch <i>Customer complaint</i>. Two "
+          "arrows lie on the way: Heavy traffic → Late delivery and Late delivery → Customer complaint. With both not set, "
+          "the Watch card adds: “This intervention answer reads 2 arrows on the way as cause and effect: 2 not set”. Mark the "
+          "first as <b>No: clean</b> and the line names only the second.")
+     + here("Select an arrow; the mark is on its <b>Relationship</b> tab. It has a column in the Excel workbook "
+            "(“Could something else explain it”: <i>no: clean</i> or <i>maybe</i>)."),
+     "", ""),
 
     ("figures", "Embedding information", "Pictures and files",
      "Keep the figure, table or document a number came from inside the node, the arrow or the study itself.",
@@ -639,19 +761,49 @@ TOPICS = [
             "is a confident statement about an uncertain event."), "bands", "Show me"),
 
     ("method", "Analysis", "Exact and approximate answers",
-     "How the app calculates, and what it does when a web is too dense.",
+     "How the app calculates, what it does when a web is too dense, and how it stays inside your memory.",
      "<p>Normally every answer is <b>exact</b>. The app organizes the network into clusters and passes information between them "
      "(a junction tree). This handles thousands of nodes as long as the web is not too densely tangled.</p>"
      "<p>If the clusters would need more memory than you allow, the app switches to <b>sampling</b>: it simulates many cases "
-     "consistent with your evidence and counts. Sampled answers are approximate and marked with ≈. Your targets are still computed "
+     "and weighs each by how well it fits your evidence. Sampled answers are approximate, are marked with ≈ and say how well "
+     "they are known (see <a href=\"guide:precise\">Rare events and precise answers</a>). Your targets are still computed "
      "exactly whenever the part of the web that matters for them is small enough.</p>"
+     "<p><b>Memory.</b> Samples are drawn in batches and only running totals are kept, one byte per value, so the memory "
+     "needed does not grow with the number of samples. The app never uses more than the limit in the calculation settings "
+     "(15 GB to start with). A bigger network takes longer; it does not take more than the limit.</p>"
+     "<p><b>Large networks</b> are calculated in the background: you keep working while a progress bar runs, earlier answers "
+     "stay visible until new ones are ready, and finished answers are saved with the file so it opens with them. "
+     "<b>Calculate: targets only</b> skips everything the targets and findings do not depend on.</p>"
      + ex("The Late delivery example has 10 nodes and its largest cluster holds 4 of them (Late delivery and its three parents), "
           "which takes 16 numbers, so the status bar says <i>Exact</i>. A web of several thousand nodes built from chains and small "
           "groups stays exact as well. But 30 yes/no nodes that all influence one another would form one cluster of about a billion "
           "numbers (2 multiplied by itself 30 times), roughly 8 GB. If that is more than the memory you allow, the app samples "
           "instead and marks those answers with ≈.")
-     + here("The status bar shows which method is in use. <b>Network → Calculation settings</b> sets how much memory may be used "
-            "and how many samples are drawn."), "", ""),
+     + here("The status bar shows which method is in use. <b>Network → Calculation settings</b> sets the memory limit, how many "
+            "samples are drawn, whether everything or only the targets are calculated, and how very small chances are written."),
+     "", ""),
+
+    ("precise", "Analysis", "Rare events and precise answers",
+     "Very small chances, how well a sampled answer is known, and running until it is known well enough.",
+     "<p>When a network is too dense for an exact answer the app samples. Counting how often something happens among the "
+     "samples fails for rare things: an event of 1 in 250,000 would not turn up once in 20,000 samples. So the app does not "
+     "count. For every sample it adds up the <b>chance</b> the event has in that sample's situation, which gives a usable "
+     "answer for rare events too. Findings are handled the same way: samples are steered toward what you observed instead of "
+     "being thrown away when they disagree.</p>"
+     "<p>Every sampled answer comes with how well it is known (“known to within ±4% of itself”). <b>Calculate until precise</b> "
+     "keeps sampling in the background until the answers are known to within the share you choose, or a largest number of "
+     "samples is reached. You can go on working, pause, stop and keep what was reached, and continue later, also after "
+     "saving and reopening the file.</p>"
+     + ex("Made-up numbers. A fault has a true chance of 1 in 250,000. 20,000 samples contain it 0.08 times on average, so "
+          "counting would nearly always answer zero. The app's first answer is instead “about 1 in 250,000”, known for example to "
+          "within ±30% of itself. Ask for ±5% and the run goes on until the answer is known to lie between 1 in 263,000 and "
+          "1 in 238,000.")
+     + here("<b>Analyze → Calculate until precise…</b>. Mark the nodes you care about as targets first: only they have to reach "
+            "the precision. Chances under 0.1% are written as “1 in N” (or as a small percentage or in scientific notation: "
+            "<b>Network → Calculation settings</b>). The progress bar, Pause and Stop are in the status bar.")
+     + note("Numbers are stored with about 16 significant digits, far more than any study supports. The limit for rare events "
+            "is the sampling, not the digits, and the precision setting is how you push that limit."),
+     "", ""),
 
     # ------------------------------------------------------------------ data
     ("update", "Working with data", "Updating from new population data",
@@ -750,7 +902,8 @@ TOPICS = [
           "<i>Late delivery = yes</i> still gives Heavy traffic 57.1%, exactly as before the trip.")
      + here("<b>File → Export</b>. Apart from the Excel workbook, other formats cannot hold citations and figures, so the app writes "
             "those next to the exported file as <code>name.info.json</code> and reads them back if you import that file again. "
-            "Independent-causes, risk-factor and equation nodes are exported as their full tables, so every program gets the same answers."),
+            "Independent-causes, risk-factor and equation nodes are exported as their full tables, and a network with time steps "
+            "is written out with every step as its own node, so every program gets the same answers."),
      "", ""),
 
     ("merge", "Files and code", "Merging networks and taking a part out",

@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QHBoxLayou
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..core import analysis as A
+from ..core import review as R
 from ..core.model import CHANCE, DECISION, Case, ModelError
 from . import theme as T
 from .charts import CurveChart, DistributionChart, TornadoChart, WaterfallChart, num, pct, sampled_note
@@ -270,6 +271,10 @@ class WatchCard(Card):
             r = doc.results
             if r is not None and r.method != "exact" and self.nid not in r.exact_ids:
                 parts.append(sampled_note(r, self.nid, n))
+            if not ev and any(e.get("kind") == "do" for e in doc.net.evidence.values()):
+                line = R.unclean_line(doc.net, targets={self.nid})      # arrows on the way that are not marked clean
+                if line:
+                    parts.append(line)
             self.note.setText(" · ".join(parts))
             self.note.setVisible(bool(parts))
         self.chart.setFixedHeight(max(54, self.chart.sizeHint().height()))
@@ -692,13 +697,18 @@ class ScenariosPanel(Panel):
         ll.setContentsMargins(0, 0, 0, 0)
         ll.setSpacing(5)
         ll.addWidget(row(button("Save current", self.save, icon="plus", tip="Save the evidence entered now as a scenario"),
+                         button("Run all tests", self.run_tests,
+                                tip="Run every scenario that has expected answers and say which still give them"),
                          None, HelpButton("scenarios")))
+        self.test_marks: dict[str, str] = {}      # scenario uid -> result of the last test run
         self.list = QListWidget()
         self.list.itemDoubleClicked.connect(lambda it: self.load(it.data(Qt.ItemDataRole.UserRole)))
         self.list.itemChanged.connect(lambda _it: self._mark())
         ll.addWidget(self.list, 1)
         ll.addWidget(row(link("Load", lambda: self._on_selected(self.load), "Replace the current evidence with this scenario (or double-click)"),
                          link("Update", lambda: self._on_selected(self.update), "Overwrite this scenario with the current evidence"),
+                         link("Expected…", lambda: self._on_selected(self.expected),
+                              "The answers this scenario should give. With them it becomes a test case."),
                          link("Rename", lambda: self._on_selected(self.rename)),
                          link("Delete", lambda: self._on_selected(self.delete)), None, spacing=6))
         left.setFixedWidth(270)
@@ -723,7 +733,13 @@ class ScenariosPanel(Panel):
         self.list.blockSignals(True)
         self.list.clear()
         for c in self.doc.net.cases:
-            it = QListWidgetItem(f"{c.name}   ({len(c.evidence)} finding{'s' if len(c.evidence) != 1 else ''})")
+            text = f"{c.name}   ({len(c.evidence)} finding{'s' if len(c.evidence) != 1 else ''}"
+            if c.expect:
+                text += f", {len(c.expect)} expected"
+            text += ")"
+            if c.expect and c.uid in self.test_marks:
+                text = self.test_marks[c.uid] + "  " + text
+            it = QListWidgetItem(text)
             it.setData(Qt.ItemDataRole.UserRole, c.uid)
             it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             it.setCheckState(Qt.CheckState.Checked if c.uid in ticked else Qt.CheckState.Unchecked)
@@ -781,6 +797,42 @@ class ScenariosPanel(Panel):
         import copy
         c.evidence = copy.deepcopy(self.doc.net.evidence)
         self.doc.commit("Update scenario", "info")
+
+    def expected(self, uid):
+        c = self._case(uid)
+        if c is None:
+            return
+        from .testcases import ExpectDialog
+        dlg = ExpectDialog(self.doc, c, self)
+        if run_dialog(dlg) == QDialog.DialogCode.Accepted:
+            rows = dlg.result_rows()
+            if rows != c.expect:
+                c.expect = rows
+                self.test_marks.pop(c.uid, None)
+                self.doc.commit("Expected answers", "info")
+
+    def run_tests(self, show: bool = True):
+        """Run every scenario with expected answers. Returns [(case, rows)]."""
+        from ..core import review as RV
+        from .testcases import TestRunDialog
+        net = self.doc.net
+        if not any(c.expect for c in net.cases):
+            self.doc.message.emit("No scenario has expected answers yet. Select a scenario and click Expected… to add them.")
+            return []
+        QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            results = RV.check_all(net)
+        finally:
+            QGuiApplication.restoreOverrideCursor()
+        self.test_marks = {}
+        for c, rows in results:
+            bad = sum(1 for r in rows if r["ok"] is False)
+            unsure = sum(1 for r in rows if r["ok"] is None)
+            self.test_marks[c.uid] = "✗" if bad else ("?" if unsure else "✓")
+        self.structure_changed()
+        if show:
+            run_dialog(TestRunDialog(self.doc, results, self))
+        return results
 
     def rename(self, uid):
         c = self._case(uid)

@@ -124,17 +124,18 @@ def export_csv_folder(net: Network, folder: str) -> list[str]:
             f"{s}={p:.4f}" for s, p in zip(n.state_names, res[n.id]))
         rows.append([n.id, n.name, n.kind, "; ".join(n.state_names), "; ".join(n.parents), n.def_type,
                      n.submodel, "; ".join(n.tags), n.status, n.grade, n.icd10, n.description, len(n.sources),
-                     len(n.attachments), prior, "; ".join(f"{k}={v}" for k, v in n.custom.items())])
+                     len(n.attachments), prior, "; ".join(f"{k}={v}" for k, v in n.custom.items()),
+                     f"next step of {n.later_of}" if n.later_of else ("every step" if n.time == "each" else "")])
     w("nodes.csv", ["id", "name", "kind", "states", "parents", "definition", "submodel", "tags", "status", "grade",
-                    "code", "description", "sources", "attachments", "prior", "custom"], rows)
+                    "code", "description", "sources", "attachments", "prior", "custom", "over time"], rows)
     rows = []
     for a in net.arcs.values():
         st, sign = A.influence(net, a.parent, a.child) if a.used else (0.0, 0)
         rows.append([a.parent, a.child, "yes" if a.used else "reference only", a.auto_label(),
                      f"{st:.4f}" if a.used else "", {1: "raises", -1: "lowers", 0: ""}[sign], len(a.sources),
-                     a.description])
+                     a.description, {"none": "no: clean", "possible": "maybe"}.get(a.confounding, "")])
     w("arcs.csv", ["parent", "child", "used in calculation", "label", "strength", "direction", "sources",
-                   "description"], rows)
+                   "description", "could something else explain it"], rows)
     rows = []
     for n in net.nodes.values():
         if n.kind == DECISION:

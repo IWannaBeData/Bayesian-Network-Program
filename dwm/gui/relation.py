@@ -5,14 +5,15 @@ import math
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QPen
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHeaderView, QLabel, QScrollArea, QTableWidget,
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHeaderView, QLabel, QRadioButton, QScrollArea, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
-from ..core.model import CHANCE, RELATIONS
+from ..core import review as R
+from ..core.model import CHANCE, RELATIONS, ModelError
 from . import theme as T
 from .charts import ChartWidget, num, pct
 from .infotabs import TextBox
-from .widgets import ElidedLabel, button, clear_layout, fmt, heading, hint, link, reading, row
+from .widgets import ElidedLabel, ask_text, button, clear_layout, fmt, heading, hint, link, reading, row
 
 RATIO_MEASURES = {"or", "rr", "hr", "lr+", "lr-", "lr−", "irr", "pr", "smr", "odds ratio", "relative risk", "risk ratio",
                   "hazard ratio", "rate ratio", "likelihood ratio", "prevalence ratio"}
@@ -207,6 +208,21 @@ class RelationTab(QWidget):
         self.description = TextBox(height=46, placeholder="The relationship in a sentence: how it works, when it holds")
         self.description.committed.connect(self._set_description)
         lay.addWidget(self.description)
+        # ---- the arrow button: could something else explain this link?
+        lay.addWidget(heading("Could something else explain this link?", "confounding"))
+        self.conf = {}
+        for code, text, tip in (
+                ("", "Not set", "Nothing is claimed either way. The arrow works exactly the same for every question."),
+                ("none", "No: clean", "You are confident that nothing else sits behind both nodes: changing the first really changes the second."),
+                ("possible", "Maybe something else", "Something else may move both nodes, so part of this link may not be cause and effect.")):
+            b = QRadioButton(text)
+            b.setToolTip(tip + "\nThis mark never changes a number. It is listed with the answer when you set a node by intervention.")
+            b.toggled.connect(lambda on, c=code: self._set_confounding(c) if on else None)
+            self.conf[code] = b
+        lay.addWidget(row(self.conf[""], self.conf["none"], self.conf["possible"], None, spacing=12))
+        self.conf_more = row(link("Add the “something else” as a node…", self._add_shared_cause,
+                                  "Add a node that points at both ends of this arrow, so the model itself holds the other explanation"), None)
+        lay.addWidget(self.conf_more)
         self.studies_head = heading("What the studies report", "arrowinfo", extra=[
             link("Open the list", lambda: self.show_sources() if self.show_sources else None,
                  "Every detail of each study: citation, excerpt, pictures and files"),
@@ -242,6 +258,8 @@ class RelationTab(QWidget):
         if not self.relation.lineEdit().hasFocus():
             self.relation.setCurrentText(a.relation)
         self.description.set_text(a.description)
+        self.conf.get(a.confounding, self.conf[""]).setChecked(True)
+        self.conf_more.setVisible(a.confounding == "possible")
         self._loading = False
         self.build_studies()
         self.build_model()
@@ -254,6 +272,30 @@ class RelationTab(QWidget):
             return
         a.relation = t
         self.doc.commit("Describe relationship", "info", origin=self)
+
+    def _set_confounding(self, code):
+        a = self.arc
+        if a is None or self._loading or a.confounding == code:
+            return
+        a.confounding = code
+        self.conf_more.setVisible(code == "possible")
+        self.doc.commit("Mark arrow", "info", origin=self)
+
+    def _add_shared_cause(self):
+        a = self.arc
+        if a is None:
+            return
+        net = self.doc.net
+        name = ask_text(self, "Add the something else", "Name of the thing that may move both nodes:",
+                        f"Shared cause of {net.nodes[a.parent].name} and {net.nodes[a.child].name}")
+        if not name or not name.strip():
+            return
+        try:
+            R.add_shared_cause(net, a.parent, a.child, name)
+        except ModelError as e:
+            self.doc.message.emit(str(e))
+            return
+        self.doc.commit("Add shared cause", "structure")
 
     def _set_description(self, text):
         a = self.arc

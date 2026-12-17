@@ -477,6 +477,8 @@ class SourceDialog(QDialog):
         bb.rejected.connect(self.reject)
         outer.addWidget(bb)
         self._fill_strip()
+        for fo in self.folds.values():
+            fo.refresh_summary()
         self.resize(660, min(760, inner.sizeHint().height() + 110))
 
     # ---- what it is about

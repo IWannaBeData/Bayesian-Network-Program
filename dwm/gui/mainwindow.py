@@ -29,6 +29,9 @@ from .extras import ReportDialog, add_test_dialog
 from ..core.merge import extract_network, merge_network
 from .guide import GuidePanel
 from .infotabs import SOURCE_MIME
+from .links import ManyParentsDialog, TwoWayDialog, wants_guard
+from .timeview import TimeDialog, add_later_copy, toggle_changes
+from ..core import timesteps as TS
 from .inspector import Inspector, soft_evidence_dialog
 from .outline import CommandPalette, LibraryPanel, MiniMap, OutlinePanel, Welcome
 from .panels import AskNextPanel, ConsolePanel, ImpactPanel, ScenariosPanel, SensitivityPanel, WatchPanel
@@ -526,6 +529,8 @@ class MainWindow(QMainWindow):
                          tip="Select two nodes, then trace how information flows between them", menu_path="Analyze")
         self.a_mpe = A_("Most likely explanation…", self.mpe, menu_path="Analyze")
         self.a_console = A_("Console", lambda: self.show_panel(self.console), None, "terminal", menu_path="Analyze")
+        self.a_time = A_("Time steps…", self.time_dialog,
+                         tip="Nodes that change over time: how many steps, how long each is, and the answer as a curve", menu_path="Analyze")
         self.a_precise = A_("Calculate until precise…", self.precise_dialog,
                             tip="Keep sampling in the background until the answers are as precise as you ask, however long it takes", menu_path="Analyze")
         self.a_pause = A_("Pause the calculation", self.toggle_pause, tip="Pause or go on with the calculation that is running", menu_path="Analyze")
@@ -635,7 +640,7 @@ class MainWindow(QMainWindow):
         m = mb.addMenu("&Analyze")
         m.addActions([self.a_ask, self.a_sens, self.a_impact, self.a_scen])
         m.addSeparator()
-        m.addActions([self.a_path, self.a_mpe])
+        m.addActions([self.a_path, self.a_mpe, self.a_time])
         m.addSeparator()
         m.addActions([self.a_bands, self.a_strength, self.a_console])
         m.addSeparator()
@@ -874,6 +879,15 @@ class MainWindow(QMainWindow):
         if self.doc.job is not None:
             self.doc.stop_job()
             self.say("Stopping after the batch in hand. The answers reached so far will be shown.")
+
+    def time_dialog(self, node_id: str | None = None):
+        if not node_id:
+            nodes, *_ = self.scene.selected()
+            node_id = nodes[0] if nodes else None
+            n = self.doc.net.nodes.get(node_id) if node_id else None
+            if n is not None and n.later_of:
+                node_id = n.later_of
+        run_dialog(TimeDialog(self.doc, self, node_id, open_network=self.open_network))
 
     def precise_dialog(self):
         doc = self.doc
@@ -1319,17 +1333,29 @@ class MainWindow(QMainWindow):
             return
         child = net.nodes[target]
         if net.would_cycle(src, target):
-            if confirm(self, "That would create a loop",
-                       f"{net.nodes[target].name} already leads to {net.nodes[src].name}, so an arrow back would form a loop, "
-                       "which a Bayesian network cannot have.\n\nAdd it as a reference-only arrow instead? It keeps sources and notes "
-                       "but takes no part in the calculation.", "Add as reference-only"):
-                self.doc.add_arc(src, target, used=False)
+            dlg = TwoWayDialog(net, src, target, self)
+            if run_dialog(dlg) == QDialog.DialogCode.Accepted:
+                new = dlg.apply(self.doc)
+                if new:
+                    it = self.scene.node_item(new)
+                    if it is not None:
+                        self.scene.clearSelection()
+                        it.setSelected(True)
+                    if dlg.choice() == "time":
+                        self.say(f"Added “{net.nodes[new].name}”. Its table says how the value carries over from one step "
+                                 "to the next; Analyze → Time steps shows the curve.")
             return
         size = child.n
         for p in child.parents:
             size *= net.nodes[p].n
         size *= net.nodes[src].n
-        self.doc.add_arc(src, target)
+        if self.doc.add_arc(src, target) is None:
+            return
+        if wants_guard(net, target):
+            dlg = ManyParentsDialog(net, target, self)
+            if run_dialog(dlg) == QDialog.DialogCode.Accepted:
+                dlg.apply(self.doc)
+            return
         if child.def_type == "table" and child.kind == CHANCE and size > 512:
             self.say(f"{child.name} now has a table of {size // child.n:,} rows. With this many parents, “Independent causes” or "
                      "“Risk factors” in the Inspector needs only one number per parent.")
@@ -1971,6 +1997,21 @@ class MainWindow(QMainWindow):
         m.addAction(self.a_report)
         if n.kind == CHANCE and len(nodes) <= 1:
             m.addAction(self.a_add_test)
+            tm = m.addMenu("Over time")
+            tm.setToolTipsVisible(True)
+            if n.later_of:
+                a = tm.addAction(f"This is the next-step copy of {net.nodes[n.later_of].name}" if n.later_of in net.nodes else "Next-step copy")
+                a.setEnabled(False)
+            else:
+                has_copy = nid in TS.twins(net)
+                a = tm.addAction("Has a value at every step", lambda: toggle_changes(self.doc, nid, not (n.time == "each" or has_copy)))
+                a.setCheckable(True)
+                a.setChecked(n.time == "each" or has_copy)
+                a.setToolTip("Off: one value for the whole run. On: a value at each time step.")
+                a = tm.addAction("Add its next-step copy", lambda: add_later_copy(self.doc, nid))
+                a.setEnabled(not has_copy)
+                a.setToolTip("A node for this one a step later; its table says how the value carries over")
+            tm.addAction("Time steps…", lambda: self.time_dialog(n.later_of or nid))
         m.addSeparator()
         m.addAction(self.a_focus)
         if len(nodes) == 2:
@@ -2364,7 +2405,8 @@ class MainWindow(QMainWindow):
         if not path:
             return
         try:
-            notes = {"py": CODE.save_python, "pgmpy": CODE.save_pgmpy, "r": CODE.save_r}[kind](self.doc.net, path)
+            out_net, time_notes = IO.written_out(self.doc.net)
+            notes = time_notes + list({"py": CODE.save_python, "pgmpy": CODE.save_pgmpy, "r": CODE.save_r}[kind](out_net, path) or [])
         except Exception as e:      # noqa: BLE001
             info(self, "Could not export", "The export did not work.", str(e))
             return

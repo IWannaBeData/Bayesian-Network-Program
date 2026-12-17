@@ -29,7 +29,7 @@ STATUSES = ["", "draft", "needs review", "verified"]
 RELATIONS = ["", "causes", "raises the chance of", "lowers the chance of", "is a sign of", "is measured by",
              "is associated with", "is a kind of", "is part of", "comes before", "depends on"]
 SETTINGS = ["", "General population", "Whole-population statistic", "Primary care", "Hospital",
-            "Disease registry", "Trial", "Other"]      # where the people (or things) in a study came from
+            "Registry", "Trial", "Other"]      # where the people (or things) in a study came from
 CONFOUNDING = ["", "none", "possible"]                 # the arrow button: could something else explain this link?
 MEASURES = ["", "Prevalence", "Incidence", "OR", "RR", "HR", "Sensitivity", "Specificity",
             "LR+", "LR-", "PPV", "NPV", "Risk difference", "Correlation", "Other"]
@@ -353,6 +353,8 @@ class Node(Info):
         self.icd10 = ""
         self.target = False
         self.submodel = ""          # id of containing submodel ("" = top level)
+        self.time = ""              # "" one value for the whole run; "each" a value at every time step
+        self.later_of = ""          # id of the node this one is the next-step copy of ("" = an ordinary node)
         # look
         self.x = 0.0
         self.y = 0.0
@@ -433,7 +435,7 @@ class Node(Info):
             d["expression"] = self.expression
         if self.param_sources:
             d["param_sources"] = dict(self.param_sources)
-        for k in ("ordered", "icd10", "target", "submodel", "w", "color", "display", "watch"):
+        for k in ("ordered", "icd10", "target", "submodel", "time", "later_of", "w", "color", "display", "watch"):
             v = getattr(self, k)
             if v:
                 d[k] = v
@@ -451,7 +453,7 @@ class Node(Info):
         n.effects = d.get("effects")
         n.expression = d.get("expression", "")
         n.param_sources = dict(d.get("param_sources", {}))
-        for k in ("ordered", "icd10", "target", "submodel", "w", "color", "display", "watch"):
+        for k in ("ordered", "icd10", "target", "submodel", "time", "later_of", "w", "color", "display", "watch"):
             if k in d:
                 setattr(n, k, d[k])
         n.x = float(d.get("x", 0))
@@ -474,6 +476,7 @@ class Arc(Info):
         self.style = ""      # "", "dash", "dot"
         self.label = ""      # "" = automatic (from first used source)
         self.relation = ""   # how the parent relates to the child, in words ("causes", "is a sign of", ...)
+        self.confounding = ""   # could something else explain this link? "" not set, "none" clean, "possible" maybe
 
     @property
     def key(self):
@@ -497,7 +500,7 @@ class Arc(Info):
         d = {"parent": self.parent, "child": self.child}
         if not self.used:
             d["used"] = False
-        for k in ("width", "color", "style", "label", "relation"):
+        for k in ("width", "color", "style", "label", "relation", "confounding"):
             if getattr(self, k):
                 d[k] = getattr(self, k)
         return self._info_to_dict(d)
@@ -508,9 +511,11 @@ class Arc(Info):
     @classmethod
     def from_dict(cls, d):
         a = cls(d["parent"], d["child"], d.get("used", True))
-        for k in ("width", "color", "style", "label", "relation"):
+        for k in ("width", "color", "style", "label", "relation", "confounding"):
             if k in d:
                 setattr(a, k, d[k])
+        if a.confounding not in CONFOUNDING:
+            a.confounding = ""
         a._info_from_dict(d)
         return a
 
@@ -570,15 +575,20 @@ class Case:
     notes: str = ""
     color: str = ""
     uid: str = field(default_factory=new_uid)
+    # the answers this scenario should give: [{"node": id, "state": name, "value": chance 0-1, "tol": allowed difference}]
+    expect: list = field(default_factory=list)
 
     def to_dict(self):
-        return {"uid": self.uid, "name": self.name, "evidence": _clean(self.evidence), "notes": self.notes,
-                "color": self.color}
+        d = {"uid": self.uid, "name": self.name, "evidence": _clean(self.evidence), "notes": self.notes,
+             "color": self.color}
+        if self.expect:
+            d["expect"] = _clean(self.expect)
+        return d
 
     @classmethod
     def from_dict(cls, d):
         return cls(d.get("name", "Scenario"), dict(d.get("evidence", {})), d.get("notes", ""), d.get("color", ""),
-                   d.get("uid") or new_uid())
+                   d.get("uid") or new_uid(), [dict(e) for e in d.get("expect", []) if isinstance(e, dict)])
 
 
 # ---------------------------------------------------------------- network
@@ -782,6 +792,14 @@ class Network(Info):
         self.evidence.pop(id, None)
         for c in self.cases:
             c.evidence.pop(id, None)
+            if c.expect:
+                c.expect = [e for e in c.expect if e.get("node") != id]
+        for m in self.nodes.values():
+            if m.later_of == id:
+                m.later_of = ""             # its next-step copy becomes an ordinary node
+        t = self.settings.get("time")
+        if isinstance(t, dict) and t.get("findings"):
+            t["findings"] = [f for f in t["findings"] if f.get("node") != id]
         self.touch_structure()
 
     def rename_node(self, old: str, new: str):
@@ -819,6 +837,17 @@ class Network(Info):
         for c in self.cases:
             if old in c.evidence:
                 c.evidence[new] = c.evidence.pop(old)
+            for e in c.expect:
+                if e.get("node") == old:
+                    e["node"] = new
+        for m in self.nodes.values():
+            if m.later_of == old:
+                m.later_of = new
+        t = self.settings.get("time")
+        if isinstance(t, dict):
+            for f in t.get("findings", []):
+                if f.get("node") == old:
+                    f["node"] = new
         self.touch_structure()
 
     # ---- arcs
@@ -1029,6 +1058,14 @@ class Network(Info):
             ev = cs.evidence.get(id)
             if ev and ev.get("state") == old:
                 ev["state"] = new
+            for e in cs.expect:
+                if e.get("node") == id and e.get("state") == old:
+                    e["state"] = new
+        t = self.settings.get("time")
+        if isinstance(t, dict):
+            for f in t.get("findings", []):
+                if f.get("node") == id and f.get("state") == old:
+                    f["state"] = new
         self.touch_params(n)
 
     def move_state(self, id: str, index: int, new_index: int):
@@ -1260,6 +1297,8 @@ class Network(Info):
             n = Node.from_dict(nd)
             net.nodes[n.id] = n
         for n in net.nodes.values():
+            if n.later_of and (n.later_of not in net.nodes or n.later_of == n.id):
+                n.later_of = ""
             n.parents = [p for p in n.parents if p in net.nodes]
             cards = net.parent_cards(n)
             shape = cards + ((n.n,) if n.kind == CHANCE else ())

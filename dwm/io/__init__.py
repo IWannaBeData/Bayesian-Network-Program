@@ -53,6 +53,18 @@ def load(path: str) -> Network:
     return net
 
 
+def written_out(net: Network) -> tuple[Network, list[str]]:
+    """The network as another program should get it. Other programs do not know this program's time steps,
+    so a network that uses them is written out with every step as its own node; they then give the same answers."""
+    from ..core import timesteps as TS
+    t = TS.time_settings(net)
+    if t["steps"] > 0 and TS.changing(net):
+        u, _index = TS.unroll(net)
+        return u, [f"Time steps: the {t['steps']} steps were written out, each as its own node (named “…, "
+                   f"{TS.step_label(net, 0)}” and so on), so the other program gives the same answers."]
+    return net, []
+
+
 def save(net: Network, path: str, companion: bool = True) -> list[str]:
     """Save in the format given by the file extension. Returns notes about anything the format
     could not hold."""
@@ -68,6 +80,8 @@ def save(net: Network, path: str, companion: bool = True) -> list[str]:
     if low == ".json":
         native.save_json(net, path)
         return notes
+    whole = net                         # the companion file keeps the network as it is drawn
+    net, time_notes = written_out(net)
     if low == ".xdsl":
         notes = xdsl.save(net, path)
     elif low == ".net":
@@ -90,14 +104,19 @@ def save(net: Network, path: str, companion: bool = True) -> list[str]:
         notes = code.save_r(net, path)
     else:
         raise ModelError(f"Don't know how to save as {ext}")
-    if companion and _has_embedded(net):
+    notes = time_notes + list(notes)
+    if companion and _has_embedded(whole):
         side = os.path.splitext(path)[0] + ".info.json"
-        native.save_json(net, side)
-        notes.append(f"Sources, figures' captions and custom fields do not fit in this format; "
-                     f"they were written to {os.path.basename(side)}.")
+        native.save_json(whole, side)
+        notes.append(f"Sources, figures' captions, custom fields, arrow marks, test cases and time settings do not fit in "
+                     f"this format; they were written to {os.path.basename(side)}.")
     return notes
 
 
 def _has_embedded(net: Network) -> bool:
     holders = [net] + list(net.nodes.values()) + list(net.arcs.values())
-    return any(h.sources or h.attachments or h.custom or h.notes for h in holders)
+    if any(h.sources or h.attachments or h.custom or h.notes for h in holders):
+        return True
+    if any(a.confounding for a in net.arcs.values()) or any(c.expect for c in net.cases):
+        return True
+    return bool(net.settings.get("time")) or any(n.time or n.later_of for n in net.nodes.values())

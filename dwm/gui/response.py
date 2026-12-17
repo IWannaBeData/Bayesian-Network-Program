@@ -395,13 +395,35 @@ class RegressionDialog(QDialog):
             self.col_title.setText("Adds to the chance")
 
     def _switch_form(self, _on=None):
-        """Change between the two forms. The numbers typed stay as they are: they mean different things in each form."""
+        """Change between the two forms. The numbers are carried across so the node says nearly the same thing:
+        the chance with every term at zero stays, and so does the chance with each single term one step up."""
         kind = "additive" if self.form_linear.isChecked() else "logistic"
         if kind == self.kind:
             return
         if self.kind == "logistic" and self.as_or.isChecked():
             self.as_b.setChecked(True)          # back to plain coefficients before leaving the logistic form
+        b0 = self._read(self.intercept)
+        coefs = [self._read(e) for _pid, _st, e in self.terms]
         self.kind = kind
+        if b0 is not None:
+            def sig(x):
+                return 1 / (1 + math.exp(-x)) if x >= 0 else math.exp(x) / (1 + math.exp(x))
+
+            def logit(q):
+                q = min(1 - 1e-6, max(1e-6, q))
+                return math.log(q / (1 - q))
+            if kind == "additive":
+                p0 = sig(b0)
+                self.intercept.set_value(p0, 6)
+                for (_pid, _st, e), c in zip(self.terms, coefs):
+                    if c is not None:
+                        e.set_value(sig(b0 + c) - p0, 6)
+            else:
+                l0 = logit(b0)
+                self.intercept.set_value(l0, 6)
+                for (_pid, _st, e), c in zip(self.terms, coefs):
+                    if c is not None:
+                        e.set_value(logit(b0 + c) - l0, 6)
         self._show_form()
         if kind == "logistic":
             self._intercept_typed()
