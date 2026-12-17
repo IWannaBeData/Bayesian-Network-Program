@@ -14,14 +14,13 @@ import numpy as np
 
 from . import definitions as D
 from .model import CHANCE, DECISION, DEF_NOISY, UTILITY, ModelError, Network, Node
+from .sampling import InconsistentEvidence, SamplingRun, available_memory_bytes
 
 
 class TooComplex(Exception):
     pass
 
 
-class InconsistentEvidence(ModelError):
-    pass
 
 
 def system_memory_bytes() -> int:
@@ -58,6 +57,8 @@ class Result:
         self.exact_ids: set[str] = set()
         self.ess = 0.0                # effective sample size (sampling)
         self.samples = 0
+        self.se: dict[str, np.ndarray] = {}   # standard error of each sampled probability
+        self.scope = "all"            # "all" | "targets" (only what the targets and findings depend on)
         self.error = ""
         self.treewidth = 0
         self.total_table = 0
@@ -495,7 +496,8 @@ class Engine:
     @property
     def max_total(self) -> float:
         frac = float(self.net.settings.get("memory_fraction", 0.5))
-        return max(1e6, system_memory_bytes() * frac / 32.0)     # ~4 arrays of 8-byte floats
+        limit = float(self.net.settings.get("memory_limit_gb", 15.0)) * 1024 ** 3
+        return max(1e6, min(system_memory_bytes() * frac, limit) / 32.0)     # ~4 arrays of 8-byte floats
 
     def compiled(self):
         """The junction tree for the whole network, or None when it is too complex."""
@@ -526,33 +528,68 @@ class Engine:
         return self._sub[key]
 
     # ---- main entry
+    def relevant(self, targets, ev=None) -> set[str]:
+        """The nodes an answer about `targets` can depend on: the targets, the nodes with findings,
+        and everything above either. Nothing else can change the answer."""
+        ev = self.net.evidence if ev is None else ev
+        keep = {i for i in set(targets) | set(ev) if i in self.net.nodes}
+        return keep | self.net.ancestors(keep)
+
     def infer(self, evidence: dict | None = None, node_overrides: dict | None = None,
-              targets: set | None = None, samples: int | None = None) -> Result:
+              targets: set | None = None, samples: int | None = None, scope: str | None = None,
+              tolerance: float | None = None) -> Result:
+        """Posterior of every node (scope "all") or of the targets and what they depend on
+        (scope "targets"). `tolerance` keeps a sampled answer going until every target state is
+        known to within that fraction of itself, up to the limits in the settings."""
         net = self.net
         ev = net.evidence if evidence is None else evidence
+        scope = scope or net.settings.get("scope", "all")
         cache_key = None
-        if evidence is None and node_overrides is None and targets is None and samples is None:
-            cache_key = (net.struct_rev, net.param_rev, net.evid_rev)
+        if evidence is None and node_overrides is None and targets is None and samples is None \
+                and tolerance is None:
+            cache_key = (net.struct_rev, net.param_rev, net.evid_rev, scope, self.sample_count)
             if self._last_key == cache_key:
                 return self._last
         res = Result()
-        comp = self.compiled()
+        tg = set(targets or ()) | {n.id for n in net.nodes.values() if n.target}
+        tg = {i for i in tg if i in net.nodes}
+        only = scope == "targets" and bool(tg)
         try:
+            comp = None
+            if only:
+                ids = self.relevant(tg, ev)
+                if len(ids) < len(net.nodes):
+                    sub = self.compiled_for(tg | {i for i in ev if i in net.nodes})
+                    res.scope = "targets"
+                    if sub is not None:
+                        self._exact(sub, ev, node_overrides, res)
+                        res.method = "exact"
+                        res.exact_ids = set(res.marginals)
+                    else:
+                        self._sample(ev, node_overrides, res, samples or self.sample_count, ids=ids,
+                                     tolerance=tolerance, targets=tg)
+                        res.method = "sampling"
+                    if cache_key is not None:
+                        self._last, self._last_key = res, cache_key
+                    return res
+            comp = self.compiled()
             if comp is not None:
                 self._exact(comp, ev, node_overrides, res)
                 res.method = "exact"
                 res.exact_ids = set(net.nodes)
             else:
-                tg = set(targets or ()) | {n.id for n in net.nodes.values() if n.target}
                 sub = None
                 if tg:
-                    sub = self.compiled_for(tg | set(ev))
-                self._sample(ev, node_overrides, res, samples or self.sample_count)
+                    sub = self.compiled_for(tg | {i for i in ev if i in net.nodes})
+                self._sample(ev, node_overrides, res, samples or self.sample_count,
+                             tolerance=tolerance, targets=tg or None)
                 res.method = "sampling"
                 if sub is not None:
                     r2 = Result()
                     self._exact(sub, ev, node_overrides, r2)
                     res.marginals.update(r2.marginals)
+                    for i in r2.marginals:
+                        res.se.pop(i, None)
                     res.exact_ids = set(r2.marginals)
                     res.log_pe = r2.log_pe
                     res._comp, res._psi = r2._comp, r2._psi
@@ -582,54 +619,24 @@ class Engine:
         res.treewidth, res.total_table = comp.treewidth, comp.total_table
 
     # ---- sampling
-    def _sample(self, ev, node_overrides, res: Result, m: int):
-        net = self.net
-        rng = self.rng
-        order = net.topological_order()
-        S = {}
-        logw = np.zeros(m)
-        for nid in order:
-            n = net.nodes[nid]
-            if n.kind == UTILITY:
-                continue
-            e = ev.get(nid)
-            src = node_overrides.get(nid, n) if node_overrides else n
-            if n.kind == DECISION:
-                P = np.full((m, n.n), 1.0 / n.n)
-            else:
-                cfg = np.stack([S[p] for p in n.parents], axis=1) if n.parents else np.zeros((m, 0), dtype=np.int64)
-                P = D.cond_dist(net, src, cfg)
-            if e is not None:
-                kind = e.get("kind", "hard")
-                if kind == "soft":
-                    lam = np.array(e["likelihood"], dtype=float)
-                    Q = P * lam
-                    s = Q.sum(axis=1)
-                    with np.errstate(divide="ignore"):
-                        logw += np.log(s)
-                    P = Q / np.maximum(s, 1e-300)[:, None]
-                else:
-                    si = n.state_index(e["state"])
-                    S[nid] = np.full(m, si, dtype=np.int64)
-                    if kind != "do":
-                        with np.errstate(divide="ignore"):
-                            logw += np.log(P[:, si])
-                    continue
-            c = np.cumsum(P, axis=1)
-            u = rng.random(m) * c[:, -1]
-            S[nid] = np.minimum((u[:, None] > c).sum(axis=1), n.n - 1).astype(np.int64)
-        mx = logw.max()
-        if not np.isfinite(mx):
-            raise InconsistentEvidence("The evidence is impossible (or too unlikely to sample) under this network.")
-        w = np.exp(logw - mx)
-        sw = w.sum()
-        res.log_pe = float(mx + math.log(sw / m))
-        res.ess = float(sw * sw / (w * w).sum())
-        res.samples = m
-        for nid, s in S.items():
-            n = net.nodes[nid]
-            res.marginals[nid] = np.bincount(s, weights=w, minlength=n.n) / sw
-        res._samples = (S, w)
+    def memory_limit_bytes(self) -> float:
+        """Most memory the calculation may use: the limit from the settings, and never more than
+        most of what is free right now."""
+        limit = float(self.net.settings.get("memory_limit_gb", 15.0)) * 1024 ** 3
+        return max(64 * 1024 ** 2, min(limit, 0.8 * available_memory_bytes()))
+
+    def sampling_run(self, ev=None, node_overrides=None, ids=None, rng=None, targets=None) -> SamplingRun:
+        """A resumable sampling run (see dwm.core.sampling)."""
+        ev = self.net.evidence if ev is None else ev
+        return SamplingRun(self.net, ev, node_overrides, ids=ids, rng=rng or self.rng,
+                           memory_bytes=min(0.5 * self.memory_limit_bytes(), 2 * 1024 ** 3), targets=targets)
+
+    def _sample(self, ev, node_overrides, res: Result, m: int, ids=None, tolerance=None, targets=None):
+        run = self.sampling_run(ev, node_overrides, ids, targets=targets)
+        cap = int(self.net.settings.get("max_samples", 2_000_000)) if tolerance else None
+        secs = float(self.net.settings.get("precision_seconds", 20.0)) if tolerance else None
+        run.run(m, tolerance=tolerance, targets=targets, max_samples=cap, seconds=secs)
+        run.fill(res)
 
     def sample_cases(self, m: int, rng=None) -> dict[str, np.ndarray]:
         """Forward-sample complete cases (no evidence)."""
