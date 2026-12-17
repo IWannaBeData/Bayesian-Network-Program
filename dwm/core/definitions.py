@@ -527,9 +527,15 @@ def _state_number(p: Node, i: int, vals) -> float:
 def _bins_normal(n: Node, mean, sd):
     mean, sd = _f(mean), max(1e-9, _f(sd))
     out = []
+    # A value below the lowest range or above the highest one belongs to that end state: the
+    # ranges say where the states meet, not where the quantity stops. (Otherwise a mean far
+    # outside the ranges would leave every state at zero.)
+    los = [float(s.lo) for s in n.states if s.lo is not None]
+    his = [float(s.hi) for s in n.states if s.hi is not None]
+    bottom, top = (min(los) if los else None), (max(his) if his else None)
     for i, s in enumerate(n.states):
-        lo = -math.inf if s.lo is None else float(s.lo)
-        hi = math.inf if s.hi is None else float(s.hi)
+        lo = -math.inf if s.lo is None or float(s.lo) == bottom else float(s.lo)
+        hi = math.inf if s.hi is None or float(s.hi) == top else float(s.hi)
         if s.lo is None and s.hi is None:
             if s.value is None:
                 raise ModelError(f"{n.id}: normal() needs states with ranges or values")

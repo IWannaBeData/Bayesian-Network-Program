@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt
+from PySide6.QtCore import QTimer, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QPainterPath, QPen
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QGridLayout, QLabel, QRadioButton, QVBoxLayout,
                                QWidget)
@@ -229,7 +229,7 @@ class RegressionDialog(QDialog):
         net = doc.net
         n = net.nodes[nid]
         self.setWindowTitle(f"Regression for {n.name}")
-        self.setMinimumWidth(560)
+        self.setMinimumWidth(620)
         lay = QVBoxLayout(self)
         lay.setSpacing(9)
         vals = n.state_values()
@@ -393,6 +393,13 @@ class RegressionDialog(QDialog):
             self.intro.setText(f"Linear: the chance that {n.name} is {self.first_name} = intercept + coefficient × each parent. "
                                "A coefficient of 0.10 adds ten percentage points. A result below 0% or above 100% is held at the edge.")
             self.col_title.setText("Adds to the chance")
+        QTimer.singleShot(0, self._fit)
+
+    def _fit(self):
+        """Grow to what the form now shown needs (the logistic form has two more rows)."""
+        need = self.sizeHint().height()
+        if self.height() < need:
+            self.resize(self.width(), need)
 
     def _switch_form(self, _on=None):
         """Change between the two forms. The numbers are carried across so the node says nearly the same thing:

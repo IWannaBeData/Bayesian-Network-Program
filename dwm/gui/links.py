@@ -122,7 +122,7 @@ class ManyParentsDialog(QDialog):
             return rb
         option(DEF_EFFECTS, "Risk factors: one ratio per parent",
                "A baseline chance, and for each parent how much it multiplies the odds or the risk (an odds ratio or "
-               "relative risk, as studies report them). The current table is converted as closely as possible.", two)
+               "relative risk, as studies report them). The current table is converted as closely as possible.")
         option(DEF_NOISY, "Independent causes: one chance per parent",
                "Each parent can bring the result about on its own with its own chance, plus a chance that it happens "
                "with no cause listed (noisy-OR).")

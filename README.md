@@ -139,7 +139,7 @@ Networks of thousands of nodes open, calculate and stay navigable. Exact calcula
 allows it. Denser networks are sampled in batches that keep only running totals, so memory does not grow with the
 number of samples and stays under a limit you set (15 GB to start with). On a 4-core test machine a network of 3,000
 nodes and 4,460 arrows that is too dense for exact calculation took about 2 seconds and 115 MB per answer, 30,000 nodes
-about 22 seconds, and 200,000 nodes about two and a half minutes within 3.5 GB. Large networks are calculated in the
+about 25 seconds, and 200,000 nodes about three minutes within 3.5 GB. Large networks are calculated in the
 background, and their answers are saved with the file.
 
 Rare events are estimated from the chance in each sample, not by counting, each sampled answer says how well it is
@@ -254,8 +254,10 @@ exported Python script answers queries with NumPy alone, so a network can run wh
 | Picture | | yes | PNG, SVG or PDF of the canvas |
 
 The other programs' formats cannot hold sources, notes or figures. When exporting to them, the program writes those into
-a companion `name.info.json` file beside the export and reads it back if that file is opened again. Independent-cause,
-risk-factor and equation nodes are exported as their full tables, so every program gets the same answers.
+a companion `name.info.json` file beside the export and reads it back if that file is opened again while the companion
+is still beside it (the numbers always come from the imported file). Independent-cause, risk-factor and equation nodes are
+exported as their full tables, and time steps are written out step by step, so every program works out the same numbers.
+Findings are not part of an export.
 
 ![The network after observing a late delivery, with arrow strength shown, and the Guide open on the right](docs/images/evidence-and-guide.png)
 
@@ -313,7 +315,9 @@ tests with sensitivity and specificity, ICD-10 codes and sorting) are still here
 - Very dense networks fall back to sampling, which gives approximate answers (marked as such, each with how well it is
   known).
 - Sampling uses one processor core and no graphics card.
-- On networks of a hundred thousand nodes and more, undo and redo take many seconds.
+- Undo and redo slow down with size: well under a second at 5,000 nodes, about 8 seconds at 30,000, longer above.
+- A sampled answer for a rare result that needs two rare parents at once, when those two go together, stays rough; its
+  error bar says so. Exact calculation (targets only, or a less tangled network) gives the sharp number.
 - Time steps are calculated by writing every step out, so the size is the number of changing nodes times the steps.
 
 ## License

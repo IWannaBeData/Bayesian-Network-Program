@@ -28,7 +28,8 @@ DEF_TABLE, DEF_NOISY, DEF_EFFECTS, DEF_EXPR = "table", "noisy", "effects", "expr
 STATUSES = ["", "draft", "needs review", "verified"]
 RELATIONS = ["", "causes", "raises the chance of", "lowers the chance of", "is a sign of", "is measured by",
              "is associated with", "is a kind of", "is part of", "comes before", "depends on"]
-SETTINGS = ["", "General population", "Whole-population statistic", "Primary care", "Hospital",
+SETTINGS = ["", "General population", "Whole-population statistic", "Community sample",
+            "Selected or referred cases",
             "Registry", "Trial", "Other"]      # where the people (or things) in a study came from
 CONFOUNDING = ["", "none", "possible"]                 # the arrow button: could something else explain this link?
 MEASURES = ["", "Prevalence", "Incidence", "OR", "RR", "HR", "Sensitivity", "Specificity",

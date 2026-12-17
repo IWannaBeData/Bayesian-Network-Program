@@ -11,6 +11,10 @@ Very large networks and rare events
   chances, not a count, so events far rarer than one in the number of samples get a usable answer. Each sampled answer
   says how well it is known, and chances under 0.1% are written out ("1 in 250,000", a small percentage or scientific
   notation).
+- The error bars of sampled rare events hold: a node next to a target has its rare states drawn on purpose more often
+  (and weighted back), an answer resting on a handful of samples gets a wide error bar, and a rare state of a parent
+  that was hardly drawn is filled in from that parent's own estimate, so a rare effect of a rare cause comes out right
+  link after link. Checked against exact answers on 1,300 random networks (tests/external).
 - Analyze > Calculate until precise keeps sampling in the background until the answers are known to within the share you
   choose. It can be paused, stopped with the answers kept, and continued later, also after saving and reopening.
 - Networks above 2,500 nodes are calculated in the background with a progress bar; earlier answers stay on screen
@@ -44,7 +48,14 @@ Easier to use
 - "Build a regression" starts with the linear form (each parent adds to the chance); logistic is the second choice,
   and switching carries the numbers across.
 - Everything new travels in the file, in the Excel workbook (new columns: Setting, Could something else explain it,
-  Over time) and, for formats that cannot hold it, in the .info.json written next to an export.
+  Over time) and, for formats that cannot hold it, in the .info.json written next to an export. Importing such an
+  export reads the companion back while it is still beside the file.
+- The Excel workbook keeps two nodes of the same name apart (it then points at them by ID).
+- A node and its next-step copy keep the same states: renaming, adding, removing or moving a state on one does it on
+  the other.
+- An equation with normal(): a value below the lowest range or above the highest one counts in that end state (a mean
+  far outside the ranges used to leave the node, and with it the whole network, uncalculated).
+- The window can be made as narrow as about 1,080 pixels (it used to need 1,500).
 
 ## 1.1.2 (15 December 2026)
 

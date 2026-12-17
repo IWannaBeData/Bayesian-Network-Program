@@ -10,7 +10,7 @@ import sys
 import traceback
 
 import numpy as np
-from PySide6.QtCore import QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QRectF, Qt, QSize, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen, QTextCursor
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QPlainTextEdit, QScrollArea, QSplitter, QStyledItemDelegate, QTableWidget,
@@ -107,6 +107,12 @@ class Panel(QWidget):
 
     def structure_changed(self):
         pass
+
+    def minimumSizeHint(self):
+        # A panel's widest row must not decide how narrow the whole window can get (it made the
+        # window wider than a laptop screen); below its natural width a row is squeezed instead.
+        hint_ = super().minimumSizeHint()
+        return QSize(min(hint_.width(), 420), hint_.height())
 
     def _mark(self):
         self._stale = True
@@ -277,6 +283,11 @@ class WatchCard(Card):
                     parts.append(line)
             self.note.setText(" · ".join(parts))
             self.note.setVisible(bool(parts))
+        # a wrapped label inside a card of fixed width: its height is set from the text, since the
+        # flow of cards asks for a size before the label knows how wide it will be
+        m = self.lay.contentsMargins()
+        inner = self.width() - m.left() - m.right()
+        self.note.setFixedHeight(max(self.note.heightForWidth(inner), self.note.fontMetrics().lineSpacing()) + 2)
         self.chart.setFixedHeight(max(54, self.chart.sizeHint().height()))
 
 
@@ -288,7 +299,10 @@ class WatchPanel(Panel):
         lay.setSpacing(6)
         self.head = QLabel()
         self.head.setProperty("role", "hint")
-        lay.addWidget(row(self.head, None, HelpButton("target")))
+        self.head.setWordWrap(True)
+        head_row = row(self.head, HelpButton("target"))
+        head_row.layout().setStretch(0, 1)
+        lay.addWidget(head_row)
         self.sa = QScrollArea()
         self.sa.setWidgetResizable(True)
         self.holder = QWidget()

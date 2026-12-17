@@ -975,7 +975,9 @@ class MainWindow(QMainWindow):
             self.method_label.setToolTip("The whole web is too dense for exact calculation within the memory limit. "
                                          "Targets are exact; other nodes are estimated by sampling.")
         else:
-            self.method_label.setText(f"≈ Sampling ({r.samples:,})")
+            # while a run is still going the count is in the progress text; two numbers side by side
+            # (this answer's and the run's) only look like a disagreement
+            self.method_label.setText("≈ Sampling (so far)" if r.partial else f"≈ Sampling ({r.samples:,})")
             self.method_label.setToolTip("Answers are estimated by simulating cases, each with its own margin of error "
                                          "(select a node to see it). Mark targets to get exact answers for them, or use "
                                          "Analyze > Calculate until precise.")
@@ -2552,7 +2554,7 @@ class MainWindow(QMainWindow):
         except Exception as e:      # noqa: BLE001
             info(self, "Could not add it", "Windows did not create the Start menu entry.", str(e))
             return
-        self.say("Added. Press the Windows key and type “Diagnostic” to find the program.")
+        self.say("Added. Press the Windows key and type “OSBayN” to find the program.")
 
     def _taskbar_identity(self):
         """Tell the Windows taskbar how to start the program again, so "Pin to taskbar" works on this window."""

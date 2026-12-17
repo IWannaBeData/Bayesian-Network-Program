@@ -167,7 +167,8 @@ TOPICS = [
           "step. A chance of 5% per step of 1 becomes 46.0% per step of 12.")
      + here("<b>Analyze → Time steps…</b>, or right-click a node → <b>Over time</b>. Set the number of steps and the step "
             "length, add next-step copies, pick a node and click <b>Calculate</b>. <b>Open the written-out network</b> shows every "
-            "step as its own node. Exports to other programs are written out the same way, so they give the same answers.")
+            "step as its own node. Exports to other programs are written out the same way, so they work out the same numbers; "
+            "findings are not part of an export and are entered in the other program.")
      + note("The tables are yours: changing the step length does not rewrite them. Use the rate helper in the dialog to work out "
             "the numbers for the new length. The size grows with the number of steps (nodes that change × steps)."),
      "", ""),
@@ -276,7 +277,8 @@ TOPICS = [
      "columns; the equation needs eleven numbers.</p>"
      "<ul><li><b>Linear</b> (the form the dialog starts with). For a yes/no node each coefficient is <b>added to the chance</b>: "
      "0.10 means ten percentage points more for one step of that parent. For a node whose states are number ranges the equation "
-     "gives the expected value, and a spread (standard deviation) says how far actual values scatter around it.</li>"
+     "gives the expected value, and a spread (standard deviation) says how far actual values scatter around it; a value "
+     "below the lowest range or above the highest counts in that end state.</li>"
      "<li><b>Logistic</b> (for a yes/no node, when a paper reports a logistic regression or odds ratios): each coefficient adds to "
      "the log-odds; its odds ratio is e raised to the coefficient, and you may type either.</li></ul>"
      + ex("Linear, made-up numbers: <code>clip(0.05 + 0.30*late_delivery + 0.001*distance)</code>. The chance of a complaint "
@@ -804,7 +806,13 @@ TOPICS = [
             "the precision. Chances under 0.1% are written as “1 in N” (or as a small percentage or in scientific notation: "
             "<b>Network → Calculation settings</b>). The progress bar, Pause and Stop are in the status bar.")
      + note("Numbers are stored with about 16 significant digits, far more than any study supports. The limit for rare events "
-            "is the sampling, not the digits, and the precision setting is how you push that limit."),
+            "is the sampling, not the digits, and the precision setting is how you push that limit.")
+     + note("<b>What the ± covers.</b> It is worked out from the samples that were drawn, so it is wide when an answer rests "
+            "on a handful of them. Around a <b>target</b> the app also draws the rare states on purpose more often, which is why "
+            "marking the node you care about as a target gives a better answer for a rare event. One case stays rough and the "
+            "± says so: a rare result that needs <i>two</i> rare parents at once, when those two tend to go together. The app "
+            "then shows a wide ± that more samples will not shrink; an exact answer (targets only, or a less tangled "
+            "network) is the way to a sharp number there."),
      "", ""),
 
     # ------------------------------------------------------------------ data
@@ -903,9 +911,11 @@ TOPICS = [
           "That file opens in GeNIe. Open it again here (<b>File → Import…</b>) and the same ten nodes come back; observing "
           "<i>Late delivery = yes</i> still gives Heavy traffic 57.1%, exactly as before the trip.")
      + here("<b>File → Export</b>. Apart from the Excel workbook, other formats cannot hold citations and figures, so the app writes "
-            "those next to the exported file as <code>name.info.json</code> and reads them back if you import that file again. "
+            "those next to the exported file as <code>name.info.json</code> and reads them back if you import that file again "
+            "while the companion is still beside it (the numbers always come from the imported file). "
             "Independent-causes, risk-factor and equation nodes are exported as their full tables, and a network with time steps "
-            "is written out with every step as its own node, so every program gets the same answers."),
+            "is written out with every step as its own node, so every program works out the same numbers "
+            "(enter your findings there; an export holds the network, not the findings)."),
      "", ""),
 
     ("merge", "Files and code", "Merging networks and taking a part out",

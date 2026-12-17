@@ -124,13 +124,15 @@ def read_companion(net: Network, path: str) -> str:
 
 def written_out(net: Network) -> tuple[Network, list[str]]:
     """The network as another program should get it. Other programs do not know this program's time steps,
-    so a network that uses them is written out with every step as its own node; they then give the same answers."""
+    so a network that uses them is written out with every step as its own node; they then work out the same
+    numbers (findings are not written and have to be entered there)."""
     from ..core import timesteps as TS
     t = TS.time_settings(net)
     if t["steps"] > 0 and TS.changing(net):
         u, _index = TS.unroll(net)
         return u, [f"Time steps: the {t['steps']} steps were written out, each as its own node (named “…, "
-                   f"{TS.step_label(net, 0)}” and so on), so the other program gives the same answers."]
+                   f"{TS.step_label(net, 0)}” and so on), so the other program works out the same numbers. Findings are "
+                   f"not part of the file: enter them there on the node of the step they belong to."]
     return net, []
 
 
