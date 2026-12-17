@@ -401,6 +401,12 @@ def test_reference_arrows_and_state_names_come_back_from_other_programs_files(tm
         assert count(back) == count(net), ext
         for i, n in net.nodes.items():
             assert [s.label or s.name for s in back.nodes[i].states] == [s.label or s.name for s in n.states], (ext, i)
+            assert [s.name for s in back.nodes[i].states] == [s.name for s in n.states], (ext, i)
+        from dwm.core.engine import Engine as _E
+        a, b = _E(net).infer(), _E(back).infer()
+        for i in net.nodes:
+            if a.marginals.get(i) is not None:
+                assert np.allclose(a.marginals[i], b.marginals[i], atol=1e-6), (ext, i)
         assert "arrows for reference" in back.import_note
 
 
@@ -475,6 +481,29 @@ def test_undo_back_to_the_saved_state_leaves_nothing_to_save(gui, tmp_path):
         assert not w.doc.dirty
         w.doc.redo()
         assert w.doc.dirty
+        w.doc.undo()
+        w.doc.rename_node(nid, "A third name")      # the saved state is still one undo away
+        w.doc.undo()
+        assert not w.doc.dirty
+        w.doc.rename_node(nid, "X")
+        w.doc.mark_saved()
+        w.doc.undo()
+        assert w.doc.dirty
+        w.doc.rename_node(nid, "Y")                 # the saved state is now off the list
+        w.doc.undo()
+        assert w.doc.dirty
+        # a file that was just opened: its snapshot may be completed in the background, it is still the saved state
+        from dwm.gui.mainwindow import MainWindow
+        w2 = MainWindow(IO.load(p), p)
+        w2.show()
+        pump(gui, 30, 200)
+        n2 = next(iter(w2.doc.net.nodes))
+        w2.doc.rename_node(n2, "Other")
+        pump(gui, 10, 200)
+        assert w2.doc.dirty
+        w2.doc.undo()
+        assert not w2.doc.dirty
+        w2.close()
     finally:
         w.doc.dirty = False
         w.close()
@@ -536,5 +565,44 @@ def test_a_look_change_rebuilds_the_node_page_and_table_bars_follow_the_accent(g
         assert T.BAR == T.ACCENTS["teal"][4]
     finally:
         w.set_look("look_accent", "blue")
+        w.doc.dirty = False
+        w.close()
+
+
+def test_a_right_click_gets_its_menu_even_when_no_menu_request_arrives(gui):
+    from PySide6.QtCore import Qt
+    w = window(gui, examples.screening_test())
+    try:
+        got = []
+        w.scene.node_menu.disconnect()
+        w.scene.node_menu.connect(lambda nid, pos: got.append(nid))
+        ids = list(w.doc.net.nodes)
+        for nid in ids + ids[:1]:
+            it = w.scene.ctx.items[nid]
+            pos = w.view.mapFromScene(it.sceneBoundingRect().center())
+            # press and release only, as on a system where the menu request went missing
+            QTest.mousePress(w.view.viewport(), Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, pos)
+            QTest.mouseRelease(w.view.viewport(), Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, pos)
+            pump(gui, 10, 30)
+            assert w.scene.selected()[0] == [nid]
+        assert got == ids + ids[:1]
+        # with the request arriving as well (before or after the release) there is still one menu per click
+        from PySide6.QtGui import QContextMenuEvent
+        got.clear()
+        it = w.scene.ctx.items[ids[1]]
+        pos = w.view.mapFromScene(it.sceneBoundingRect().center())
+        QTest.mousePress(w.view.viewport(), Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, pos)
+        QApplication.sendEvent(w.view.viewport(), QContextMenuEvent(QContextMenuEvent.Reason.Mouse, pos, w.view.viewport().mapToGlobal(pos)))
+        QTest.mouseRelease(w.view.viewport(), Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, pos)
+        pump(gui, 10, 30)
+        QTest.mousePress(w.view.viewport(), Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, pos)
+        QTest.mouseRelease(w.view.viewport(), Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, pos)
+        QApplication.sendEvent(w.view.viewport(), QContextMenuEvent(QContextMenuEvent.Reason.Mouse, pos, w.view.viewport().mapToGlobal(pos)))
+        pump(gui, 10, 30)
+        assert got == [ids[1], ids[1]]
+        w.scene.clearSelection()
+        pump(gui)
+        assert w.outline.tree.currentItem() is None
+    finally:
         w.doc.dirty = False
         w.close()

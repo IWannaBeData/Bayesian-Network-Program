@@ -5,8 +5,8 @@ import math
 import os
 
 import numpy as np
-from PySide6.QtCore import QLineF, QPointF, QRectF, QSizeF, Qt, Signal
-from PySide6.QtGui import (QBrush, QColor, QFontMetricsF, QImage, QPainter, QPainterPath, QPainterPathStroker,
+from PySide6.QtCore import QLineF, QPointF, QRectF, QSizeF, Qt, QTimer, Signal
+from PySide6.QtGui import (QBrush, QColor, QContextMenuEvent, QFontMetricsF, QImage, QPainter, QPainterPath, QPainterPathStroker,
                            QPen, QPolygonF)
 from PySide6.QtSvg import QSvgGenerator
 from PySide6.QtWidgets import (QFrame, QGraphicsItem, QGraphicsScene, QGraphicsTextItem, QGraphicsView, QStyle)
@@ -1184,6 +1184,8 @@ class CanvasView(QGraphicsView):
         self._pan_from = QPointF()
         self._pan_moved = False
         self._space = False
+        self._menu_due = False              # a right-click whose menu has not been opened yet
+        self._menu_clicked = False          # a right button has been pressed here at all (tests send bare menu requests)
         self.hint = ""
         self.show_grid = True
 
@@ -1252,6 +1254,8 @@ class CanvasView(QGraphicsView):
             if under is not None and not under.isSelected():
                 self.scene().clearSelection()
                 under.setSelected(True)
+            self._menu_due = True           # this click still owes its menu
+            self._menu_clicked = True
             ev.accept()
             return
         boxing = ev.modifiers() & (Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.ControlModifier)
@@ -1277,7 +1281,24 @@ class CanvasView(QGraphicsView):
             return
         super().mouseMoveEvent(ev)
 
+    def contextMenuEvent(self, ev):
+        # One right-click, one menu. Some systems ask for the menu when the button goes down, some when it comes up,
+        # and now and then the request does not come at all: then the release of the button opens it (below).
+        if ev.reason() == QContextMenuEvent.Reason.Mouse:
+            if not self._menu_due and self._menu_clicked:
+                ev.accept()
+                return
+            self._menu_due = False
+        super().contextMenuEvent(ev)
+
     def mouseReleaseEvent(self, ev):
+        if ev.button() == Qt.MouseButton.RightButton and self._pan is None:
+            self._menu_clicked = True
+            if self._menu_due:
+                pos = ev.position().toPoint()
+                QTimer.singleShot(0, lambda: self._late_menu(pos))
+            ev.accept()
+            return
         if self._pan is not None:
             self._pan = None
             self.setCursor(Qt.CursorShape.OpenHandCursor if self._space else Qt.CursorShape.ArrowCursor)
@@ -1319,6 +1340,11 @@ class CanvasView(QGraphicsView):
                 self.key_action.emit(letters[k])
                 return
         super().keyPressEvent(ev)
+
+    def _late_menu(self, pos):
+        if self._menu_due:                  # nothing asked for the menu of this click: open it now
+            self._menu_due = False
+            super().contextMenuEvent(QContextMenuEvent(QContextMenuEvent.Reason.Mouse, pos, self.viewport().mapToGlobal(pos)))
 
     def focusOutEvent(self, ev):
         # Space held for moving the view must not stay "held" when the key comes up somewhere else

@@ -195,6 +195,12 @@ class OutlinePanel(QWidget):
                 it.setIcon(0, self._icon(n))
 
     def reveal(self, nid):
+        if nid is None:
+            self.tree.blockSignals(True)
+            self.tree.setCurrentItem(None)
+            self.tree.clearSelection()
+            self.tree.blockSignals(False)
+            return
         it = self._items.get(nid)
         if it is None and self._pending:              # its section has not been opened yet
             n = self.doc.net.nodes.get(nid)

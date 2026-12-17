@@ -477,7 +477,7 @@ class CptDelegate(QStyledItemDelegate):
             v = index.data(VALUE_ROLE)
             if kind in ("value", "bad") and v is not None and not math.isnan(v):
                 bar = QRectF(r.left() + 1, r.bottom() - 4, max(0.0, (r.width() - 2) * min(1.0, max(0.0, v))), 3)
-                p.fillRect(bar, QColor(T.BAD) if kind == "bad" else QColor(T.BAR).lighter(140))
+                p.fillRect(bar, QColor(T.BAD) if kind == "bad" else T.mix(T.BAR, "#FFFFFF", 0.5))
                 ci = index.data(CI_ROLE)
                 if ci:
                     x0 = r.left() + 1 + (r.width() - 2) * ci[0]

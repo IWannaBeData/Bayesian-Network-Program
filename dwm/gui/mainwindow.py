@@ -1119,7 +1119,7 @@ class MainWindow(QMainWindow):
         obs = [e for e in net.evidence.values() if e.get("kind") != "do"]
         if obs:
             p = math.exp(r.log_pe) if r.log_pe > -700 else 0.0
-            self.pe_label.setText(f"These findings together: {pct(p, 2) if p >= 1e-4 else f'{p:.2g}'}")
+            self.pe_label.setText(f"These findings together: {pct(p)}")
             self.pe_label.setToolTip("How likely this combination of findings is under the model, before knowing anything else.")
         else:
             self.pe_label.setText("")
@@ -1139,6 +1139,8 @@ class MainWindow(QMainWindow):
             self.inspector.show_selection(nodes, arcs, subs)
         if len(nodes) == 1 and not arcs and not subs:
             self.outline.reveal(nodes[0])
+        else:
+            self.outline.reveal(None)       # no single node is selected: the outline marks none
         self._update_actions()
 
     def _update_actions(self):

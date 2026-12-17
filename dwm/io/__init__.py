@@ -121,7 +121,11 @@ def read_companion(net: Network, path: str) -> str:
             for a, b in zip(mine.states, theirs.states):
                 shown = b.label or b.name
                 if (a.label or a.name) != shown and _plain(a.name).endswith(_plain(b.name)) and _plain(b.name):
-                    a.label = shown
+                    try:
+                        net.rename_state(i, mine.states.index(a), b.name)    # the name as typed, everywhere it is used
+                        a.label = b.label
+                    except ModelError:
+                        a.label = shown
     if whole.name and _plain(net.name) in (_plain(whole.name), ""):
         net.name = whole.name
     if not timed and len(both) == len(net.nodes) and not net.submodels:

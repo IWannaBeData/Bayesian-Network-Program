@@ -109,6 +109,7 @@ class Document(QObject):
         self._verify_timer.setInterval(120)
         self._verify_timer.timeout.connect(self._verify_some)
         self._undo.append(("Open", self._snapshot()))
+        self._saved_at = 1 if path else -1      # the length of the undo list at the saved state (-1: not in the list)
         self.job = None                 # background calculation in progress (large networks)
         self._old_jobs = []
         self.calc_info = None           # latest progress of the job
@@ -309,12 +310,21 @@ class Document(QObject):
         every object to be looked at even on a very large network (after a script, an import or a merge)."""
         now = time.time()
         snap = self._snapshot(full=full or kind == "all")
+        at = getattr(self, "_saved_at", -1)     # how long the undo list was when the file was saved or opened
         if merge and self._last_commit[0] == label and now - self._last_commit[1] < 2.0 and len(self._undo) > 1:
+            if len(self._undo) <= at:
+                self._saved_at = -1             # the saved state itself is overwritten or left behind
             self._undo[-1] = (label, snap)
         else:
+            if len(self._undo) < at:
+                self._saved_at = -1
             self._undo.append((label, snap))
             if len(self._undo) > 300:
                 self._undo.pop(0)
+                if self._saved_at > 0:
+                    self._saved_at -= 1
+                    if self._saved_at == 0:
+                        self._saved_at = -1
         self._last_commit = (label, now)
         self._redo.clear()
         self.dirty = True
@@ -353,14 +363,14 @@ class Document(QObject):
     def _after_history(self):
         self._last_commit = ("", 0.0)
         # back at the state that was saved or opened, there is nothing to save
-        self.dirty = self._undo[-1][1] is not getattr(self, "_saved_snap", None)
+        self.dirty = len(self._undo) != getattr(self, "_saved_at", -1)
         self.titleChanged.emit()
         self.changed.emit("all", None)
         self.recompute()
 
     def mark_saved(self):
         self.dirty = False
-        self._saved_snap = self._undo[-1][1] if self._undo else None
+        self._saved_at = len(self._undo)
         self.titleChanged.emit()
 
     # ------------------------------------------------------------ results
@@ -715,7 +725,7 @@ class Document(QObject):
         self._baseline_key = self._infl_key = self._bands_key = None
         self.show_bands = bool(net.settings.get("show_bands", False))
         self._undo = [("Open", self._snapshot())]
-        self._saved_snap = self._undo[0][1] if path else None
+        self._saved_at = 1 if path else -1
         self._redo = []
         self._last_commit = ("", 0.0)
         self.loaded.emit()

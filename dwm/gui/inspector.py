@@ -15,6 +15,7 @@ from ..core import timesteps as TS
 from ..core.model import CHANCE, DECISION, STATUSES, UTILITY, ModelError
 from . import theme as T
 from .charts import DistributionChart, pct
+from . import charts as CH
 from .document import settings
 from .definition import DefinitionEditor, StatesEditor
 from .infotabs import FiguresTab, NotesTab, SourcesTab
@@ -265,8 +266,8 @@ class NodePage(QWidget):
             return
         cells = "".join(
             f"<tr><td style='padding-right:14px'>{html.escape(name)}</td><td align='right' style='padding-right:14px'>"
-            f"{pct(was, 2)}</td><td align='right' style='padding-right:14px'><b>{pct(now, 2)}</b></td>"
-            f"<td align='right'>{'' if was != was or now != now else f'{(now - was) * 100:+.2f} points'}</td></tr>"
+            f"{pct(was)}</td><td align='right' style='padding-right:14px'><b>{pct(now)}</b></td>"
+            f"<td align='right'>{'' if was != was or now != now else f'{(now - was) * 100:+.{max(1, CH.DECIMALS)}f} points'}</td></tr>"
             for name, was, now in rows)
         self.change_text.setText("<table cellspacing='0' cellpadding='2'><tr><td></td><td align='right' "
                                  "style='padding-right:14px'>before</td><td align='right' style='padding-right:14px'>now</td>"
