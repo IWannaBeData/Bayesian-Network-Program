@@ -727,3 +727,91 @@ def test_checks_list_names_double_counting_and_time_problems(win, app):
     texts = [pages[0].checks.item(i).text() for i in range(pages[0].checks.count())]
     assert any("next-step copy" in t for t in texts)
     assert any("count the same effect twice" in t for t in texts)   # the example's own studies differ in adjustment
+
+
+# ---------------------------------------------------------------- rare events: the error bars hold
+def _rare_chain(barren=True):
+    net = Network("rare")
+    net.add_node("rf", states=["yes", "no"], cpt=[0.01, 0.99])
+    net.add_node("d", states=["yes", "no"], parents=["rf"], cpt=[[1e-5, 1 - 1e-5], [1e-7, 1 - 1e-7]])
+    if barren:
+        net.add_node("s", states=["yes", "no"], parents=["d"], cpt=[[0.9, 0.1], [0.001, 0.999]])
+    net.add_node("t", states=["yes", "no"], parents=["d"], cpt=[[0.8, 0.2], [0.01, 0.99]])
+    net.add_node("k", states=["yes", "no"], parents=["t"], cpt=[[0.7, 0.3], [0.2, 0.8]])
+    return net
+
+
+def _z_scores(net, ev, node, runs, samples, targets=None):
+    from dwm.core.sampling import SamplingRun
+    exact = Engine(net).infer(ev).marginals[node][0]
+    out = []
+    for r in range(runs):
+        run = SamplingRun(net, ev, rng=np.random.default_rng(100 + r), targets=targets)
+        run.run(samples)
+        p, se = run.marginal(node)
+        out.append((p[0] - exact) / se[0])
+    return np.abs(np.array(out))
+
+
+def test_a_child_without_findings_does_not_spoil_the_error_bar_of_a_rare_node():
+    # the case the tester found: 43 standard errors off with the child "s" in the network
+    ev = {"k": {"kind": "soft", "likelihood": [0.9, 0.1]}}
+    z = _z_scores(_rare_chain(), ev, "d", 40, 5000)
+    assert np.mean(z > 3) <= 0.1 and np.median(z) < 1.5
+    z = _z_scores(_rare_chain(), {"s": {"state": "yes"}, "k": {"state": "yes"}}, "d", 40, 5000)
+    assert np.mean(z > 3) <= 0.1
+    z = _z_scores(_rare_chain(), {"k": {"state": "yes"}}, "d", 40, 5000, targets={"d"})
+    assert np.mean(z > 3) <= 0.1
+
+
+def test_a_rare_effect_of_a_rare_cause_is_right_down_a_chain_without_findings():
+    from dwm.core.sampling import SamplingRun
+    net = Network("chain")
+    net.add_node("rf", states=["yes", "no"], cpt=[0.01, 0.99])
+    net.add_node("d", states=["yes", "no"], parents=["rf"], cpt=[[1e-5, 1 - 1e-5], [1e-7, 1 - 1e-7]])
+    net.add_node("s", states=["yes", "no"], parents=["d"], cpt=[[0.9, 0.1], [1e-9, 1 - 1e-9]])
+    net.add_node("z", states=["yes", "no"], parents=["s"], cpt=[[0.5, 0.5], [1e-10, 1 - 1e-10]])
+    net.add_node("y", states=["a", "b"], parents=["z", "rf"],
+                 cpt=[[[0.2, 0.8], [0.6, 0.4]], [[1e-9, 1 - 1e-9], [1e-11, 1 - 1e-11]]])
+    exact = Engine(net).infer({})
+    run = SamplingRun(net, {}, rng=np.random.default_rng(3))
+    run.run(5000)
+    for nid in ("d", "s", "z"):          # never drawn in 5,000 samples, still right to 1%
+        p, _se = run.marginal(nid)
+        assert abs(p[0] - exact.marginals[nid][0]) < 0.01 * exact.marginals[nid][0]
+    # "y" hangs on two parents that go together: the answer is rough, and the error bar says so
+    p, se = run.marginal("y")
+    assert abs(p[0] - exact.marginals["y"][0]) < 3 * se[0]
+    assert se[0] > 0.2 * p[0]
+
+
+def test_an_uncertain_finding_on_a_child_counts_every_state_of_the_child():
+    net = Network("soft")
+    net.add_node("a", states=["x", "y", "z"], cpt=[0.992, 0.00799, 1e-5])
+    net.add_node("c", states=["x", "y", "z"], parents=["a"],
+                 cpt=[[1e-6, 0.000357, 0.999642], [0.0204, 1e-5, 0.97959], [0.5793, 0.0204, 0.4003]])
+    ev = {"c": {"kind": "soft", "likelihood": [0.0102, 0.0013, 0.148]}}
+    exact = Engine(net).infer(ev).marginals["a"]
+    from dwm.core.sampling import SamplingRun
+    run = SamplingRun(net, ev, rng=np.random.default_rng(1))
+    run.run(4000)
+    p, _se = run.marginal("a")
+    assert np.allclose(p, exact, rtol=1e-6)
+
+
+def test_a_saved_run_keeps_the_rare_state_totals():
+    from dwm.core.sampling import SamplingRun
+    net = _rare_chain()
+    a = SamplingRun(net, {}, rng=np.random.default_rng(1))
+    a.run(4000)
+    assert a.fx
+    import json
+    st = json.loads(json.dumps(a.get_state()))
+    b = SamplingRun(net, {}, rng=np.random.default_rng(2))
+    b.set_state(st)
+    for nid in net.nodes:
+        assert np.allclose(a.marginal(nid)[0], b.marginal(nid)[0])
+        assert np.allclose(a.marginal(nid)[1], b.marginal(nid)[1])
+    b.run(8000)
+    exact = Engine(net).infer({})
+    assert abs(b.marginal("s")[0][0] - exact.marginals["s"][0]) < 1e-5 * exact.marginals["s"][0]

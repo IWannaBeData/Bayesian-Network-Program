@@ -490,7 +490,11 @@ class CommandPalette(QDialog):
         self.edit = QLineEdit()
         self.edit.setPlaceholderText("Search nodes, sources, notes and commands")
         self.edit.setMinimumHeight(32)
-        self.edit.textChanged.connect(self._search)
+        self._wait = QTimer(self)                   # on a very large network, search once typing pauses
+        self._wait.setSingleShot(True)
+        self._wait.setInterval(220)
+        self._wait.timeout.connect(lambda: self._search(self.edit.text()))
+        self.edit.textChanged.connect(self._typed)
         self.edit.installEventFilter(self)
         lay.addWidget(self.edit)
         self.list = QListWidget()
@@ -509,9 +513,18 @@ class CommandPalette(QDialog):
         self.show()
         self.edit.setFocus()
 
+    def _typed(self, text):
+        if len(self.main.doc.net.nodes) > 20000:
+            self._wait.start()
+        else:
+            self._search(text)
+
     def eventFilter(self, obj, ev):
         if obj is self.edit and ev.type() == QEvent.Type.KeyPress:
             k = ev.key()
+            if self._wait.isActive() and k in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Down, Qt.Key.Key_Up):
+                self._wait.stop()
+                self._search(self.edit.text())      # the list must match what is typed before it is used
             if k in (Qt.Key.Key_Down, Qt.Key.Key_Up):
                 r = self.list.currentRow() + (1 if k == Qt.Key.Key_Down else -1)
                 self.list.setCurrentRow(max(0, min(self.list.count() - 1, r)))

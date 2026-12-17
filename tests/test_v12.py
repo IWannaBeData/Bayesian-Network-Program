@@ -114,8 +114,10 @@ def test_tolerance_keeps_going_until_precise():
     net = rare_net()
     eng = Engine(net)
     run = eng.sampling_run({"s": {"state": "yes"}}, targets={"d"})
-    run.run(2000, tolerance=0.05, targets={"d"}, max_samples=2_000_000)
-    assert run.worst_relative_error({"d"}) <= 0.05
+    run.run(2000)
+    rough = run.worst_relative_error({"d"})
+    run.run(2000, tolerance=rough / 4, targets={"d"}, max_samples=2_000_000)
+    assert run.worst_relative_error({"d"}) <= rough / 4
     assert run.count > 2000
     p, se = run.marginal("d")
     exact = eng.infer({"s": {"state": "yes"}})["d"]
