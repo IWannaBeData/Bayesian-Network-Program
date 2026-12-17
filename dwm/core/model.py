@@ -986,12 +986,31 @@ class Network(Info):
         n.def_type = DEF_TABLE
         self.touch_params(n)
 
+    def _same_on_twin(self, id: str, do):
+        """A node and its next-step copy are one quantity at two moments, so they keep the same
+        states: a change to the states of one is made on the other as well."""
+        if getattr(self, "_twinning", False):
+            return
+        n = self.nodes[id]
+        others = [n.later_of] if n.later_of in self.nodes else []
+        others += [m.id for m in self.nodes.values() if m.later_of == id]
+        if not others:
+            return
+        self._twinning = True
+        try:
+            for o in others:
+                if o != id:
+                    do(o)
+        finally:
+            self.__dict__.pop("_twinning", None)
+
     def set_states(self, id: str, names: list[str]):
         """Replace the state list (table reset to uniform if the count changes)."""
         n = self.nodes[id]
         names = [str(s) for s in names]
         if len(set(names)) != len(names) or not all(names):
             raise ModelError("State names must be unique and not empty")
+        self._same_on_twin(id, lambda o: self.set_states(o, names))
         same = len(names) == n.n
         old = n.states
         n.states = [State(nm) if i >= len(old) else State(nm, old[i].label, old[i].value, old[i].lo, old[i].hi,
@@ -1006,6 +1025,7 @@ class Network(Info):
         if name in n.state_names:
             raise ModelError(f"{id} already has a state named {name!r}")
         index = n.n if index is None else index
+        self._same_on_twin(id, lambda o: self.add_state(o, name, index))
         n.states.insert(index, State(name))
         if n.kind == CHANCE and n.table is not None:
             n.table = np.insert(n.table, index, 0.0, axis=-1)
@@ -1021,6 +1041,7 @@ class Network(Info):
         n = self.nodes[id]
         if n.n <= 2 and n.kind != DECISION or n.n <= 1:
             raise ModelError("A node needs at least two states")
+        self._same_on_twin(id, lambda o: self.remove_state(o, index))
         n.states.pop(index)
         if n.kind == CHANCE and n.table is not None:
             n.table = normalize_rows(np.delete(n.table, index, axis=-1))
@@ -1040,6 +1061,7 @@ class Network(Info):
         if new in n.state_names and n.state_names.index(new) != index:
             raise ModelError(f"{id} already has a state named {new!r}")
         old = n.states[index].name
+        self._same_on_twin(id, lambda o: self.rename_state(o, index, new))
         n.states[index].name = new
         for cid in self.children(id):
             c = self.nodes[cid]
@@ -1072,6 +1094,7 @@ class Network(Info):
         n = self.nodes[id]
         order = list(range(n.n))
         order.insert(new_index, order.pop(index))
+        self._same_on_twin(id, lambda o: self.move_state(o, index, new_index))
         n.states = [n.states[i] for i in order]
         if n.kind == CHANCE and n.table is not None:
             for nm in ("table", "table_lo", "table_hi"):

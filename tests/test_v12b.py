@@ -815,3 +815,80 @@ def test_a_saved_run_keeps_the_rare_state_totals():
     b.run(8000)
     exact = Engine(net).infer({})
     assert abs(b.marginal("s")[0][0] - exact.marginals["s"][0]) < 1e-5 * exact.marginals["s"][0]
+
+
+def test_excel_keeps_two_nodes_of_the_same_name_apart(tmp_path):
+    net = examples.late_delivery()
+    first = next(i for i, n in net.nodes.items() if n.name == "Late delivery")
+    net.add_node("late2", name="Late delivery", states=["yes", "no"])
+    other = next(i for i in net.nodes if i not in (first, "late2"))
+    net.add_arc("late2", other, used=False)
+    copy = TS.add_later_copy(net, "late2")
+    path = str(tmp_path / "twins.xlsx")
+    IO.save(net, path)
+    back = IO.load(path)
+    assert set(back.nodes) == set(net.nodes)
+    assert back.nodes[copy].later_of == "late2"
+    assert set(back.arcs) == set(net.arcs)
+    assert back.nodes["late2"].name == back.nodes[first].name == "Late delivery"
+
+
+@pytest.mark.parametrize("ext", [".xdsl", ".net", ".bif", ".xml", ".dne"])
+def test_the_companion_file_is_read_back_on_import(tmp_path, ext):
+    net = examples.late_delivery()
+    key = next(k for k, a in net.arcs.items() if a.sources and a.used)
+    net.arcs[key].confounding = "possible"
+    net.arcs[key].sources[0].setting = "Whole-population statistic"
+    net.nodes[key[1]].custom["checked by"] = "someone"
+    ref = next(k for k, a in net.arcs.items() if not a.used) if any(not a.used for a in net.arcs.values()) else None
+    path = str(tmp_path / ("out" + ext))
+    IO.save(net, path)
+    back = IO.load(path)
+    assert back.arcs[key].confounding == "possible"
+    assert back.arcs[key].sources[0].setting == "Whole-population statistic"
+    assert back.nodes[key[1]].custom == net.nodes[key[1]].custom
+    assert "read back" in back.import_note
+    if ref:
+        assert ref in back.arcs and not back.arcs[ref].used
+    a, b = Engine(net).infer({}), Engine(back).infer({})
+    for i in net.nodes:
+        assert np.allclose(a.marginals[i], b.marginals[i], atol=1e-9)
+    # a companion of some other network is left alone
+    other = Network("other")
+    other.add_node("x", states=["a", "b"])
+    IO.save(other, str(tmp_path / ("solo" + ext)), companion=False)
+    os.replace(str(tmp_path / "out.info.json"), str(tmp_path / "solo.info.json"))
+    assert not getattr(IO.load(str(tmp_path / ("solo" + ext))), "import_note", "")
+
+
+def test_a_node_and_its_next_step_copy_keep_the_same_states():
+    net = examples.late_delivery()
+    nid = next(i for i, n in net.nodes.items() if n.name == "Late delivery")
+    copy = TS.add_later_copy(net, nid)
+    TS.set_time_settings(net, steps=3)
+    net.rename_state(nid, 0, "late")
+    assert net.nodes[copy].state_names == net.nodes[nid].state_names
+    net.add_state(copy, "very late")
+    assert net.nodes[nid].state_names == ["late", "no", "very late"] == net.nodes[copy].state_names
+    net.move_state(nid, 2, 0)
+    assert net.nodes[copy].state_names == net.nodes[nid].state_names
+    net.remove_state(nid, 0)
+    assert net.nodes[copy].state_names == net.nodes[nid].state_names == ["late", "no"]
+    assert not TS.problems(net)
+    assert "_twinning" not in net.__dict__
+
+
+def test_findings_the_steps_cannot_use_are_named():
+    net = examples.late_delivery()
+    nid = next(i for i, n in net.nodes.items() if n.name == "Late delivery")
+    copy = TS.add_later_copy(net, nid)
+    TS.set_time_settings(net, steps=4, findings=[{"node": nid, "step": 3, "state": "yes", "kind": "hard"}])
+    assert TS.left_out(net) == []
+    TS.set_time_settings(net, steps=2)
+    assert "step 3" in TS.left_out(net)[0] and "ends at step 1" in TS.left_out(net)[0]
+    TS.set_time_settings(net, steps=1)
+    net.evidence[copy] = {"state": "yes"}
+    assert any("only one step" in x for x in TS.left_out(net))
+    assert TS.plural(1, "step") == "1 step" and TS.plural(3, "step") == "3 steps"
+    u, _ = TS.unroll(net, steps=1)
+    assert u.name.endswith("(1 step)")

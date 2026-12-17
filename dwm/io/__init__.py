@@ -50,7 +50,76 @@ def load(path: str) -> Network:
             raise ModelError(f"Don't know how to open {os.path.basename(path)}") from None
     if not net.name or net.name == "Untitled":
         net.name = os.path.splitext(os.path.basename(path))[0]
+    if ext in (".xdsl", ".net", ".bif", ".xml", ".xmlbif", ".dne", ".dnet"):
+        note = read_companion(net, path)
+        if note:
+            net.import_note = note
     return net
+
+
+_INFO = ("description", "notes", "sources", "attachments", "tags", "status", "grade", "custom")
+
+
+def _take_info(to, frm, more=()):
+    got = False
+    for k in _INFO + tuple(more):
+        v = getattr(frm, k, None)
+        if k == "description" and getattr(to, k, ""):
+            continue                    # the other program can hold a description: its text stays
+        if v:
+            setattr(to, k, v)
+            got = True
+    return got
+
+
+def read_companion(net: Network, path: str) -> str:
+    """An export to another program's format leaves what that format cannot hold in
+    `name.info.json` beside it. When that file is still there on import, its sources, notes,
+    custom fields, arrow marks, arrows for reference and scenarios are put back. The numbers
+    always come from the imported file. Returns a sentence about what was done (or "")."""
+    from . import native
+    from ..core import timesteps as TS
+    side = os.path.splitext(path)[0] + ".info.json"
+    if not os.path.isfile(side):
+        return ""
+    try:
+        whole = native.load_json(side)
+    except Exception:      # noqa: BLE001 - not a companion file after all
+        return ""
+    base = os.path.basename(side)
+    both = [i for i in net.nodes if i in whole.nodes]
+    timed = TS.uses_time(whole)
+    if not both or (len(both) * 2 < len(net.nodes) and not timed):
+        return ""                       # belongs to some other network
+    for i in both:
+        _take_info(net.nodes[i], whole.nodes[i], ("icd10", "color", "target"))
+    marks = 0
+    for key, a in whole.arcs.items():
+        if a.parent not in net.nodes or a.child not in net.nodes:
+            continue
+        mine = net.arcs.get(key)
+        if mine is None:
+            if a.used or (a.child, a.parent) in net.arcs:
+                continue                # an arrow in the calculation comes from the imported file only
+            try:
+                mine = net.add_arc(a.parent, a.child, used=False)
+            except ModelError:
+                continue
+        _take_info(mine, a, ("relation", "label", "color", "style", "width", "confounding"))
+        marks += 1
+    _take_info(net, whole)
+    for k, v in whole.blobs.items():
+        net.blobs.setdefault(k, v)
+    for k, v in whole.tag_colors.items():
+        net.tag_colors.setdefault(k, v)
+    if not net.cases:
+        for c in whole.cases:
+            if all(i in net.nodes for i in c.evidence) and all(e.get("node") in net.nodes for e in c.expect):
+                net.cases.append(c)
+    if timed:
+        return (f"This file holds the network written out step by step. The network with its time settings is in "
+                f"{base}; open that file to work on it.")
+    return f"Sources, notes, custom fields, arrow marks and scenarios were read back from {base}."
 
 
 def written_out(net: Network) -> tuple[Network, list[str]]:

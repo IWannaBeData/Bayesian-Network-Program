@@ -118,7 +118,8 @@ class Document(QObject):
         self._job_timer = QTimer(self)
         self._job_timer.setSingleShot(True)
         self._job_timer.timeout.connect(self._start_job)
-        self.recompute()
+        if not self._use_kept():          # a file that carries its answers opens showing them
+            self.recompute()
 
     # ------------------------------------------------------------ undo
     # A snapshot holds the network as compressed JSON, split into blocks of nodes and blocks of

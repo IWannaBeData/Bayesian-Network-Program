@@ -239,7 +239,7 @@ def unroll(net: Network, steps: int | None = None, light: bool = False):
                 arcs.append(arc_data(p, src.id, mapping.get(p, p), new_id))
     base = net.to_dict(parts=False)
     base["nodes"], base["arcs"] = nodes, arcs
-    base["name"] = f"{net.name} ({steps} steps)"
+    base["name"] = f"{net.name} ({plural(steps, 'step')})"
     base["cases"] = []
     base["evidence"] = {}
     base["textboxes"] = []
@@ -279,6 +279,36 @@ def unrolled_evidence(net: Network, index: dict, steps: int, evidence: dict | No
         if key:
             out[key] = {"kind": "do" if f.get("kind") == "do" else "hard", "state": f["state"]}
     return out
+
+
+def left_out(net: Network, steps: int | None = None, evidence: dict | None = None) -> list[str]:
+    """Findings that the run over the steps cannot use, each as a sentence (nothing is dropped unsaid)."""
+    t = time_settings(net)
+    steps = max(1, t["steps"] if steps is None else int(steps))
+    out = []
+    late = [f for f in t["findings"] if f.get("node") in net.nodes and not 0 <= int(f.get("step", 0) or 0) < steps]
+    if late:
+        names = ", ".join(sorted({f"{net.nodes[f['node']].name} at step {int(f.get('step', 0) or 0)}" for f in late}))
+        out.append(f"Not used, because the run now ends at step {steps - 1}: the finding{plural(len(late))} on {names}.")
+    gone = [f for f in t["findings"] if f.get("node") in net.nodes
+            and 0 <= int(f.get("step", 0) or 0) < steps and f.get("state") not in net.nodes[f["node"]].state_names]
+    if gone:
+        names = ", ".join(sorted({f"{net.nodes[f['node']].name} = {f.get('state')}" for f in gone}))
+        out.append(f"Not used, because the node no longer has that state: {names}.")
+    if steps < 2:
+        ev = net.evidence if evidence is None else evidence
+        copies = [net.nodes[c].name for c in twins(net).values() if c in ev]
+        if copies:
+            out.append("Not used, because there is only one step: the finding" + plural(len(copies)) + " on "
+                       + ", ".join(sorted(copies)) + " (a next-step copy stands for step 1).")
+    return out
+
+
+def plural(n: int, word: str = "") -> str:
+    """"s" unless there is exactly one; with a word, "1 step" / "3 steps"."""
+    if word:
+        return f"{n:,} {word}{'' if n == 1 else 's'}"
+    return "" if n == 1 else "s"
 
 
 def curve(net: Network, result, index: dict, node_id: str, steps: int):

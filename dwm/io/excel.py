@@ -367,8 +367,25 @@ def _state_numbers(n) -> str:
     return "; ".join(out) if any_ else ""
 
 
-def _when(net: Network, parents, idx) -> str:
-    return "; ".join(f"{net.nodes[p].name} = {net.nodes[p].states[i].name}" for p, i in zip(parents, idx))
+def _when(net: Network, parents, idx, ref=None) -> str:
+    ref = ref or (lambda p: net.nodes[p].name)
+    return "; ".join(f"{ref(p)} = {net.nodes[p].states[i].name}" for p, i in zip(parents, idx))
+
+
+def _node_refs(net: Network):
+    """How a row points at a node: by its name, or by its ID when the name would not say which
+    node is meant (two nodes share it, it is empty, or it is another node's ID)."""
+    count: dict[str, int] = {}
+    for n in net.nodes.values():
+        count[_norm(n.name)] = count.get(_norm(n.name), 0) + 1
+
+    def ref(x) -> str:
+        n = net.nodes[x] if isinstance(x, str) else x
+        key = _norm(n.name)
+        if not key or count[key] > 1 or (n.name.strip() in net.nodes and n.name.strip() != n.id):
+            return n.id
+        return n.name
+    return ref
 
 
 def _source_row(s: Source, files: str = "") -> dict:
@@ -400,6 +417,7 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
     file_rows = []
     file_of: dict[str, str] = {}             # attachment uid -> name written in the workbook
     to_write: list[tuple[str, bytes]] = []
+    nref = _node_refs(net)
 
     def take(holder, where: dict):
         for a in holder.attachments:
@@ -427,9 +445,9 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
 
     take(net, {})
     for n in net.nodes.values():
-        take(n, {"node": n.name})
+        take(n, {"node": nref(n)})
     for a in net.arcs.values():
-        take(a, {"from": net.nodes[a.parent].name, "to": net.nodes[a.child].name})
+        take(a, {"from": nref(a.parent), "to": nref(a.child)})
     for sub in net.submodels.values():
         take(sub, {"about_section": _section_path(net, sub.id)})
 
@@ -447,7 +465,7 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
              "equation": n.expression if n.def_type == DEF_EXPR else "", "description": n.description, "notes": n.notes,
              "tags": "; ".join(n.tags), "status": n.status, "grade": n.grade, "code": n.icd10,
              "target": "yes" if n.target else "", "x": _n(n.x), "y": _n(n.y), "color": n.color,
-             "time": (f"next step of {net.nodes[n.later_of].name}" if n.later_of in net.nodes
+             "time": (f"next step of {nref(n.later_of)}" if n.later_of in net.nodes
                       else ("every step" if n.time == "each" else ""))}
         if n.kind == CHANCE and n.def_type == DEF_TABLE and not n.parents and n.table is not None:
             d["baseline"] = _n(n.table[0]) if n.n == 2 else "; ".join(str(_n(v)) for v in n.table)
@@ -459,7 +477,7 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
     arc_custom = sorted({k for a in net.arcs.values() for k in a.custom})
     conn_rows = []
     for a in net.arcs.values():
-        d = {"from": net.nodes[a.parent].name, "to": net.nodes[a.child].name, "used": "yes" if a.used else "no",
+        d = {"from": nref(a.parent), "to": nref(a.child), "used": "yes" if a.used else "no",
              "relation": a.relation, "confounding": CONFOUNDING_WORDS.get(a.confounding, ""),
              "description": a.description, "label": a.label, "notes": a.notes,
              "tags": "; ".join(a.tags), "status": a.status, "grade": a.grade, "color": a.color,
@@ -474,10 +492,10 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
         src_rows.append({**_source_row(s, files_for(net, s))})
     for n in net.nodes.values():
         for s in n.sources:
-            src_rows.append({"node": n.name, **_source_row(s, files_for(n, s))})
+            src_rows.append({"node": nref(n), **_source_row(s, files_for(n, s))})
     for a in net.arcs.values():
         for s in a.sources:
-            src_rows.append({"from": net.nodes[a.parent].name, "to": net.nodes[a.child].name, **_source_row(s, files_for(a, s))})
+            src_rows.append({"from": nref(a.parent), "to": nref(a.child), **_source_row(s, files_for(a, s))})
     for sub in net.submodels.values():
         for s in sub.sources:
             src_rows.append({"about_section": _section_path(net, sub.id), **_source_row(s, files_for(sub, s))})
@@ -490,7 +508,7 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
             cards = net.parent_cards(n)
             for flat in range(int(np.prod(cards)) if cards else 1):
                 idx = tuple(int(i) for i in np.unravel_index(flat, cards)) if cards else ()
-                prob_rows.append({"node": n.name, "when": _when(net, n.parents, idx), "state": "",
+                prob_rows.append({"node": nref(n), "when": _when(net, n.parents, idx, nref), "state": "",
                                   "p": _n(n.table[idx] if idx else float(n.table))})
             continue
         if n.kind != CHANCE:
@@ -511,7 +529,7 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
                         a_, b_ = n.table_lo[idx + (j,)], n.table_hi[idx + (j,)]
                         if not (np.isnan(a_) or np.isnan(b_)):
                             lo, hi = _n(a_), _n(b_)
-                    prob_rows.append({"node": n.name, "when": _when(net, n.parents, idx), "state": s.name,
+                    prob_rows.append({"node": nref(n), "when": _when(net, n.parents, idx, nref), "state": s.name,
                                       "p": _n(n.table[idx + (j,)]), "lo": lo, "hi": hi,
                                       "source": n.param_sources.get(f"{flat}:{j}", "")})
         elif n.def_type == DEF_NOISY and n.noisy:
@@ -519,7 +537,7 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
             leak = list(d.get("leak") or [0.0] * (n.n - 1) + [1.0])
             lci = d.get("leak_ci") or [None, None]
             for j, s in enumerate(n.states[:-1]):
-                model_rows.append({"node": n.name, "what": "background chance", "state": s.name if n.n > 2 else "",
+                model_rows.append({"node": nref(n), "what": "background chance", "state": s.name if n.n > 2 else "",
                                    "value": _n(leak[j]), "lo": _n(lci[0]) if n.n == 2 else "", "hi": _n(lci[1]) if n.n == 2 else ""})
             for pid in n.parents:
                 p = net.nodes[pid]
@@ -527,7 +545,7 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
                     vec = D.noisy_strength(net, n, pid, st.name)
                     ci = (d.get("ci", {}).get(pid) or {}).get(st.name) or [None, None]
                     for j, s in enumerate(n.states[:-1]):
-                        model_rows.append({"node": n.name, "what": "chance alone", "parent": p.name, "level": st.name,
+                        model_rows.append({"node": nref(n), "what": "chance alone", "parent": nref(p), "level": st.name,
                                            "state": s.name if n.n > 2 else "", "value": _n(vec[j]),
                                            "lo": _n(ci[0]) if n.n == 2 else "", "hi": _n(ci[1]) if n.n == 2 else ""})
         elif n.def_type == DEF_EFFECTS and n.effects:
@@ -536,7 +554,7 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
             base = list(d.get("baseline") or D.default_effects(net, n)["baseline"])
             bci = d.get("baseline_ci") or [None, None]
             for j, s in enumerate(n.states[:-1]):
-                model_rows.append({"node": n.name, "what": "baseline chance", "state": s.name if n.n > 2 else "",
+                model_rows.append({"node": nref(n), "what": "baseline chance", "state": s.name if n.n > 2 else "",
                                    "value": _n(base[j]), "lo": _n(bci[0]) if n.n == 2 else "", "hi": _n(bci[1]) if n.n == 2 else ""})
             for pid in n.parents:
                 p = net.nodes[pid]
@@ -550,7 +568,7 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
                         v = np.resize(v, n.n - 1)
                     lo, hi = f.get("lo"), f.get("hi")
                     for j, s in enumerate(n.states[:-1]):
-                        model_rows.append({"node": n.name, "what": word, "parent": p.name, "level": st.name,
+                        model_rows.append({"node": nref(n), "what": word, "parent": nref(p), "level": st.name,
                                            "ref": p.states[ref].name, "state": s.name if n.n > 2 else "", "value": _n(v[j]),
                                            "lo": _n(np.atleast_1d(lo)[min(j, len(np.atleast_1d(lo)) - 1)]) if lo is not None else "",
                                            "hi": _n(np.atleast_1d(hi)[min(j, len(np.atleast_1d(hi)) - 1)]) if hi is not None else ""})
@@ -768,7 +786,10 @@ def load(path: str) -> Network:
             name = t.get(row, "name")
             if not name:
                 continue
-            if _norm(name) in by_name:
+            own_id = t.get(row, "id")
+            twin = _norm(name) in by_name and bool(own_id) and own_id not in net.nodes \
+                and bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", own_id))
+            if _norm(name) in by_name and not twin:    # same name and no ID of its own: the same node again
                 rep.note(f"The node “{name}” is listed twice on the Nodes sheet; the first row was used.", "dup-node")
                 continue
             want = t.get(row, "id")
@@ -787,7 +808,7 @@ def load(path: str) -> Network:
                     fixed.append(s if seen[s] == 1 else f"{s} {seen[s]}")
                 states = fixed
             n = net.add_node(nid, name, kind, states, submodel=section_id(t.get(row, "section")) if t.get(row, "section") else "")
-            by_name[_norm(name)] = n.id
+            by_name.setdefault(_norm(name), n.id)   # a second node of the same name is pointed at by its ID
             rep.add("nodes")
             nums = [x.strip() for x in re.split(r"[;\n]", t.get(row, "numbers"))] if t.get(row, "numbers") else []
             for s, text in zip(n.states, nums):
@@ -1128,7 +1149,7 @@ def _apply_model_number(net, n, what, parent, level, ref, state, value, lo, hi, 
         if n.def_type == DEF_EFFECTS:
             base = list(n.effects.get("baseline") or D.default_effects(net, n)["baseline"])
             base[j] = v
-            base[-1] = max(0.0, 1.0 - sum(base[:-1]))
+            base[-1] = max(0.0, round(1.0 - sum(base[:-1]), 15))
             n.effects["baseline"] = base
             a, b = _prob(lo), _prob(hi)
             if k == 2 and a is not None and b is not None and a < b:
@@ -1136,7 +1157,7 @@ def _apply_model_number(net, n, what, parent, level, ref, state, value, lo, hi, 
         elif n.def_type == DEF_NOISY:
             leak = list(n.noisy.get("leak") or [0.0] * (k - 1) + [1.0])
             leak[j] = v
-            leak[-1] = max(0.0, 1.0 - sum(leak[:-1]))
+            leak[-1] = max(0.0, round(1.0 - sum(leak[:-1]), 15))
             n.noisy["leak"] = leak
             a, b = _prob(lo), _prob(hi)
             if k == 2 and a is not None and b is not None and a < b:
@@ -1158,7 +1179,7 @@ def _apply_model_number(net, n, what, parent, level, ref, state, value, lo, hi, 
             return
         vec = list(D.noisy_strength(net, n, p.id, p.states[li].name))
         vec[j] = v
-        vec[-1] = max(0.0, 1.0 - sum(vec[:-1]))
+        vec[-1] = max(0.0, round(1.0 - sum(vec[:-1]), 15))
         n.noisy.setdefault("strengths", {}).setdefault(p.id, {})[p.states[li].name] = vec
         a, b = _prob(lo), _prob(hi)
         if k == 2 and a is not None and b is not None and a < b:
@@ -1208,15 +1229,15 @@ def _apply_baseline(net, n, text, rep):
         rep.note(f"{n.name}: the baseline chance “{text}” is not a probability.", "baseline")
         return
     if n.def_type == DEF_EFFECTS:
-        base = vals + [max(0.0, 1.0 - sum(vals))] if len(vals) == n.n - 1 else vals
+        base = vals + [max(0.0, round(1.0 - sum(vals), 15))] if len(vals) == n.n - 1 else vals
         if len(base) == n.n:
             n.effects["baseline"] = base
     elif n.def_type == DEF_NOISY:
-        leak = vals + [max(0.0, 1.0 - sum(vals))] if len(vals) == n.n - 1 else vals
+        leak = vals + [max(0.0, round(1.0 - sum(vals), 15))] if len(vals) == n.n - 1 else vals
         if len(leak) == n.n:
             n.noisy["leak"] = leak
     elif n.def_type == DEF_TABLE and not n.parents:
-        row = vals + [max(0.0, 1.0 - sum(vals))] if len(vals) == n.n - 1 else vals
+        row = vals + [max(0.0, round(1.0 - sum(vals), 15))] if len(vals) == n.n - 1 else vals
         if len(row) == n.n and sum(row) > 0:
             n.table = np.array(row, dtype=float)
         else:

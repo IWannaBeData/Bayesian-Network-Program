@@ -829,6 +829,12 @@ class MainWindow(QMainWindow):
         nid = getattr(page, "nid", None)
         if nid:
             nodes.append(nid)
+        net = self.doc.net
+        asked = {i for i in nodes if i in net.nodes}
+        if asked:                             # a node and its next-step copy change their states together
+            nodes += [net.nodes[i].later_of for i in asked if net.nodes[i].later_of]
+            if any(n.later_of for n in net.nodes.values() if n.later_of in asked):
+                nodes += [n.id for n in net.nodes.values() if n.later_of in asked]
         key = getattr(page, "key", None)
         if isinstance(key, tuple) and len(key) == 2:
             arcs.append(key)
@@ -2258,7 +2264,8 @@ class MainWindow(QMainWindow):
         keep = "Save it to keep it as a network file (.dwm)."
         report = getattr(net, "import_report", None)
         if report is None:
-            w.say(f"Imported {name}. {keep}")
+            note = getattr(net, "import_note", "")
+            w.say(f"Imported {name}. {note + ' ' if note else ''}{keep}")
         elif report.lines():
             info(w, "Workbook opened", f"{name} became a network: {report.summary()}.",
                  "\n\n".join(report.lines()) + f"\n\n{keep}")

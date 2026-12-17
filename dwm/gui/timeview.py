@@ -319,13 +319,18 @@ class TimeDialog(QDialog):
         for r_, f in enumerate(t["findings"]):
             n = net.nodes.get(f.get("node"))
             self.findings.setItem(r_, 0, QTableWidgetItem(n.name if n is not None else str(f.get("node"))))
-            self.findings.setItem(r_, 1, QTableWidgetItem(f"{f.get('step')}  ({TS.step_label(net, int(f.get('step', 0)))})"))
+            when = f"{f.get('step')}  ({TS.step_label(net, int(f.get('step', 0)))})"
+            if not 0 <= int(f.get("step", 0) or 0) < max(1, t["steps"]):
+                when += "  (after the last step, not used)"
+            self.findings.setItem(r_, 1, QTableWidgetItem(when))
             self.findings.setItem(r_, 2, QTableWidgetItem(str(f.get("state"))))
             self.findings.setItem(r_, 3, QTableWidgetItem("set by intervention" if f.get("kind") == "do" else "observed"))
         if t["steps"]:
             last = TS.step_label(net, t["steps"] - 1)
-            self.step_note.setText(f"{t['steps']} steps: from {TS.step_label(net, 0)} to {last}. "
-                                   f"{len(ch)} node{'s' if len(ch) != 1 else ''} change, {len(later)} carry their value to the next step.")
+            span = (f"{t['steps']} steps: from {TS.step_label(net, 0)} to {last}." if t["steps"] > 1
+                    else f"1 step: {TS.step_label(net, 0)} only.")
+            self.step_note.setText(f"{span} {len(ch)} node{'s change' if len(ch) != 1 else ' changes'}, "
+                                   f"{len(later)} {'carry their' if len(later) != 1 else 'carries its'} value to the next step.")
         else:
             self.step_note.setText("Time is off. Set the number of steps to switch it on; the network itself is not changed.")
         self._loading = False
@@ -340,7 +345,10 @@ class TimeDialog(QDialog):
 
     def _find_summary(self):
         n = len(TS.time_settings(self.doc.net)["findings"])
-        return f"{n} finding{'s' if n != 1 else ''} at later steps" if n else "none"
+        t = TS.time_settings(self.doc.net)
+        late = sum(1 for f in t["findings"] if not 0 <= int(f.get("step", 0) or 0) < max(1, t["steps"]))
+        text = f"{n} finding{'s' if n != 1 else ''} at chosen steps" if n else "none"
+        return text + (f" ({late} after the last step, not used)" if late else "")
 
     def _node_picked(self):
         net = self.doc.net
@@ -379,6 +387,16 @@ class TimeDialog(QDialog):
         TS.set_time_settings(net, steps=new[0], step=new[1], unit=new[2])
         self.doc.commit("Time steps", "structure")
         self.reload()
+
+    def _flush(self) -> bool:
+        """Take what is typed in the boxes at the top right now (a link does not take the focus
+        away from a box, so its edit would otherwise still be waiting). True when it changed something."""
+        self.steps.interpretText()
+        self.length.interpretText()
+        before = dict(TS.time_settings(self.doc.net))
+        self._save_settings()
+        after = TS.time_settings(self.doc.net)
+        return any(before[k] != after[k] for k in ("steps", "step", "unit"))
 
     def _toggle_changes(self, on):
         if self._loading:
@@ -429,7 +447,6 @@ class TimeDialog(QDialog):
     def _rate(self):
         net = self.doc.net
         t = TS.time_settings(net)
-        unit = t["unit"] or "step"
         try:
             v = float(self.rate.text().replace(",", ".")) if self.rate.text().strip() else None
         except ValueError:
@@ -438,7 +455,7 @@ class TimeDialog(QDialog):
             self.rate_out.setText("")
         else:
             p = TS.rate_to_chance(v, t["step"])
-            self.rate_out.setText(f"→ {p * 100:.6g}% per step of {t['step']:g} {unit}")
+            self.rate_out.setText(f"→ {p * 100:.6g}% per step{self._of_length(t)}")
         from ..core.measures import parse_number
         try:
             p0 = parse_number(self.old_p.text()) if self.old_p.text().strip() else None
@@ -448,10 +465,18 @@ class TimeDialog(QDialog):
         if p0 is None or l0 is None or not (0 <= p0 < 1) or l0 <= 0:
             self.rescale_out.setText("")
         else:
-            self.rescale_out.setText(f"→ {TS.rescale_chance(p0, l0, t['step']) * 100:.6g}% per step of {t['step']:g} {unit}")
+            self.rescale_out.setText(f"→ {TS.rescale_chance(p0, l0, t['step']) * 100:.6g}% per step{self._of_length(t)}")
+
+    @staticmethod
+    def _of_length(t) -> str:
+        """" of 2 weeks" after "per step"; nothing when steps are plain steps of length 1."""
+        if not t["unit"] and t["step"] == 1:
+            return ""
+        return f" of {t['step']:g} {t['unit'] or ('step' if t['step'] == 1 else 'steps')}"
 
     # ---- the answer
     def calculate(self):
+        self._flush()
         net = self.doc.net
         nid = self.target.currentData()
         t = TS.time_settings(net)
@@ -492,11 +517,14 @@ class TimeDialog(QDialog):
         self._last = (nid, labels, rows)
         how = "exactly" if res.method == "exact" else f"by sampling ({res.samples:,} samples)"
         fixed = nid not in TS.changing(net)
-        self.out_note.setText(f"Worked out {how} on {len(u.nodes):,} nodes ({t['steps']} steps)."
+        self.out_note.setText(f"Worked out {how} on {len(u.nodes):,} nodes ({TS.plural(t['steps'], 'step')})."
                               + (" This node is fixed, so the line shows what is known about it given the findings; it is the "
-                                 "same at every step." if fixed else ""))
+                                 "same at every step." if fixed else "")
+                              + "".join(" " + x for x in TS.left_out(net)))
 
     def _copy(self):
+        if self._flush() and self._last:
+            self.calculate()              # the table on the clipboard is for the steps now in the boxes
         if not self._last:
             return
         nid, labels, rows = self._last
@@ -509,6 +537,7 @@ class TimeDialog(QDialog):
         QGuiApplication.clipboard().setText("\n".join(lines))
 
     def _open_unrolled(self):
+        self._flush()
         try:
             u, _index = _busy(lambda: TS.unroll(self.doc.net))
         except ModelError as e:
