@@ -13,17 +13,63 @@ from PySide6.QtWidgets import QFileDialog, QMenu, QSizePolicy, QWidget
 from . import theme as T
 
 
-def pct(p, digits: int = 1) -> str:
+SMALL_STYLE = "one_in"       # how chances under 0.1% are written: "one_in" | "percent" | "scientific"
+
+
+def set_small_style(style: str):
+    global SMALL_STYLE
+    SMALL_STYLE = style if style in ("one_in", "percent", "scientific") else "one_in"
+
+
+def one_in(p: float) -> str:
+    """A small chance as "1 in 250,000"."""
+    n = 1.0 / p
+    if n >= 1e12:
+        return f"1 in {n:.2g}"
+    k = 10 ** max(0, math.floor(math.log10(n)) - 2)        # three significant digits
+    return f"1 in {int(round(n / k) * k):,}"
+
+
+def small_chance(p: float, style: str | None = None) -> str:
+    style = style or SMALL_STYLE
+    if style == "scientific":
+        return f"{p:.2e}"
+    if style == "percent":
+        return f"{p * 100:.2g}%" if p * 100 >= 1e-4 else f"{p * 100:.1e}%"
+    return one_in(p)
+
+
+def pct(p, digits: int = 1, short: bool = False) -> str:
+    """A probability as a percentage. A chance under 0.1% is written out in full ("1 in 250,000",
+    a small percentage or scientific notation, as chosen in the calculation settings) unless
+    `short` asks for the narrow "<0.1%" that fits inside a node."""
     if p is None or (isinstance(p, float) and math.isnan(p)):
         return "–"
     v = p * 100
     if v == 0:
         return "0%"
     if 0 < v < 0.1:
-        return "<0.1%"
+        return "<0.1%" if short else small_chance(float(p))
     if v > 99.9 and v < 100:
         return ">99.9%"
     return f"{v:.{digits}f}%"
+
+
+def sampled_note(r, nid: str, n) -> str:
+    """One line on how well a sampled answer is known, e.g. "≈ sampled: yes is known to within ±4%"."""
+    se = getattr(r, "se", {}).get(nid)
+    m = r.marginals.get(nid)
+    if se is None or m is None or len(se) != len(m) or not len(m):
+        return "≈ sampled"
+    p, e = float(m[0]), float(se[0])
+    name = n.states[0].label or n.states[0].name
+    if not p > 0 or e != e:
+        return "≈ sampled"
+    if e == 0:
+        return f"≈ sampled ({r.samples:,} samples)"
+    rel = e / p
+    share = f"{rel * 100:.0f}%" if rel >= 0.095 else (f"{rel * 100:.1f}%" if rel >= 0.001 else "0.1%")
+    return f"≈ sampled: {name} is known to within ±{share} of itself"
 
 
 def num(x, sig: int = 3) -> str:
@@ -155,6 +201,9 @@ class DistributionChart(ChartWidget):
         legend_h = 18 if len(self.series) > 1 else 0
         label_w = min(r.width() * 0.34, max(fm.horizontalAdvance(s) for s in self.states) + 8)
         val_w = fm.horizontalAdvance("100.0%") + 6
+        if len(self.series) == 1:          # room for a small chance written out ("1 in 250,000")
+            shown = [v for v in self.series[0][1] if isinstance(v, (int, float)) and v == v]
+            val_w = min(r.width() * 0.4, max([val_w] + [fm.horizontalAdvance(pct(v)) + 6 for v in shown]))
         x0 = r.left() + label_w
         w = max(10.0, r.width() - label_w - val_w)
         rows = len(self.states)
@@ -398,6 +447,8 @@ class WaterfallChart(ChartWidget):
             lo, hi = max(0.0, mid - 0.025), min(1.0, mid + 0.025)
         label_w = min(r.width() * 0.46, max(fm.horizontalAdvance(lab) for lab, _ in self.steps) + 10)
         val_w = 52
+        fm_ = QFontMetricsF(p.font())
+        val_w = max([val_w] + [fm_.horizontalAdvance(pct(v)) + 8 for _, v in self.steps if v == v])
         x0, w = r.left() + label_w, r.width() - label_w - val_w
         top = r.top() + 4
         row_h = max(14.0, min(24.0, (r.height() - 26) / len(self.steps)))

@@ -431,6 +431,37 @@ class SamplingRun:
                 progress(self)
         return self
 
+    # ------------------------------------------------------------------ saving a run that is not finished
+    def get_state(self) -> dict:
+        """Everything needed to go on later from where this run stands (plain lists and numbers)."""
+        return {"count": self.count, "sw": self.sw, "sw2": self.sw2, "ref": self.ref, "batches": self.batches,
+                "seconds": self.seconds, "order": list(self.order),
+                "evidence": sorted(self.fixed.items()) + sorted((k, v.tolist()) for k, v in self.soft.items()),
+                "blanket": list(self.blanket_nodes), "counting": list(self.count_nodes),
+                "base": {k: list(v) for k, v in self.base.items()},
+                "prev": {k: [v[0].tolist(), v[1].tolist()] for k, v in self.prev.items()},
+                "acc": {k: [a.tolist() for a in v] for k, v in self.acc.items()}}
+
+    def set_state(self, st: dict):
+        """Continue a saved run. Refused when the run was for another network or other findings."""
+        mine = sorted(self.fixed.items()) + sorted((k, v.tolist()) for k, v in self.soft.items())
+        theirs = [(k, v) for k, v in st.get("evidence", [])]
+        if list(st.get("order", [])) != list(self.order) or [list(x) for x in mine] != [list(x) for x in theirs]:
+            raise ModelError("The saved run belongs to a different network or different findings.")
+        acc = st["acc"]
+        if set(acc) != set(self.acc) or any(len(acc[k][0]) != len(self.acc[k][0]) for k in acc):
+            raise ModelError("The saved run belongs to a different network.")
+        self.acc = {k: [np.array(a, dtype=float) for a in v] for k, v in acc.items()}
+        self.count = int(st["count"])
+        self.sw, self.sw2 = float(st["sw"]), float(st["sw2"])
+        self.ref = st["ref"]
+        self.batches = int(st.get("batches", 0))
+        self.seconds = float(st.get("seconds", 0.0))
+        self.blanket_nodes = list(st["blanket"])
+        self.count_nodes = list(st["counting"])
+        self.base = {k: list(v) for k, v in st["base"].items()}
+        self.prev = {k: (np.array(v[0]), np.array(v[1])) for k, v in st["prev"].items()}
+
     def fill(self, res):
         if not self.sw > 0:
             raise InconsistentEvidence("The evidence is impossible (or too unlikely to sample) under this network.")

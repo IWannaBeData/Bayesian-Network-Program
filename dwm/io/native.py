@@ -20,6 +20,8 @@ It is an ordinary zip archive:
   model.json   the whole Bayesian network as readable JSON: nodes, states, probability tables,
                arcs, sources, notes, custom fields and scenarios
   blobs/       embedded figures and files; attachments refer to them by name (their SHA-1)
+  results.json (large networks only) the answers as they were when the file was saved, so the
+               file opens without recalculating; it can be deleted without losing anything
 
 Tables are stored with one axis per parent (in the order of "parents") and the node's own
 states last.
@@ -36,6 +38,8 @@ def save(net: Network, path: str):
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("model.json", dumps(net))
         z.writestr("README.txt", README)
+        if getattr(net, "kept", None):
+            z.writestr("results.json", json.dumps(net.kept))
         for key in sorted(used):
             data = net.blobs.get(key)
             if data is not None:
@@ -69,9 +73,15 @@ def load(path: str) -> Network:
     with zipfile.ZipFile(path) as z:
         d = json.loads(z.read("model.json").decode("utf-8"))
         net = Network.from_dict(d)
-        for name in z.namelist():
+        names = z.namelist()
+        for name in names:
             if name.startswith("blobs/") and len(name) > 6:
                 net.blobs[name[6:]] = z.read(name)
+        if "results.json" in names:
+            try:
+                net.kept = json.loads(z.read("results.json").decode("utf-8"))
+            except (ValueError, OSError):
+                net.kept = None
     return net
 
 

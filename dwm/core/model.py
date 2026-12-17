@@ -588,6 +588,7 @@ class Network(Info):
         self.evid_rev = 0
         self._children = None
         self._engine = None
+        self.kept = None        # answers (and an unfinished long run) to save with the file; never part of to_dict
 
     # ---- revision helpers
     def touch_structure(self, keep_children: bool = False):

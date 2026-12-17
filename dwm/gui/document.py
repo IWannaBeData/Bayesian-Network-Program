@@ -16,6 +16,8 @@ from ..core.model import (CHANCE, DECISION, UTILITY, Arc, ModelError, Network, N
 
 CLIP_MIME = "application/x-dwm-nodes"
 
+HEAVY_NODES = 2500      # from this many nodes on, the network is calculated in the background
+
 
 SETTINGS_KEY = "OpenSourceBayesianNetwork"
 _OLD_SETTINGS_KEY = "DiagnosticWebModeler"      # the program's first name
@@ -73,6 +75,7 @@ class Document(QObject):
     titleChanged = Signal()
     nodeRenamed = Signal(str, str)      # old id, new id (sent before `changed`)
     loaded = Signal()                   # a different network was opened in this window
+    calcChanged = Signal()              # a background calculation started, moved on, paused or ended
 
     def __init__(self, net: Network | None = None, path: str | None = None):
         super().__init__()
@@ -100,6 +103,15 @@ class Document(QObject):
         self._band_timer.setSingleShot(True)
         self._band_timer.timeout.connect(self._run_bands)
         self._undo.append(("Open", self._snapshot()))
+        self.job = None                 # background calculation in progress (large networks)
+        self._old_jobs = []
+        self.calc_info = None           # latest progress of the job
+        self.stale = False              # the answers shown belong to an earlier state of the network
+        self.precise = None             # {"tolerance", "max_samples"} while a run-until-precise was asked for
+        self.saved_run = None           # state of an unfinished precise run, kept with the file
+        self._job_timer = QTimer(self)
+        self._job_timer.setSingleShot(True)
+        self._job_timer.timeout.connect(self._start_job)
         self.recompute()
 
     # ------------------------------------------------------------ undo
@@ -169,8 +181,28 @@ class Document(QObject):
         self.titleChanged.emit()
 
     # ------------------------------------------------------------ results
-    def recompute(self):
+    def heavy(self) -> bool:
+        """A network this large is calculated in the background, and the extras that need many
+        recalculations (bands, before-and-after marks, colouring by target) are left out."""
+        return len(self.net.nodes) >= HEAVY_NODES
+
+    def recompute(self, keep_precise: bool = False):
         net = self.net
+        if not keep_precise:
+            self.precise = None
+            self.saved_run = None
+        if self.heavy():
+            self._cancel_job()
+            self.stale = self.results is not None
+            self.utilities = {}
+            self.bands = None
+            self.calc_info = {"phase": "Waiting", "count": 0, "goal": 1, "error": None, "seconds": 0.0}
+            self._job_timer.start(150)
+            self.calcChanged.emit()
+            self.resultsChanged.emit()
+            return
+        self._cancel_job()
+        self.stale = False
         try:
             self.results = net.engine().infer()
         except ModelError as e:
@@ -193,6 +225,129 @@ class Document(QObject):
             self._band_timer.start(250)
         self.resultsChanged.emit()
 
+    # ---- background calculation
+    def _cancel_job(self):
+        self._job_timer.stop()
+        j = self.job
+        if j is not None:
+            self.job = None
+            j.stop()
+            for sig in (j.progress, j.partial, j.done):
+                try:
+                    sig.disconnect()
+                except (RuntimeError, TypeError):
+                    pass
+            self._old_jobs.append(j)        # kept until its thread has ended
+        self._old_jobs = [x for x in self._old_jobs if x.isRunning()]
+        if self.calc_info is not None:
+            self.calc_info = None
+            self.calcChanged.emit()
+
+    def _start_job(self, state=None):
+        from .calcjob import CalcJob
+        net = self.net
+        pr = self.precise or {}
+        j = CalcJob(net, int(net.settings.get("samples", 20000)), tolerance=pr.get("tolerance"),
+                    max_samples=pr.get("max_samples"), scope=net.settings.get("scope", "all"),
+                    state=state if state is not None else self.saved_run, parent=self)
+        self.job = j
+        j.progress.connect(self._job_progress)
+        j.partial.connect(self._job_partial)
+        j.done.connect(self._job_done)
+        self.calc_info = {"phase": "Preparing", "count": 0, "goal": j.samples, "error": None, "seconds": 0.0}
+        self.calcChanged.emit()
+        j.start()
+
+    def _job_progress(self, info):
+        if self.sender() is not self.job:
+            return
+        self.calc_info = info
+        self.calcChanged.emit()
+
+    def _job_partial(self, res):
+        if self.sender() is not self.job:
+            return
+        self.results = res
+        self.stale = False
+        self.resultsChanged.emit()
+
+    def _job_done(self, res, msg):
+        j = self.sender()
+        if j is not self.job:
+            return
+        self.job = None
+        self._old_jobs.append(j)
+        self.calc_info = None
+        if res is not None:
+            self.results = res
+            self.stale = False
+            if self.precise and not j.finished_goal and j.run_obj is not None:
+                self.saved_run = j.run_obj.get_state()      # stopped early: can be continued
+            else:
+                self.saved_run = None
+            if j.finished_goal:
+                self.precise = None
+        elif msg:
+            self.results = None
+            self.message.emit(msg)
+        self.calcChanged.emit()
+        self.resultsChanged.emit()
+
+    def calculating(self) -> bool:
+        return self.job is not None or self._job_timer.isActive()
+
+    def pause_job(self, on: bool):
+        if self.job is not None:
+            self.job.pause(on)
+            self.calcChanged.emit()
+
+    def stop_job(self):
+        """Stop the run and keep the answers reached so far."""
+        j = self.job
+        if j is None:
+            return
+        run = j.run_obj
+        self._cancel_job()
+        j.wait(20000)
+        if run is not None and run.sw > 0 and (run.net.struct_rev, run.net.param_rev, run.net.evid_rev) == j.key:
+            from ..core.engine import Result
+            res = Result()
+            try:
+                run.fill(res)
+                res.method = "sampling"
+                self.results = res
+                self.stale = False
+                self.saved_run = run.get_state()
+            except Exception:       # noqa: BLE001
+                pass
+        self.calcChanged.emit()
+        self.resultsChanged.emit()
+
+    def run_precise(self, tolerance: float, max_samples: int):
+        """Keep sampling in the background until every target answer (every answer when no target
+        is marked) is known to within `tolerance` of itself, or `max_samples` are drawn."""
+        self._cancel_job()
+        self.precise = {"tolerance": float(tolerance), "max_samples": int(max_samples)}
+        self.calc_info = {"phase": "Waiting", "count": 0, "goal": 1, "error": None, "seconds": 0.0}
+        self.calcChanged.emit()
+        self._start_job()
+
+    def wait_for_results(self, timeout: float = 600.0) -> bool:
+        """Block until the background calculation has ended (tests and exports use this)."""
+        from PySide6.QtCore import QCoreApplication
+        t0 = time.time()
+        while self.calculating() and time.time() - t0 < timeout:
+            QCoreApplication.processEvents()
+            time.sleep(0.01)
+        return not self.calculating()
+
+    def shutdown(self):
+        """Stop background work before the window closes."""
+        self._cancel_job()
+        for j in self._old_jobs:
+            j.wait(20000)
+        self._old_jobs = []
+
     def marginal(self, nid: str):
         if self.results is None:
             return None
@@ -202,7 +357,7 @@ class Document(QObject):
         """Probabilities before any finding (interventions kept), or None when there is no evidence."""
         net = self.net
         obs = {k: v for k, v in net.evidence.items() if v.get("kind") != "do"}
-        if not obs:
+        if not obs or self.heavy():
             return None
         key = (net.struct_rev, net.param_rev, tuple(sorted((k, json.dumps(v, sort_keys=True))
                                                            for k, v in net.evidence.items() if v.get("kind") == "do")))
@@ -235,6 +390,8 @@ class Document(QObject):
             self._tshare_ready = True
             self._tshare = None
             net = self.net
+            if self.heavy():
+                return None
             target = next((n.id for n in net.nodes.values() if n.target and n.kind == CHANCE), None)
             if target is not None:
                 try:
@@ -259,7 +416,7 @@ class Document(QObject):
 
     def _run_bands(self):
         net = self.net
-        if not self.show_bands or self.results is None or self.results.error:
+        if not self.show_bands or self.results is None or self.results.error or self.heavy():
             return
         key = (net.struct_rev, net.param_rev, net.evid_rev)
         if self._bands_key == key and self.bands is not None:
@@ -377,7 +534,48 @@ class Document(QObject):
         self.loaded.emit()
         self.titleChanged.emit()
         self.changed.emit("all", None)
-        self.recompute()
+        if not self._use_kept():
+            self.recompute()
+
+    def _use_kept(self) -> bool:
+        """A large network saved with its answers opens showing them, without recalculating."""
+        kept = getattr(self.net, "kept", None)
+        self.net.kept = None
+        if not kept or not self.heavy() or not isinstance(kept, dict) or "results" not in kept:
+            return False
+        try:
+            from ..core.engine import Result
+            res = Result.from_dict(kept["results"])
+            if set(res.marginals) - set(self.net.nodes):
+                return False
+            for k, v in res.marginals.items():
+                if len(v) != self.net.nodes[k].n:
+                    return False
+        except Exception:       # noqa: BLE001
+            return False
+        self._cancel_job()
+        self.results = res
+        self.stale = False
+        self.precise = kept.get("precise")
+        self.saved_run = kept.get("run")
+        self.utilities = {}
+        self.calcChanged.emit()
+        self.resultsChanged.emit()
+        return True
+
+    def prepare_save(self):
+        """Put the present answers (and an unfinished long run) on the network so that they are saved with it."""
+        self.net.kept = None
+        if self.heavy() and self.results is not None and not self.stale and not self.results.error \
+                and not getattr(self.results, "partial", False) and not self.calculating():
+            self.net.kept = {"results": self.results.to_dict(), "run": self.saved_run, "precise": self.precise}
+
+    def continue_run(self):
+        """Go on with a long run that was stopped (also one saved with the file)."""
+        if not self.precise:
+            return
+        self._cancel_job()
+        self._start_job(self.saved_run)
 
     def move_items(self, label="Move"):
         self.commit(label, "look", origin="canvas-move", merge=True)

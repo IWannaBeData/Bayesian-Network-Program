@@ -469,7 +469,7 @@ class NodeItem(BoxItem):
                     for xx in (lo, hi):
                         p.drawLine(QPointF(br.left() + br.width() * xx, cyy - 2.6), QPointF(br.left() + br.width() * xx, cyy + 2.6))
             p.setPen(T.qc(T.TEXT_2 if not is_obs else (T.EVIDENCE if kind != "do" else T.INTERVENE)))
-            p.drawText(QRectF(br.right() + 3, ry, val_w, ROW_H), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, pct(v))
+            p.drawText(QRectF(br.right() + 3, ry, val_w, ROW_H), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, pct(v, short=True))
         if n.n > MAX_ROWS:
             p.setPen(T.qc(T.TEXT_3))
             p.drawText(QRectF(body.left() + 11, body.top() + self.rows * ROW_H, body.width() - 20, ROW_H * 0.8),
@@ -488,7 +488,7 @@ class NodeItem(BoxItem):
         p.drawRoundedRect(QRectF(r.left(), r.top(), max(1.5, r.width() * v), r.height()), 1.7, 1.7)
         p.setFont(fsm)
         p.setPen(T.qc(T.TEXT_2))
-        p.drawText(QRectF(r.right() + 3, r.top() - 6, 34, 14), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, pct(v))
+        p.drawText(QRectF(r.right() + 3, r.top() - 6, 34, 14), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, pct(v, short=True))
 
     # ---- interaction
     def mousePressEvent(self, ev):

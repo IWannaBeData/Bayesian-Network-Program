@@ -9,8 +9,8 @@ import time
 from PySide6.QtCore import QPoint, QPointF, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QFontMetrics, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout,
-                               QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QSizePolicy, QSpinBox,
-                               QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget)
+                               QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressBar, QSizePolicy,
+                               QDoubleSpinBox, QSpinBox, QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget)
 
 from .. import APP_NAME, FULL_NAME, __version__, examples
 from .. import io as IO
@@ -32,7 +32,7 @@ from .infotabs import SOURCE_MIME
 from .inspector import Inspector, soft_evidence_dialog
 from .outline import CommandPalette, LibraryPanel, MiniMap, OutlinePanel, Welcome
 from .panels import AskNextPanel, ConsolePanel, ImpactPanel, ScenariosPanel, SensitivityPanel, WatchPanel
-from .charts import pct
+from .charts import pct, set_small_style
 from .widgets import HelpButton, natural_key, ask_text, bus, confirm, info, link, row, run_dialog, tool
 from ..core.model import Source
 
@@ -218,6 +218,12 @@ class Breadcrumb(QWidget):
             self.lay.addWidget(link("Clear", main.doc.clear_all_evidence, "Remove all evidence"))
 
 
+def _pc(x: float) -> str:
+    """A share as a short percentage: 0.05 -> "5%", 0.004 -> "0.4%"."""
+    v = x * 100
+    return f"{v:.0f}%" if v >= 10 else (f"{v:.1f}%".replace(".0%", "%") if v >= 0.1 else f"{v:.2g}%")
+
+
 class MainWindow(QMainWindow):
     def __init__(self, net: Network | None = None, path: str | None = None):
         super().__init__()
@@ -297,6 +303,8 @@ class MainWindow(QMainWindow):
         d = self.doc
         d.changed.connect(self._doc_changed)
         d.resultsChanged.connect(self._results_changed)
+        d.calcChanged.connect(self._calc_changed)
+        set_small_style(settings().value("small_numbers", "one_in"))
         d.message.connect(self.say)
         d.titleChanged.connect(self._title)
         d.loaded.connect(self._loaded)
@@ -517,6 +525,11 @@ class MainWindow(QMainWindow):
                          tip="Select two nodes, then trace how information flows between them", menu_path="Analyze")
         self.a_mpe = A_("Most likely explanation…", self.mpe, menu_path="Analyze")
         self.a_console = A_("Console", lambda: self.show_panel(self.console), None, "terminal", menu_path="Analyze")
+        self.a_precise = A_("Calculate until precise…", self.precise_dialog,
+                            tip="Keep sampling in the background until the answers are as precise as you ask, however long it takes", menu_path="Analyze")
+        self.a_pause = A_("Pause the calculation", self.toggle_pause, tip="Pause or go on with the calculation that is running", menu_path="Analyze")
+        self.a_stop = A_("Stop and keep the answers so far", self.stop_calc, tip="Stop the running calculation; the answers reached so far stay", menu_path="Analyze")
+        self.a_continue = A_("Continue the long run", self.doc.continue_run, tip="Go on with a long run that was stopped or saved with the file", menu_path="Analyze")
 
         self.a_update = A_("Update from new data…", lambda: run_dialog(UpdateDialog(self.doc, self)), None, "data", menu_path="Data")
         self.a_test = A_("Test against cases…", lambda: run_dialog(TestDialog(self.doc, self)), None, "flask", menu_path="Data")
@@ -624,6 +637,8 @@ class MainWindow(QMainWindow):
         m.addActions([self.a_path, self.a_mpe])
         m.addSeparator()
         m.addActions([self.a_bands, self.a_strength, self.a_console])
+        m.addSeparator()
+        m.addActions([self.a_precise, self.a_pause, self.a_stop, self.a_continue])
 
         m = mb.addMenu("&Data")
         m.addActions([self.a_evlib])
@@ -713,10 +728,21 @@ class MainWindow(QMainWindow):
         self.method_btn = HelpButton("method")
         self.pe_label = QLabel()
         self.zoom_label = QLabel("100%")
+        self.calc_bar = QProgressBar()
+        self.calc_bar.setFixedWidth(150)
+        self.calc_bar.setFixedHeight(14)
+        self.calc_bar.setTextVisible(False)
+        self.calc_label = QLabel()
+        self.calc_pause = tool("pause", "Pause the calculation", self.toggle_pause, size=16)
+        self.calc_stop = tool("stop", "Stop and keep the answers so far", self.stop_calc, size=16)
+        for w in (self.calc_label, self.calc_bar, self.calc_pause, self.calc_stop):
+            sb.addPermanentWidget(w)
+            w.hide()
         for w in (self.pe_label, self.count_label, self.method_label, self.method_btn, self.zoom_label):
             if isinstance(w, QLabel):
                 w.setStyleSheet(f"color: {T.TEXT_2}; padding: 0 8px;")
             sb.addPermanentWidget(w)
+        self.calc_label.setStyleSheet(f"color: {T.TEXT_2}; padding: 0 6px;")
 
     # ------------------------------------------------------------------ document events
     def _title(self):
@@ -789,6 +815,101 @@ class MainWindow(QMainWindow):
         if r is not None and r.error:
             self.say(r.error)
 
+    # ---- background calculation
+    def _calc_changed(self):
+        doc = self.doc
+        info_ = doc.calc_info
+        busy = info_ is not None
+        for w in (self.calc_label, self.calc_bar, self.calc_pause, self.calc_stop):
+            w.setVisible(busy)
+        self.a_pause.setEnabled(doc.job is not None)
+        self.a_stop.setEnabled(doc.job is not None)
+        self.a_continue.setEnabled(not busy and bool(doc.precise) and doc.saved_run is not None)
+        paused = doc.job is not None and doc.job.paused
+        self.a_pause.setText("Go on with the calculation" if paused else "Pause the calculation")
+        self.calc_pause.setToolTip("Go on with the calculation" if paused else "Pause the calculation")
+        self.calc_pause.setIcon(T.icon("play" if paused else "pause", T.TEXT_2, 16))
+        if not busy:
+            self._status()
+            return
+        count, goal = int(info_.get("count", 0)), max(1, int(info_.get("goal", 1)))
+        if info_.get("phase") in ("Waiting", "Preparing") or count == 0:
+            self.calc_bar.setRange(0, 0)           # busy indicator
+            text = "Preparing…"
+        else:
+            self.calc_bar.setRange(0, 1000)
+            self.calc_bar.setValue(int(1000 * min(1.0, count / goal)))
+            text = f"Calculating… {count:,} of {goal:,} samples"
+            err = info_.get("error")
+            if err is not None and doc.precise:
+                text = f"Calculating… {count:,} samples, within ±{_pc(err)} (goal ±{_pc(doc.precise['tolerance'])})"
+        if paused:
+            text = "Paused. " + text.replace("Calculating… ", "")
+        self.calc_label.setText(text)
+        self._status()
+
+    def toggle_pause(self):
+        j = self.doc.job
+        if j is not None:
+            self.doc.pause_job(not j.paused)
+
+    def stop_calc(self):
+        if self.doc.job is not None:
+            self.doc.stop_job()
+            self.say("Stopped. The answers reached so far are shown.")
+
+    def precise_dialog(self):
+        doc = self.doc
+        net = doc.net
+        r = doc.results
+        if not doc.heavy() and r is not None and r.method == "exact":
+            info(self, "Calculate until precise", "This network is calculated exactly, so every answer is already "
+                 "as precise as it can be. Nothing needs to run.")
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Calculate until precise")
+        lay = QVBoxLayout(dlg)
+        tg = [n.name for n in net.nodes.values() if n.target]
+        about = QLabel("The network is sampled in the background until every answer"
+                       + (f" for the target{'s' if len(tg) != 1 else ''} ({', '.join(tg[:4])}{'…' if len(tg) > 4 else ''})" if tg else "")
+                       + " is known to within the share of itself chosen below, or the largest number of samples is reached. "
+                       "You can keep working, pause or stop at any time; a stopped run can be continued later, also after "
+                       "saving and reopening the file.")
+        about.setWordWrap(True)
+        about.setMinimumWidth(460)
+        lay.addWidget(row(about, HelpButton("precise"), None))
+        form = QFormLayout()
+        tol = QDoubleSpinBox()
+        tol.setRange(0.1, 50.0)
+        tol.setDecimals(1)
+        tol.setSuffix(" % of the answer")
+        tol.setValue(float(net.settings.get("precise_tolerance", 0.05)) * 100)
+        tol.setToolTip("5% means: an answer of 1 in 100,000 is known to lie between about 1 in 95,000 and 1 in 105,000.")
+        form.addRow("Each answer known to within ±", tol)
+        cap = QSpinBox()
+        cap.setRange(10_000, 2_000_000_000)
+        cap.setSingleStep(1_000_000)
+        cap.setGroupSeparatorShown(True)
+        cap.setValue(int(net.settings.get("precise_max", 10_000_000)))
+        form.addRow("Stop after at most this many samples", cap)
+        lay.addLayout(form)
+        if not tg:
+            hint = QLabel("No node is marked as a target, so every node has to reach the precision. Mark the nodes you care "
+                          "about as targets (press T) to finish much sooner.")
+            hint.setWordWrap(True)
+            hint.setStyleSheet(f"color: {T.TEXT_2};")
+            lay.addWidget(hint)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.button(QDialogButtonBox.StandardButton.Ok).setText("Start")
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        lay.addWidget(bb)
+        if run_dialog(dlg) != QDialog.DialogCode.Accepted:
+            return
+        net.settings["precise_tolerance"] = tol.value() / 100
+        net.settings["precise_max"] = cap.value()
+        doc.run_precise(tol.value() / 100, cap.value())
+
     def _status(self):
         net = self.doc.net
         used = sum(1 for a in net.arcs.values() if a.used)
@@ -813,7 +934,16 @@ class MainWindow(QMainWindow):
                                          "Targets are exact; other nodes are estimated by sampling.")
         else:
             self.method_label.setText(f"≈ Sampling ({r.samples:,})")
-            self.method_label.setToolTip("Answers are estimated by simulating cases. Mark targets to get exact answers for them.")
+            self.method_label.setToolTip("Answers are estimated by simulating cases, each with its own margin of error "
+                                         "(select a node to see it). Mark targets to get exact answers for them, or use "
+                                         "Analyze > Calculate until precise.")
+        if r.scope == "targets":
+            self.method_label.setText(self.method_label.text() + " · targets only")
+        if self.doc.stale:
+            self.method_label.setText("Showing earlier answers")
+            self.method_label.setStyleSheet(f"color: {T.WARN}; padding: 0 8px; font-weight: 600;")
+            self.method_label.setToolTip("The network changed and is being recalculated. The numbers on screen belong to "
+                                         "the state before the change until the new ones arrive.")
         obs = [e for e in net.evidence.values() if e.get("kind") != "do"]
         if obs:
             p = math.exp(r.log_pe) if r.log_pe > -700 else 0.0
@@ -1071,6 +1201,27 @@ class MainWindow(QMainWindow):
         samples.setGroupSeparatorShown(True)
         samples.setValue(int(net.settings.get("samples", 20000)))
         form.addRow("Samples when sampling", samples)
+        limit = QDoubleSpinBox()
+        limit.setRange(0.5, 1024.0)
+        limit.setDecimals(1)
+        limit.setSuffix(" GB")
+        limit.setValue(float(net.settings.get("memory_limit_gb", 15.0)))
+        limit.setToolTip("The calculation never uses more memory than this, and never more than most of what is free "
+                         "when it starts. A smaller limit means smaller batches: the same answer, a little slower.")
+        form.addRow("Memory limit for the calculation", limit)
+        scope = QComboBox()
+        scope.addItem("Every node", "all")
+        scope.addItem("Only the targets and what they depend on (faster)", "targets")
+        scope.setCurrentIndex(max(0, scope.findData(net.settings.get("scope", "all"))))
+        scope.setToolTip("With targets marked, only the part of the network that can change their answers is calculated. "
+                         "Nodes outside that part show no numbers.")
+        form.addRow("Calculate", scope)
+        small = QComboBox()
+        small.addItem("1 in 250,000", "one_in")
+        small.addItem("0.0004%", "percent")
+        small.addItem("4.00e-06", "scientific")
+        small.setCurrentIndex(max(0, small.findData(settings().value("small_numbers", "one_in"))))
+        form.addRow("Write chances under 0.1% as", small)
         runs = QSpinBox()
         runs.setRange(20, 5000)
         runs.setValue(int(net.settings.get("band_runs", 150)))
@@ -1094,7 +1245,10 @@ class MainWindow(QMainWindow):
         if run_dialog(dlg) != QDialog.DialogCode.Accepted:
             return
         net.settings.update({"memory_fraction": mem.value() / 100, "samples": samples.value(), "band_runs": runs.value(),
-                             "influence_measure": measure.currentData(), "influence_agg": agg.currentData()})
+                             "influence_measure": measure.currentData(), "influence_agg": agg.currentData(),
+                             "memory_limit_gb": limit.value(), "scope": scope.currentData()})
+        settings().setValue("small_numbers", small.currentData())
+        set_small_style(small.currentData())
         net.engine().sample_count = samples.value()
         net.touch_structure()
         self.doc.commit("Change calculation settings", "structure")
@@ -2124,10 +2278,13 @@ class MainWindow(QMainWindow):
 
     def _write(self, path) -> bool:
         try:
+            self.doc.prepare_save()
             IO.save(self.doc.net, path)
         except Exception as e:      # noqa: BLE001
             info(self, "Could not save", f"The file could not be saved to {path}.", str(e))
             return False
+        finally:
+            self.doc.net.kept = None
         self.doc.path = path
         self.doc.mark_saved()
         settings().setValue("last_dir", os.path.dirname(path))
@@ -2257,6 +2414,7 @@ class MainWindow(QMainWindow):
                 ev.ignore()
                 return
         self._closing = True
+        self.doc.shutdown()
         self._save_layout()
         self._clear_autosave()
         self._autosave.stop()

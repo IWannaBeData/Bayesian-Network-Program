@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QHBoxLayou
 from ..core import analysis as A
 from ..core.model import CHANCE, DECISION, Case, ModelError
 from . import theme as T
-from .charts import CurveChart, DistributionChart, TornadoChart, WaterfallChart, num, pct
+from .charts import CurveChart, DistributionChart, TornadoChart, WaterfallChart, num, pct, sampled_note
 from .widgets import (Card, ElidedLabel, FlowLayout, HelpButton, natural_key, NumberEdit, ask_text, button, fmt, hint, link, reading,
                       row, run_dialog, tool)
 
@@ -258,7 +258,7 @@ class WatchCard(Card):
                 parts.append(f"95% band {pct(float(band['lo'][0]))} to {pct(float(band['hi'][0]))}")
             r = doc.results
             if r is not None and r.method != "exact" and self.nid not in r.exact_ids:
-                parts.append("≈ sampled")
+                parts.append(sampled_note(r, self.nid, n))
             self.note.setText(" · ".join(parts))
             self.note.setVisible(bool(parts))
         self.chart.setFixedHeight(max(54, self.chart.sizeHint().height()))

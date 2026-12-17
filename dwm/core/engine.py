@@ -59,6 +59,7 @@ class Result:
         self.samples = 0
         self.se: dict[str, np.ndarray] = {}   # standard error of each sampled probability
         self.scope = "all"            # "all" | "targets" (only what the targets and findings depend on)
+        self.partial = False          # a sampled answer shown while the run is still going
         self.error = ""
         self.treewidth = 0
         self.total_table = 0
@@ -67,6 +68,30 @@ class Result:
 
     def __getitem__(self, id):
         return self.marginals[id]
+
+    def to_dict(self) -> dict:
+        """The answers as plain lists, for keeping them in the file (see dwm.io.native)."""
+        return {"method": self.method, "scope": self.scope, "samples": self.samples, "ess": self.ess,
+                "log_pe": self.log_pe, "error": self.error, "treewidth": self.treewidth,
+                "exact_ids": sorted(self.exact_ids) if len(self.exact_ids) != len(self.marginals) else "all",
+                "marginals": {k: [float(x) for x in v] for k, v in self.marginals.items()},
+                "se": {k: [float(x) for x in v] for k, v in self.se.items()}}
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Result":
+        r = cls()
+        r.method = d.get("method", "sampling")
+        r.scope = d.get("scope", "all")
+        r.samples = int(d.get("samples", 0))
+        r.ess = float(d.get("ess", 0.0))
+        r.log_pe = float(d.get("log_pe", 0.0))
+        r.error = d.get("error", "")
+        r.treewidth = int(d.get("treewidth", 0))
+        r.marginals = {k: np.array(v, dtype=float) for k, v in d.get("marginals", {}).items()}
+        r.se = {k: np.array(v, dtype=float) for k, v in d.get("se", {}).items()}
+        ex = d.get("exact_ids", [])
+        r.exact_ids = set(r.marginals) if ex == "all" else set(ex)
+        return r
 
     def dist(self, net: Network, id: str) -> dict:
         n = net.nodes[id]
