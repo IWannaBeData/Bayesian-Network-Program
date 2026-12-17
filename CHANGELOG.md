@@ -12,6 +12,10 @@ After the hands-on test on Windows (same version, 17 December)
   of look repaints at once, the open node page included. Axis labels stay short at any number of decimals; small
   errors are written out ("0.000024"); "1 node", "1 point". Undoing back to the saved state leaves nothing to save.
   Analyze > Run all tests. Every built-in example with invented numbers says so in its title.
+- On Windows two parts of the node page were shown for an instant before they sat in the page, each as a tiny
+  window of its own. The program lost the focus for that instant, and a menu opened by a right-click just then closed
+  again. Nothing is shown outside its page any more; a right-click also opens its menu when the system's request for
+  it goes missing, and a drag of the background ends when the button came up over a closing menu.
 - A sampled percentage shows only the digits that are settled and gains one as the run goes on (98%, 98.8%, 98.86%), up
   to the number of decimals chosen under View > Look. A state that no sample has shown yet gets an error of one over
   the number of samples instead of a flat 0.

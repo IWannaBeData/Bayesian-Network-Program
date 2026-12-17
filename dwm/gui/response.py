@@ -152,7 +152,11 @@ class ResponsePanel(QWidget):
         net = self.doc.net
         n = net.nodes.get(self.nid)
         show = n is not None and n.kind == CHANCE and bool(n.parents)
-        self.setVisible(show)
+        # never shown before it sits in its page: on its own it would be a window for an instant
+        if not show:
+            self.hide()
+        elif self.parent() is not None:
+            self.show()
         if not show:
             return
         cur = self.pick.currentData()

@@ -21,7 +21,7 @@ from .definition import DefinitionEditor, StatesEditor
 from .infotabs import FiguresTab, NotesTab, SourcesTab
 from .relation import RelationTab
 from .response import ResponsePanel
-from .widgets import (ColorButton, Fold, HelpButton, NumberEdit, button, fmt, heading, hint, line, link, reading, row,
+from .widgets import (ColorButton, Fold, discard, HelpButton, NumberEdit, button, fmt, heading, hint, line, link, reading, row,
                       run_dialog, tool)
 
 KIND_NAMES = {CHANCE: "Chance node", DECISION: "Decision node", UTILITY: "Utility node"}
@@ -1097,8 +1097,7 @@ class Inspector(QWidget):
             if tabs is not None:
                 self._tab_memory[type(self.page).__name__] = tabs.currentIndex()
             self.lay.removeWidget(self.page)
-            self.page.setParent(None)
-            self.page.deleteLater()
+            discard(self.page)
             self.page = None
 
     def show_bundle(self, keys):

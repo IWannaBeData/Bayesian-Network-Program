@@ -33,6 +33,7 @@ from .links import ManyParentsDialog, TwoWayDialog, wants_guard
 from .timeview import TimeDialog, add_later_copy, toggle_changes
 from ..core import timesteps as TS
 from .inspector import Inspector, soft_evidence_dialog
+from .trace import note, watch_keys
 from .outline import CommandPalette, LibraryPanel, MiniMap, OutlinePanel, Welcome
 from .panels import AskNextPanel, ConsolePanel, ImpactPanel, ScenariosPanel, SensitivityPanel, WatchPanel
 from .charts import pct, set_decimals, set_small_style
@@ -276,6 +277,7 @@ class MainWindow(QMainWindow):
         self.doc = Document(net or Network("Untitled"), path)
         self._commands: list = []
         self._rename_edit = None
+        watch_keys(QApplication.instance())
         self._evlib = None
         self._closing = False
         self.resize(1480, 920)
@@ -2119,6 +2121,7 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ context menus
     def node_menu(self, nid: str, pos):
+        note("node menu asked", nid)
         net = self.doc.net
         n = net.nodes.get(nid)
         if n is None:
@@ -2193,7 +2196,9 @@ class MainWindow(QMainWindow):
         m.addAction(self.a_save_lib)
         m.addSeparator()
         m.addActions([self.a_copy, self.a_dup, self.a_delete])
-        m.exec(pos)
+        note("node menu opens", nid)
+        got = m.exec(pos)
+        note("node menu closed", got.text() if got is not None else "nothing chosen")
 
     def arc_menu(self, key, pos):
         net = self.doc.net

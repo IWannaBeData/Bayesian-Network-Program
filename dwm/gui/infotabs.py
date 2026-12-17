@@ -924,7 +924,8 @@ class SourcesTab(QWidget):
             arrow.setCursor(Qt.CursorShape.PointingHandCursor)
             arrow.setToolTip("Show or hide the studies of this arrow")
             arrow.clicked.connect(lambda: self.toggle_group(key))
-            arrow.setVisible(n > 0)
+            if n <= 0:
+                arrow.hide()                # (never "show" here: it has no parent yet and would be a window for an instant)
             items.insert(0, arrow)
             if self.open_arc is not None:
                 items.append(link("Open arrow", lambda: self.open_arc((key[1], key[2])), "Everything this arrow holds"))

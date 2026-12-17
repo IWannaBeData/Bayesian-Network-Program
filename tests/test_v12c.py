@@ -606,3 +606,60 @@ def test_a_right_click_gets_its_menu_even_when_no_menu_request_arrives(gui):
     finally:
         w.doc.dirty = False
         w.close()
+
+
+def test_nothing_flashes_up_as_a_window_of_its_own_and_a_lost_release_ends_the_drag(gui):
+    """On Windows a part that is shown before it sits in its page is a window for an instant; the program loses
+    the focus for that instant and a menu that has just opened closes again."""
+    from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QMenu, QWidget
+    from dwm.gui.mainwindow import MainWindow
+    strays = []
+
+    class Watch(QObject):
+        def eventFilter(self, o, e):
+            if (isinstance(o, QWidget) and e.type() == QEvent.Type.Show and o.isWindow()
+                    and not isinstance(o, (QDialog, QMenu, MainWindow))):
+                strays.append(type(o).__name__)
+            return False
+
+    watch = Watch()
+    gui.installEventFilter(watch)
+    try:
+        for key in ("sample", "delivery", "decision"):
+            w = window(gui, examples.by_key(key))
+            strays.clear()
+            for nid in list(w.doc.net.nodes):
+                w.go_to_node(nid)
+                pump(gui, 4)
+                tabs = getattr(w.inspector.page, "tabs", None)
+                for i in range(tabs.count() if tabs is not None else 0):
+                    tabs.setCurrentIndex(i)
+                    pump(gui, 2)
+            for k in list(w.doc.net.arcs):
+                w.scene.clearSelection()
+                for it in w.scene.items():
+                    if getattr(it, "arc", None) is not None and it.arc.key == k:
+                        it.setSelected(True)
+                        break
+                pump(gui, 4)
+            w.scene.clearSelection()
+            pump(gui, 4, 50)
+            assert not strays, f"{key}: shown as windows of their own: {sorted(set(strays))}"
+            if key == "sample":
+                # a drag of the background whose release never reaches the canvas ends with the next plain move
+                vp = w.view.viewport()
+                spot = next(QPoint(x, y) for x in range(10, vp.width(), 25) for y in range(10, vp.height(), 25)
+                            if not w.view.items(QPoint(x, y)))
+                QTest.mousePress(vp, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, spot)
+                assert w.view._pan is not None
+                h = w.view.horizontalScrollBar().value()
+                move = QMouseEvent(QEvent.Type.MouseMove, QPointF(spot + QPoint(60, 40)), QPointF(vp.mapToGlobal(spot + QPoint(60, 40))),
+                                   Qt.MouseButton.NoButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
+                QApplication.sendEvent(vp, move)
+                assert w.view._pan is None and w.view.horizontalScrollBar().value() == h
+            w.doc.dirty = False
+            w.close()
+    finally:
+        gui.removeEventFilter(watch)

@@ -169,13 +169,30 @@ def column(*widgets, spacing: int = 6, margins=(0, 0, 0, 0)) -> QWidget:
     return w
 
 
+_LIMBO = None
+
+
+def discard(w):
+    """Take a widget out of the window for good. It is handed to a holder that is never shown until it is
+    deleted: a widget without any parent would be a window of its own for that moment, which on Windows can
+    take the focus away from the program for an instant and close a menu that has just opened."""
+    global _LIMBO
+    try:
+        if _LIMBO is None or _LIMBO.parent() is not None:
+            _LIMBO = QWidget()
+    except RuntimeError:
+        _LIMBO = QWidget()
+    w.hide()
+    w.setParent(_LIMBO)
+    w.deleteLater()
+
+
 def clear_layout(lay):
     while lay.count():
         item = lay.takeAt(0)
         w = item.widget()
         if w is not None:
-            w.setParent(None)
-            w.deleteLater()
+            discard(w)
         elif item.layout() is not None:
             clear_layout(item.layout())
 
@@ -352,9 +369,8 @@ class TagBar(QWidget):
         while self.flow.count():
             it = self.flow.takeAt(0)
             if it.widget() is not self.edit:
+                it.widget().hide()
                 it.widget().deleteLater()
-            else:
-                it.widget().setParent(None)
         for t in self.tags:
             c = Chip(t, self.colors(t))
             c.removed.connect(self._remove)

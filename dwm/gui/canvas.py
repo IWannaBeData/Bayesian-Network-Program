@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QFrame, QGraphicsItem, QGraphicsScene, QGraphicsT
 from ..core.model import CHANCE, DECISION, UTILITY, Arc, ModelError, Network, Node, Submodel, TextBox
 from . import theme as T
 from .charts import paint_pie, pct, num, plain
+from .trace import note
 from .document import CLIP_MIME, Document
 
 NODE_W = 178.0
@@ -1248,6 +1249,7 @@ class CanvasView(QGraphicsView):
         left = ev.button() == Qt.MouseButton.LeftButton
         under = next((i for i in self.items(ev.position().toPoint()) if isinstance(i, (BoxItem, ArcItem, NoteItem))), None)
         self.pressed.emit(under.key() if isinstance(under, BoxItem) else "")
+        note("press", ev.button().name, type(under).__name__, "pan" if self._pan is not None else "")
         if ev.button() == Qt.MouseButton.RightButton:
             # The menu belongs to what is under the pointer: it is selected here, when the button goes down, so the
             # menu that follows (on some systems only when the button comes up) finds everything settled.
@@ -1256,6 +1258,8 @@ class CanvasView(QGraphicsView):
                 under.setSelected(True)
             self._menu_due = True           # this click still owes its menu
             self._menu_clicked = True
+            pos = ev.position().toPoint()
+            QTimer.singleShot(350, lambda: self._late_menu(pos))    # in case neither the request nor the release comes
             ev.accept()
             return
         boxing = ev.modifiers() & (Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.ControlModifier)
@@ -1270,6 +1274,11 @@ class CanvasView(QGraphicsView):
         super().mousePressEvent(ev)
 
     def mouseMoveEvent(self, ev):
+        if self._pan is not None and not ev.buttons() & (Qt.MouseButton.LeftButton | Qt.MouseButton.MiddleButton):
+            # the button came up somewhere this view did not see (a menu was closing): the drag is over
+            note("pan ended without a release")
+            self._pan = None
+            self.setCursor(Qt.CursorShape.OpenHandCursor if self._space else Qt.CursorShape.ArrowCursor)
         if self._pan is not None:
             d = ev.position() - self._pan
             self._pan = ev.position()
@@ -1284,6 +1293,7 @@ class CanvasView(QGraphicsView):
     def contextMenuEvent(self, ev):
         # One right-click, one menu. Some systems ask for the menu when the button goes down, some when it comes up,
         # and now and then the request does not come at all: then the release of the button opens it (below).
+        note("menu request", ev.reason().name, "due" if self._menu_due else "not due")
         if ev.reason() == QContextMenuEvent.Reason.Mouse:
             if not self._menu_due and self._menu_clicked:
                 ev.accept()
@@ -1292,6 +1302,7 @@ class CanvasView(QGraphicsView):
         super().contextMenuEvent(ev)
 
     def mouseReleaseEvent(self, ev):
+        note("release", ev.button().name, "due" if self._menu_due else "")
         if ev.button() == Qt.MouseButton.RightButton and self._pan is None:
             self._menu_clicked = True
             if self._menu_due:
@@ -1343,6 +1354,7 @@ class CanvasView(QGraphicsView):
 
     def _late_menu(self, pos):
         if self._menu_due:                  # nothing asked for the menu of this click: open it now
+            note("late menu")
             self._menu_due = False
             super().contextMenuEvent(QContextMenuEvent(QContextMenuEvent.Reason.Mouse, pos, self.viewport().mapToGlobal(pos)))
 
