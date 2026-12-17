@@ -937,8 +937,10 @@ class MainWindow(QMainWindow):
         lay.addWidget(bb)
         if run_dialog(dlg) != QDialog.DialogCode.Accepted:
             return
-        net.settings["precise_tolerance"] = tol.value() / 100
-        net.settings["precise_max"] = cap.value()
+        if (net.settings.get("precise_tolerance"), net.settings.get("precise_max")) != (tol.value() / 100, cap.value()):
+            net.settings["precise_tolerance"] = tol.value() / 100
+            net.settings["precise_max"] = cap.value()
+            doc.commit("Precision settings", "info")
         doc.run_precise(tol.value() / 100, cap.value())
 
     def _status(self):
