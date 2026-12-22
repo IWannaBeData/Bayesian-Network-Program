@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.7.0 (22 December 2026)
+
+Double counting
+
+- Analyze > Check for double counting (also in the Sensitivity panel) lists every arrow whose number may be in the network
+  twice: the arrow A -> C beside a way A -> B -> C, two causes that share a cause, two causes joined by a dotted "maybe
+  connected" line. Each is marked "Accounted for", "Not accounted for" or "Can't tell", with the reason, from what its study says
+  it adjusted for, was mediated for, and whom it looked at. The arrows light up on the network. Looking changes no number.
+- What can be done, one line at a time and only when asked: use one study that reports the groups (only A, only B, both); take
+  out of the arrow what goes through the others, so that the whole network gives the study's number once; say how often two
+  causes go together, so that a dotted line can be counted. "Put the paper's number back" and Ctrl+Z undo it. Numbers that were
+  already adjusted are never corrected again.
+- "Give every cause its own chance": relative risks no longer multiply past 100%. One cause alone gives exactly what it gave
+  before. In a workbook: Defined by = "risk factors, own chances".
+- A study has three new fields, also in the workbook: "Mediated for", "Not mediated for" and "Methods section".
+
 ## 1.6.0 (22 December 2026)
 
 Medical mode

@@ -17,7 +17,7 @@ PICTURE_WIDTH = 640
 FACTS = [("Article type", "study_type"), ("Journal", "journal"), ("Journal impact factor", "impact_factor"), ("Impact factor, an estimate", "impact_estimate"),
          ("Number of citations", "citations"), ("Publication year", "year"), ("Corrections/retractions", "corrections"),
          ("Correction notice", "correction_note"), ("My rank", "rank"), ("Why this one", "why"), ("Compared with", "comparator"),
-         ("Adjusted for", "adjustment"), ("p", "p_value"), ("Population", "population"), ("N", "n"),
+         ("Adjusted for", "adjustment"), ("Mediated for", "mediated"), ("Not mediated for", "not_mediated"), ("p", "p_value"), ("Population", "population"), ("N", "n"),
          ("Setting", "setting"), ("Follow-up", "followup"), ("DOI", "doi"), ("PMID", "pmid"), ("Link", "url"),
          ("Paper ID", "paper_id"), ("Row ID", "row_id")]
 
@@ -95,6 +95,9 @@ class StudyView(QDialog):
         if src.long_quote:
             lay.addWidget(heading("Longer quote"))
             lay.addWidget(_quote(src.long_quote))
+        if src.methods:
+            lay.addWidget(heading("Methods section"))
+            lay.addWidget(_quote(src.methods))
         others = [a for a in files if not a.is_pdf]
         if others:
             lay.addWidget(heading("Pictures and files"))

@@ -543,12 +543,13 @@ class SourceDialog(QDialog):
         fo.body.addLayout(gw)
 
         # ---- how the study was done
-        done_keys = ("n", "evidence_type", "population", "followup", "comparator", "adjustment")
+        done_keys = ("n", "evidence_type", "population", "followup", "comparator", "adjustment", "mediated", "not_mediated")
 
         def done_text():
-            parts = [self.setting.currentText().strip()] + [self.f[x].text().strip() for x in done_keys]
+            parts = [self.setting.currentText().strip()] + [self.f[x].text().strip() for x in done_keys[:-1]]
+            parts += ["not mediated for " + self.f["not_mediated"].text().strip()] if self.f["not_mediated"].text().strip() else []
             return " · ".join(x for x in parts if x) or "Setting, N, population, follow-up, adjusted for"
-        filled = bool(s0.setting or any(getattr(s0, x) for x in done_keys))
+        filled = bool(s0.setting or s0.methods or any(getattr(s0, x) for x in done_keys))
         fo = fold("done", f"{k}. How the study was done", filled, done_text, "setting")
         g3 = grid()
         field(g3, "n", "N", 0, 0)
@@ -568,8 +569,17 @@ class SourceDialog(QDialog):
         field(g3, "population", "Population", 2, 0, 2, "who or what was studied")
         field(g3, "followup", "Follow-up", 3, 0)
         field(g3, "comparator", "Comparator", 3, 1)
-        field(g3, "adjustment", "Adjusted for", 4, 0, 2, "what the number was adjusted for, as the paper lists it")
+        field(g3, "adjustment", "Adjusted for", 4, 0, 2, "what the number was adjusted for; “none” when nothing was")
+        field(g3, "mediated", "Mediated for", 5, 0, 2, "steps in between that the paper took out of its number")
+        field(g3, "not_mediated", "Not mediated for", 6, 0, 2, "what it did not account for")
         fo.body.addLayout(g3)
+
+        self.methods = QPlainTextEdit(s0.methods)
+        self.methods.setFixedHeight(52)
+        self.methods.setPlaceholderText("The paper's methods section, as printed")
+        self.methods.setTabChangesFocus(True)
+        g3.addWidget(QLabel("Methods section"), 7, 0)
+        g3.addWidget(self.methods, 7, 1, 1, 3)
 
         # ---- quote and notes
         def quote_text():
@@ -785,12 +795,13 @@ class SourceDialog(QDialog):
         s.corrections = self.corrections.currentText().strip()
         s.quote = self.quote.toPlainText().strip()
         s.long_quote = self.long_quote.toPlainText().strip()
+        s.methods = self.methods.toPlainText().strip()
         s.notes = self.notes.toPlainText().strip()
         s.used = self.used.isChecked()
         return s
 
 
-PAPER_FIELDS = ("citation", "doi", "pmid", "url", "year", "study_type", "setting", "journal", "impact_factor", "citations",
+PAPER_FIELDS = ("citation", "methods", "doi", "pmid", "url", "year", "study_type", "setting", "journal", "impact_factor", "citations",
                 "corrections", "correction_note")
 
 

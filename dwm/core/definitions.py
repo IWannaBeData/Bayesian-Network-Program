@@ -150,7 +150,7 @@ def cautions(net, n: Node) -> list[str]:
     out = []
     if n.kind != CHANCE:
         return out
-    if n.def_type == DEF_EFFECTS and n.effects and n.effects.get("scale", "odds") == "risk":
+    if n.def_type == DEF_EFFECTS and n.effects and n.effects.get("scale", "odds") == "risk" and not own_chances(n):
         try:
             base = _effects_base(net, n)
             top = base[:-1].copy()
@@ -158,8 +158,8 @@ def cautions(net, n: Node) -> list[str]:
                 top = top * np.maximum(m, 0).max(axis=0)
             if top.sum() > 1 + 1e-9:
                 out.append("With every risk factor present, the relative risks times the starting chance come to "
-                           f"{top.sum() * 100:.0f}%. A chance cannot pass 100%, so it is held there. A lower starting "
-                           "chance or odds ratios avoid this.")
+                           f"{top.sum() * 100:.0f}%. A chance cannot pass 100%, so it is held there. “Give every "
+                           "cause its own chance” (Analyze > Check for double counting) avoids this.")
         except (ModelError, ValueError, TypeError):
             pass
     if n.def_type == DEF_EXPR and n.parents:
@@ -370,9 +370,35 @@ def _effects_base(net, n: Node) -> np.ndarray:
     return base / base.sum()
 
 
+def own_chances(n: Node) -> bool:
+    """Relative risks where every cause gets a chance of its own instead of multiplying the others'."""
+    d = n.effects or {}
+    return n.def_type == DEF_EFFECTS and n.n == 2 and d.get("scale") == "risk" and d.get("combine") == "own"
+
+
+def _own_dist(net, n: Node, d, base, cfg):
+    """Each cause that raises the chance works by itself: it brings the thing about in some of those the others missed.
+    With one cause alone the chance is exactly the starting chance times its relative risk, as when multiplying. With
+    several it stays below 100%. What lowers the chance multiplies, which can never pass 100%."""
+    b = base[0]
+    missed, less = np.full(len(cfg), 1.0 - b), np.ones(len(cfg))
+    for i, m in enumerate(_effects_mats(net, n, d)):
+        r = m[cfg[:, i], 0]
+        up = np.maximum(r, 1.0)
+        missed *= np.clip((1.0 - b * up) / (1.0 - b), 0.0, 1.0) if b < 1 else 1.0
+        less *= np.minimum(r, 1.0)
+    p = (1.0 - missed) * less
+    out = np.empty((len(cfg), 2))
+    out[:, 0] = p
+    out[:, 1] = np.where(less >= 1.0, missed, 1.0 - p)
+    return out
+
+
 def _effects_dist(net, n: Node, cfg):
     d = n.effects or default_effects(net, n)
     base = _effects_base(net, n)
+    if own_chances(n):
+        return _own_dist(net, n, d, base, cfg)
     mult = np.ones((len(cfg), n.n - 1))
     for i, m in enumerate(_effects_mats(net, n, d)):
         mult *= m[cfg[:, i]]

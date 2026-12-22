@@ -124,6 +124,9 @@ class Source:
     ci_high: str = ""
     p_value: str = ""
     adjustment: str = ""
+    mediated: str = ""      # the steps in between that the paper's own number leaves out
+    not_mediated: str = ""  # what it did not account for
+    methods: str = ""       # the paper's methods section, word for word
     comparator: str = ""
     population: str = ""
     n: str = ""
@@ -151,7 +154,7 @@ class Source:
     custom: dict = field(default_factory=dict)    # fields of your own
 
     FIELDS = ["uid", "citation", "paper_id", "doi", "pmid", "url", "year", "study_type", "measure",
-              "value", "ci_low", "ci_high", "p_value", "adjustment", "comparator", "population", "n",
+              "value", "ci_low", "ci_high", "p_value", "adjustment", "mediated", "not_mediated", "methods", "comparator", "population", "n",
               "followup", "setting", "location", "quote", "long_quote", "notes", "used", "row_id", "figures", "journal",
               "impact_factor", "citations", "corrections", "correction_note", "rank", "impact_estimate",
               "evidence_type", "compare_group", "why", "equation", "custom"]
@@ -598,6 +601,7 @@ class Arc(Info):
         self.relation = ""   # how the parent relates to the child, in words ("causes", "is a sign of", ...)
         self.confounding = ""   # could something else explain this link? "" not set, "none" clean, "possible" maybe
         self.maybe = False      # a tentative link: "these two may be connected"
+        self.overlap: dict = {}     # the paper's own ratios, when a double count was taken out of the arrow (see overlap.py)
         self.found = ""         # what looking into a tentative link gave (see MAYBE_FOUND); "" = still to check
 
     @property
@@ -619,6 +623,11 @@ class Arc(Info):
                 with_number = ranked(with_number, net)
             first = with_number[0]
         text = first.short().split(" (")[0]
+        used = self.overlap.get("used") if first.used else None
+        if used and len(used) == 1 and net is not None and self.parent in net.nodes:     # what is left after a double count was taken out
+            from .overlap import in_force, left_for
+            if in_force(net, self.parent, self.child):
+                text += f" → {left_for(net, self.parent, self.child):.3g}"
         if len(self.sources) > 1:
             text += f" · {len(self.sources)} studies"
         return text
@@ -627,9 +636,9 @@ class Arc(Info):
         d = {"parent": self.parent, "child": self.child}
         if not self.used:
             d["used"] = False
-        for k in ("width", "color", "style", "label", "relation", "confounding", "maybe", "found"):
+        for k in ("width", "color", "style", "label", "relation", "confounding", "maybe", "found", "overlap"):
             if getattr(self, k):
-                d[k] = getattr(self, k)
+                d[k] = copy.deepcopy(getattr(self, k))
         return self._info_to_dict(d)
 
     def info_text(self) -> str:
@@ -638,9 +647,10 @@ class Arc(Info):
     @classmethod
     def from_dict(cls, d):
         a = cls(d["parent"], d["child"], d.get("used", True))
-        for k in ("width", "color", "style", "label", "relation", "confounding", "maybe", "found"):
+        for k in ("width", "color", "style", "label", "relation", "confounding", "maybe", "found", "overlap"):
             if k in d:
-                setattr(a, k, d[k])
+                setattr(a, k, copy.deepcopy(d[k]))
+        a.overlap = a.overlap if isinstance(a.overlap, dict) else {}
         a.maybe = bool(a.maybe) and not a.used
         if a.found not in MAYBE_FOUND:
             a.found = ""
@@ -1062,7 +1072,7 @@ class Network(Info):
             a.used, a.maybe, a.found = True, False, ""
             self._attach_parent(c, self.nodes[parent])
         else:
-            a.used = False
+            a.used, a.overlap = False, {}
             self._detach_parent(c, parent)
         self.touch_structure()
 
@@ -1624,6 +1634,10 @@ class Network(Info):
                             d[key][id][new] = d[key][id].pop(old)
                     if d.get("ref", {}).get(id) == old:
                         d["ref"][id] = new
+            held = self.arcs[(id, cid)].overlap if (id, cid) in self.arcs else {}
+            for key in ("paper", "used"):
+                if old in (held.get(key) or {}):
+                    held[key][new] = held[key].pop(old)
             for said in c.given_even:
                 if said.get(id) == old:
                     said[id] = new

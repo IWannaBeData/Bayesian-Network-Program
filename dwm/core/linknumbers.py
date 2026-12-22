@@ -297,6 +297,7 @@ def set_ratio(net: Network, parent: str, child: str, ratios: dict, scale: str, b
         e.pop("baseline_ci", None)
         c.basis = c.basis_from = c.basis_note = ""
     arc.basis = arc.basis_from = ""
+    arc.overlap = {}
     e.setdefault("ref", {})[parent] = p.states[D.absent_state(p)].name
     fs = e.setdefault("factors", {}).setdefault(parent, {})
     for st, (v, lo, hi) in ratios.items():

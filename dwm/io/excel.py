@@ -103,6 +103,8 @@ SOURCE_FIELDS = [
     ("ci_high", "95% high", 9, ("95% ci high", "ci high", "upper", "high")),
     ("p_value", "p", 8, ("p value", "p-value")),
     ("adjustment", "Adjusted for", 24, ("adjustment",)),
+    ("mediated", "Mediated for", 24, ("mediation", "mediators", "was mediated for")),
+    ("not_mediated", "Not mediated for", 24, ("not adjusted for", "was not mediated for")),
     ("comparator", "Comparator", 18, ()),
     ("population", "Population", 26, ()),
     ("n", "N", 9, ("sample size",)),
@@ -111,6 +113,7 @@ SOURCE_FIELDS = [
     ("location", "Where in the paper", 20, ("where in paper", "where", "location")),
     ("quote", "Quote", 50, ("verbatim excerpt", "excerpt")),
     ("long_quote", "Longer quote", 50, ("long quote", "longer excerpt", "full quote", "context quote")),
+    ("methods", "Methods section", 40, ("methods", "methods text", "full methods")),
     ("src_notes", "Source notes", 30, ("extraction notes",)),
     ("src_used", "Used in the model", 10, ("numbers come from this",)),
     ("files", "Files", 26, ("pictures", "figures", "attachments")),
@@ -221,9 +224,11 @@ WHAT_WORDS = {"baseline": ("baseline chance", "baseline", "baseline risk"),
               "alone": ("chance alone", "strength", "cause alone")}
 DEFINED_WORDS = {DEF_TABLE: ("table", "", "probabilities"),
                  DEF_NOISY: ("independent causes", "causes", "noisy", "noisy or", "noisy max", "noisy-or"),
-                 DEF_EFFECTS: ("risk factors", "ratios", "effects", "odds ratios", "relative risks"),
+                 DEF_EFFECTS: ("risk factors", "ratios", "effects", "odds ratios", "relative risks", "risk factors own chances",
+                               "own chances", "each its own chance"),
                  DEF_EXPR: ("equation", "formula", "expression", "regression")}
 DEFINED_LABEL = {DEF_TABLE: "table", DEF_NOISY: "independent causes", DEF_EFFECTS: "risk factors", DEF_EXPR: "equation"}
+OWN_CHANCES = "risk factors, own chances"         # relative risks where every cause has its own chance (never past 100%)
 KIND_WORDS = {CHANCE: ("chance", "", "uncertain", "variable", "node"), DECISION: ("decision", "choice"),
               UTILITY: ("utility", "score", "payoff")}
 
@@ -402,6 +407,8 @@ README = [
     ("Sources: where the information comes from, one row per study. Fill Node for a study about one node, "
      "From and To for a study about the link between two, or Section for one about a whole section. Several rows may "
      "name the same node or the same pair, and one study may be repeated on several rows to file it in several places. "
+     "Adjusted for, Mediated for and Not mediated for say what a paper did and did not account for, separated by semicolons "
+     "(write none when it adjusted for nothing); the double-counting check reads them. Methods section holds the paper's own text. "
      "Values are kept exactly as typed. Journal impact factor, Number of citations, Publication year, Article type and "
      "Corrections/retractions decide which study comes first when several disagree, in the order you choose in the "
      "program; My rank (1 = first) beats them all. Leave a cell empty when you do not know: empty is not zero.", TB.STYLE_WRAP),
@@ -421,7 +428,7 @@ README = [
     ("A column the program does not know (for example Reviewer) is kept as a field of your own on that node, arrow or study.", TB.STYLE_WRAP),
     ("", None),
     ("Words the program understands", TB.STYLE_KEY),
-    ("Kind: chance, decision, utility.   Defined by: table, independent causes, risk factors, equation.", TB.STYLE_WRAP),
+    ("Kind: chance, decision, utility.   Defined by: table, independent causes, risk factors, equation; or risk factors, own chances (relative risks that never add up to more than 100%).", TB.STYLE_WRAP),
     ("Model numbers, What: baseline chance, background chance, odds ratio, relative risk, chance alone.", TB.STYLE_WRAP),
     ("Yes or no columns: yes, no.   Lists (states, tags, files): separated by semicolons.", TB.STYLE_WRAP),
 ]
@@ -473,13 +480,18 @@ def _node_refs(net: Network):
     return ref
 
 
+def _cell(text: str) -> str:
+    """A long text for one cell: Excel holds 32,767 characters."""
+    return text if len(text) <= 32000 else text[:32000].rstrip() + " […]"
+
+
 def _source_row(s: Source, files: str = "", pdf: str = "") -> dict:
     return {"citation": s.citation, "paper_id": s.paper_id, "doi": s.doi, "pmid": s.pmid, "url": s.url, "year": s.year,
             "journal": s.journal, "impact_factor": s.impact_factor, "citations": s.citations, "corrections": s.corrections,
             "correction_note": s.correction_note, "rank": s.rank,
             "impact_estimate": s.impact_estimate, "evidence_type": s.evidence_type, "compare_group": s.compare_group, "why": s.why, "equation": s.equation, **{("custom", k): v for k, v in s.custom.items()},
             "study_type": s.study_type, "measure": s.measure, "value": s.value, "ci_low": s.ci_low, "ci_high": s.ci_high,
-            "p_value": s.p_value, "adjustment": s.adjustment, "comparator": s.comparator, "population": s.population,
+            "p_value": s.p_value, "adjustment": s.adjustment, "mediated": s.mediated, "not_mediated": s.not_mediated, "methods": _cell(s.methods), "comparator": s.comparator, "population": s.population,
             "n": s.n, "followup": s.followup, "setting": s.setting, "location": s.location, "quote": s.quote, "long_quote": s.long_quote,
             "src_notes": s.notes, "src_used": "yes" if s.used else "", "files": files, "pdf": pdf, "row_id": s.row_id, "uid": s.uid}
 
@@ -582,7 +594,7 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
     for n in net.nodes.values():
         d = {"name": n.name, "id": n.id, "section": _section_path(net, n.submodel), "kind": n.kind,
              "states": "; ".join(s.name for s in n.states), "numbers": _state_numbers(n),
-             "scale": "yes" if n.ordered else "", "defined": DEFINED_LABEL.get(n.def_type, "") if n.kind == CHANCE else "",
+             "scale": "yes" if n.ordered else "", "defined": OWN_CHANCES if D.own_chances(n) else DEFINED_LABEL.get(n.def_type, "") if n.kind == CHANCE else "",
              "equation": n.expression if n.def_type == DEF_EXPR else "", "description": n.description, "notes": n.notes,
              "tags": "; ".join(n.tags), "status": n.status, "grade": n.grade, "code": n.icd10,
              "unit": n.unit, "studied_range": n.studied_range, "reference": n.reference, **_standing_row(n, net),
@@ -636,6 +648,8 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
         for s in sub.sources:
             src_rows.append({"about_section": _section_path(net, sub.id), **_source_row(s, *files_for(sub, s))})
 
+    if any(len(s.methods) > 32000 for h in (net, *net.nodes.values(), *net.arcs.values(), *net.submodels.values()) for s in h.sources):
+        notes.append("A cell of a workbook holds about 32,000 characters. Longer methods sections were cut in the workbook; a .dwm file keeps them whole.")
     src_custom = sorted({k[1] for d in src_rows for k in d if isinstance(k, tuple)})
 
     # ---- probabilities and model numbers
@@ -725,7 +739,8 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
     net_rows += [[k, v] for k, v in net.custom.items()]
 
     # ---- things without a column
-    extra = {"nodes": {}, "arcs": [],
+    extra = {"nodes": {}, "arcs": [{"from": a.parent, "to": a.child, "overlap": json.loads(json.dumps(a.overlap, default=_json_default))}
+                                   for a in net.arcs.values() if a.overlap and a.used],
              "submodels": [{k: v for k, v in s.to_dict().items() if k not in ("sources", "attachments")}
                            for s in net.submodels.values()],
              "textboxes": [t.to_dict() for t in net.textboxes], "cases": [c.to_dict() for c in net.cases],
@@ -749,7 +764,7 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
         {"name": "Read me", "rows": readme, "header": False, "widths": [118]},
         {"name": "Network", "rows": net_rows, "widths": [22, 90], "wrap": [1]},
         _sheet("Nodes", node_cols, node_rows, node_custom, ("description", "notes", "equation"),
-               {"diagnostic_type": list(MD.TYPES), "kind": [CHANCE, DECISION, UTILITY], "defined": list(DEFINED_LABEL.values()), "scale": ["yes", "no"],
+               {"diagnostic_type": list(MD.TYPES), "kind": [CHANCE, DECISION, UTILITY], "defined": [*DEFINED_LABEL.values(), OWN_CHANCES], "scale": ["yes", "no"],
                 "target": ["yes", "no"], "status": [s for s in STATUSES if s], "time": ["every step"]}),
         _sheet("Connections", CONN_COLS, conn_rows, arc_custom, ("description", "notes"),
                {"used": ["yes", "no"], "relation": [r for r in RELATIONS if r], "status": [s for s in STATUSES if s],
@@ -946,6 +961,7 @@ def load(path: str) -> Network:
         return parent
 
     defined: dict[str, str] = {}
+    own: set[str] = set()               # relative risks where every cause has its own chance
     baseline: dict[str, str] = {}
     if "nodes" in found:
         t = _Table(*found["nodes"], NODE_COLS)
@@ -1007,6 +1023,8 @@ def load(path: str) -> Network:
                 n.expression = t.get(row, "equation")
             d = _norm(t.get(row, "defined"))
             defined[n.id] = next((k for k, words in DEFINED_WORDS.items() if d in words), DEF_TABLE) if d else ""
+            if "own chance" in d:
+                own.add(n.id)
             _read_standing(n, t, row)
             n.diagnostic_type = MD.clean(t.get(row, "diagnostic_type"))
             n.unit, n.studied_range = t.get(row, "unit"), t.get(row, "studied_range")
@@ -1188,6 +1206,8 @@ def load(path: str) -> Network:
             n.def_type = DEF_NOISY
         elif want == DEF_EFFECTS:
             n.effects = D.default_effects(net, n, "risk" if "rr" in kinds_seen.get(n.id, set()) else "odds")
+            if n.id in own and n.effects["scale"] == "risk" and n.n == 2:
+                n.effects["combine"] = "own"
             n.def_type = DEF_EFFECTS
         elif want == DEF_EXPR:
             n.def_type = DEF_EXPR
@@ -1868,6 +1888,10 @@ def _apply_program_data(net, sheet, rep: Report):
                 setattr(n, k, d[k])
         for s, sd in zip(n.states, d.get("states") or []):
             s.label, s.description = sd.get("label", ""), sd.get("description", "")
+    for d in extra.get("arcs") or []:
+        a = net.arcs.get((d.get("from"), d.get("to"))) if isinstance(d, dict) else None
+        if a is not None and a.used and isinstance(d.get("overlap"), dict):
+            a.overlap = d["overlap"]
     by_name = {}
     for s in net.submodels.values():
         by_name[(s.parent, _norm(s.name))] = s

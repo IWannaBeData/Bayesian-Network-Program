@@ -409,7 +409,7 @@ class MainWindow(QMainWindow):
         for w, title, tip in ((self.watch, "Watch", "Your targets and watched nodes"),
                               (self.gaps, "Gaps", "What is missing or a guess, the most useful to fix first"),
                               (self.asknext, "What to ask next", "Which finding would tell you most"),
-                              (self.sens, "Sensitivity", "Which numbers matter most"),
+                              (self.sens, "Sensitivity", "Which numbers matter most, and is something counted twice"),
                               (self.impact, "Evidence impact", "What each finding did"),
                               (self.scenarios, "Scenarios", "Save and compare sets of findings"),
                               (self.console, "Console", "Use the network from Python by node name")):
@@ -417,6 +417,8 @@ class MainWindow(QMainWindow):
             self.bottom.setTabToolTip(i, tip)
             w.select_node.connect(self.go_to_node)
         self.gaps.open_arc.connect(self.go_to_arc)
+        self.sens.overlap.open_arc.connect(self.go_to_arc)
+        self.sens.overlap.highlight.connect(self._light_up)
         self.dock_bottom = self._dock("Analysis", self.bottom, Qt.DockWidgetArea.BottomDockWidgetArea)
         self.resizeDocks([self.dock_left, self.dock_insp], [LEFT_WIDE, RIGHT_WIDE], Qt.Orientation.Horizontal)
         self.resizeDocks([self.dock_bottom], [310], Qt.Orientation.Vertical)
@@ -697,7 +699,9 @@ class MainWindow(QMainWindow):
 
         self.a_gaps = A_("Gaps: what is missing or a guess", lambda: self.show_panel(self.gaps), None, "question", menu_path="Analyze")
         self.a_ask = A_("What to ask next", lambda: self.show_panel(self.asknext), None, "question", menu_path="Analyze")
-        self.a_sens = A_("Sensitivity analysis", lambda: self.show_panel(self.sens), None, "chart", menu_path="Analyze")
+        self.a_sens = A_("Sensitivity analysis", lambda: (self.sens.show_overlap(False), self.show_panel(self.sens)), None, "chart", menu_path="Analyze")
+        self.a_overlap = A_("Check for double counting", lambda: (self.show_panel(self.sens), self.sens.show_overlap(True, run=True)), None, "path",
+                            tip="Finds what may be in the network twice: once in a paper's number and once along another way", menu_path="Analyze")
         self.a_impact = A_("Evidence impact", lambda: self.show_panel(self.impact), None, "impact", menu_path="Analyze")
         self.a_scen = A_("Scenarios", lambda: self.show_panel(self.scenarios), None, "scenario", menu_path="Analyze")
         self.a_run_tests = A_("Run all tests", self._run_all_tests, tip="Check every scenario that has expected answers (test cases)",
@@ -2308,6 +2312,12 @@ class MainWindow(QMainWindow):
         self.say(f"Merged {os.path.basename(path)}: {plural(len(rep['added']), 'node')} added (selected now)"
                  + (f", {plural(len(rep['matched']), 'node')} matched by identifier" if rep["matched"] else "") + ".")
 
+    def _light_up(self, nodes, arcs):
+        self.scene.ctx.highlight_plain = False
+        self.scene.ctx.highlight_nodes, self.scene.ctx.highlight_arcs = nodes, arcs
+        self.scene.refresh()
+        self._update_actions()
+
     def clear_highlight(self):
         self.scene.ctx.highlight_nodes = self.scene.ctx.highlight_arcs = None
         self.scene.ctx.highlight_plain = False
@@ -2445,7 +2455,7 @@ class MainWindow(QMainWindow):
             m.addAction(self.a_link_maybe)
         if n.kind == CHANCE:
             m.addAction(T.icon("question", T.TEXT_2, 16), "What to ask next about this", lambda: (self.asknext.picker.set_node(nid), self.show_panel(self.asknext)))
-            m.addAction(T.icon("chart", T.TEXT_2, 16), "Sensitivity of this", lambda: (self.sens.picker.set_node(nid), self.show_panel(self.sens), self.sens.run()))
+            m.addAction(T.icon("chart", T.TEXT_2, 16), "Sensitivity of this", lambda: (self.sens.show_overlap(False), self.sens.picker.set_node(nid), self.show_panel(self.sens), self.sens.run()))
         m.addSeparator()
         m.addAction(self.a_group)
         if len(nodes) > 1:

@@ -590,7 +590,8 @@ TOPICS = [
     ("setting", "Embedding information", "How a study was done: setting and adjustment",
      "Where a number comes from decides what it can be used for.",
      "<p>The part <b>How the study was done</b> of a source holds the <b>setting</b>, the number studied, who "
-     "or what was studied, the follow-up, the comparator and what the number was <b>adjusted for</b>.</p>"
+     "or what was studied, the follow-up, the comparator and what the number was <b>adjusted for</b>, <b>mediated for</b> (steps in between that the study took out) and "
+     "<b>not mediated for</b>. The study's whole <b>methods section</b> can be kept there too.</p>"
      "<p>The <b>setting</b> says where the cases came from: the general population, a place where cases are already selected "
      "(a specialist unit, a claims desk), a registry, a trial. The choice <b>Whole-population statistic</b> is for figures "
      "counted over everyone, such as a national register or a census table, as opposed to a study of a sample. A number "
@@ -604,7 +605,7 @@ TOPICS = [
      + note("<b>Counting the same thing twice.</b> When several arrows into one node each carry a ratio (OR, RR, HR) from studies "
             "that adjusted for different things, multiplying them can count one effect twice. The Checks list on the network page "
             "warns when the “Adjusted for” entries of such studies differ. Prefer ratios from one study that adjusted for all the "
-            "parents. Example: new drivers mostly work nights. A ratio of 2.0 for new drivers that ignores night work, times a "
+            "parents. <b>Analyze > Check for double counting</b> looks at each arrow. Example: new drivers mostly work nights. A ratio of 2.0 for new drivers that ignores night work, times a "
             "ratio of 1.8 for night work that ignores experience, gives 3.6, more than the two together really do.")),
 
     ("confounding", "Embedding information", "Could something else explain this link?",
@@ -865,6 +866,28 @@ TOPICS = [
           "end of its interval, the answer is 8.6%; at 4.9, the high end, it is 17.3%. The odds ratio for a vehicle breakdown "
           "barely registers here (12.0% to 12.4%), because breakdowns are rare.")
      + here("Open the <b>Sensitivity</b> panel, pick a target and state, and click <b>Run</b>. Click a bar to jump to that number in its node.")),
+
+    ("overlap", "Analysis", "Double counting",
+     "Is the same thing in the network twice?",
+     "<p>A study that compares those with A and those without sees everything A does, also what A does through something else. "
+     "When the network has the arrow <i>A → C</i> and also a way <i>A → B → C</i>, the part through B is in the study's number "
+     "and on the way: it counts twice. The same can happen when A and B share a cause, or simply often go together.</p>"
+     "<p>The check lists every such arrow and says one of three things, from what its study reports:</p>"
+     "<ul><li><b>Accounted for</b>: the study adjusted for B, is mediated for B, or looked only at cases that all have B.</li>"
+     "<li><b>Not accounted for</b>: it did not.</li>"
+     "<li><b>Can't tell</b>: its “Adjusted for” is empty or only says “adjusted”.</li></ul>"
+     "<p>What to do about it, the best first. <b>One paper has both</b>: one study reports the groups “only A”, “only B” and “both”, "
+     "and its numbers replace the two arrows. <b>Take it out of the arrow</b>: the arrow A → C keeps only what is left, so that the whole "
+     "network gives the study's number once. A number that was already adjusted is never corrected again. For a dotted line, first say "
+     "<b>how often the two go together</b>.</p>"
+     "<p>The check also finds nodes whose relative risks together pass 100%. <b>Give every cause its own chance</b> makes each cause "
+     "work by itself: alone it gives the same as before, together they stay below 100%.</p>"
+     + ex("Made-up numbers. A study finds that heavy traffic multiplies the odds of a late delivery by 3. Traffic also multiplies the odds of a "
+          "breakdown by 4, and a breakdown the odds of a late delivery by 4. Read off the whole network, traffic then does more than the study "
+          "found: 4.1. With the double count taken out, 2.2 is left for the arrow, and the network gives 3 again.")
+     + here("Choose <b>Analyze > Check for double counting</b>, or <b>Double counting</b> in the Sensitivity panel. The arrows it finds "
+            "light up on the network; press Esc to clear that. Click a line for the reason and for what can be done. Looking changes nothing, "
+            "and Ctrl+Z takes back every change.")),
 
     ("goal", "Analysis", "Goal seek",
      "What would a number have to be for the answer to reach a given value?",

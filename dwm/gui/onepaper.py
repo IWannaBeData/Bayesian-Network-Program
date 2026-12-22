@@ -15,6 +15,7 @@ from ..core import flow as F
 from ..core import gaps as G
 from ..core import linknumbers as K
 from ..core import onepaper as P
+from ..core import overlap as O
 from ..core.model import CHANCE, DEF_EFFECTS, DEF_EXPR, DEF_TABLE, ModelError
 from ..core.ranking import is_retracted, ranked
 from . import theme as T
@@ -521,7 +522,9 @@ class ArrowNumber(QWidget):
         if got:
             said = P.differs(net, ("arc",) + self.key)
             if said and a.used:
-                self.body.addWidget(hint(f"In the calculation: {said}."))
+                left = bool(a.overlap.get("paper")) and O.in_force(net, *self.key)
+                self.body.addWidget(hint(f"In the calculation: {said}" + (". That is what is left for this arrow; the rest goes through other nodes, and "
+                                         "the whole network gives the paper's number." if left else ".")))
             if not a.used:
                 self._unused(got[0])
             return

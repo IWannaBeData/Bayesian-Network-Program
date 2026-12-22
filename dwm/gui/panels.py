@@ -13,7 +13,7 @@ import numpy as np
 from PySide6.QtCore import QRectF, Qt, QSize, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen, QTextCursor
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-                               QListWidget, QListWidgetItem, QPlainTextEdit, QScrollArea, QSplitter, QStyledItemDelegate, QTableWidget,
+                               QListWidget, QListWidgetItem, QPlainTextEdit, QScrollArea, QSplitter, QStackedWidget, QStyledItemDelegate, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..core import analysis as A
@@ -21,6 +21,7 @@ from ..core import review as R
 from ..core.model import CHANCE, DECISION, Case, ModelError
 from . import theme as T
 from .motion import quiet_states
+from .overlapview import OverlapView
 from .charts import CurveChart, DistributionChart, TornadoChart, WaterfallChart, num, pct, sampled_note
 from .widgets import (Card, ElidedLabel, FlowLayout, HelpButton, natural_key, NumberEdit, ask_text, button, fmt, hint, link, reading,
                       row, run_dialog, tool)
@@ -442,10 +443,29 @@ class AskNextPanel(Panel):
 # ------------------------------------------------------------------ sensitivity
 
 class SensitivityPanel(Panel):
+    """Which numbers matter most, and whether one of them is counted twice."""
+
     def __init__(self, doc):
         super().__init__(doc)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(10, 8, 10, 8)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(10, 8, 10, 8)
+        outer.setSpacing(6)
+        self.b_most = tool("chart", "Which numbers change the answer most", None, True, "Which numbers matter")
+        self.b_twice = tool("path", "Is something in the network twice?", None, True, "Double counting")
+        for b in (self.b_most, self.b_twice):
+            b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.b_most.clicked.connect(lambda: self.show_overlap(False))
+        self.b_twice.clicked.connect(lambda: self.show_overlap(True))
+        outer.addWidget(row(self.b_most, self.b_twice, None, spacing=4))
+        self.pages = QStackedWidget()
+        outer.addWidget(self.pages, 1)
+        most = QWidget()
+        self.pages.addWidget(most)
+        self.overlap = OverlapView(doc, make_table, cell)
+        self.overlap.select_node.connect(self.select_node)
+        self.pages.addWidget(self.overlap)
+        lay = QVBoxLayout(most)
+        lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
         self.picker = TargetPicker(doc, "How sensitive is")
         self.picker.changed.connect(self.clear)
@@ -489,6 +509,14 @@ class SensitivityPanel(Panel):
         self.current = None
         self.key = None
         self.clear()
+        self.show_overlap(False)
+
+    def show_overlap(self, on: bool, run: bool = False):
+        self.pages.setCurrentIndex(1 if on else 0)
+        self.b_most.setChecked(not on)
+        self.b_twice.setChecked(on)
+        if on and run:
+            self.overlap.run()
 
     def structure_changed(self):
         self.picker.reload()
@@ -503,6 +531,7 @@ class SensitivityPanel(Panel):
         self.key = None
 
     def refresh(self):
+        self.overlap.refresh()
         net = self.doc.net
         if self.key is not None and self.key != (net.struct_rev, net.param_rev, net.evid_rev):
             self.reading.setText("The network changed. Click Run.")

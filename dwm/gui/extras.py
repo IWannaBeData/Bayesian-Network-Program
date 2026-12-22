@@ -152,7 +152,7 @@ def _source_html(s: Source) -> str:
     bits = []
     if s.short():
         bits.append(_e(s.short()))
-    for label, v in (("p", s.p_value), ("", s.adjustment), ("compared with", s.comparator), ("population:", s.population),
+    for label, v in (("p", s.p_value), ("", s.adjustment), ("mediated for", s.mediated), ("not mediated for", s.not_mediated), ("compared with", s.comparator), ("population:", s.population),
                      ("N", s.n), ("follow-up:", s.followup), ("article type:", s.study_type), ("found in", s.location), ("journal:", s.journal),
                      ("published", s.year), ("journal impact factor", s.impact_factor), ("citations:", s.citations)):
         if v:
