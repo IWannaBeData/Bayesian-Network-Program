@@ -464,10 +464,12 @@ class GraphWindow(QDialog):
         ll.addWidget(self.readout)
         self.equation = QLabel()
         self.equation.setWordWrap(True)
+        self.equation.setTextFormat(Qt.TextFormat.PlainText)        # a name may hold < or &
         self.equation.setFont(T.font(9, mono=True))
         self.equation.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         ll.addWidget(self.equation)
         self.note = hint("")
+        self.note.setTextFormat(Qt.TextFormat.PlainText)
         ll.addWidget(self.note)
         split.addWidget(left)
 
@@ -640,7 +642,7 @@ class GraphWindow(QDialog):
         at = (net.evidence.get(p.id) or {}).get("value")
         if at is not None and c.curve and c.curve[0][0] <= at <= c.curve[0][-1]:
             c.here = (float(at), self._along(float(at)))
-        self.equation.setText(f"{n.id} = {n.expression}" if n.def_type == DEF_EXPR else "")
+        self.equation.setText(f"{n.name} = {D.ids_to_names(net, n.expression)}" if n.def_type == DEF_EXPR else "")
         self.equation.setVisible(n.def_type == DEF_EXPR)
         bits = [self.why] if self.why else []
         free = len(n.parents) - 1 - len(held)
