@@ -376,3 +376,28 @@ def test_an_equation_for_a_measurement_gives_its_number():
     net.add_arc("x", "r")
     r.def_type, r.expression = DEF_EXPR, "logistic(0.01*x)"
     assert D.expression_number(net, r, {"x": 150}) is None
+
+
+def test_the_study_in_use_stands_on_top_with_its_reason():
+    pytest.importorskip("PySide6")
+    from dwm.gui.document import Document
+    from dwm.gui.infotabs import SourceCard, SourcesTab
+    from PySide6.QtWidgets import QLabel
+    net = Network("Made up")
+    net.add_node("a", "A"), net.add_node("b", "B")
+    arc = net.add_arc("a", "b")
+    arc.sources += [Source(citation=f"Paper{i} A. Made up. 2001.", year="2001", measure="OR", value="2", impact_factor=str(100 - i))
+                    for i in range(90)]
+    tab = SourcesTab(Document(net), lambda: arc)
+
+    def cards():
+        return [tab.cards.itemAt(i).widget().uid for i in range(tab.cards.count())
+                if isinstance(tab.cards.itemAt(i).widget(), SourceCard)]
+    assert cards() == [s.uid for s in arc.sources[:30]]
+    arc.sources[60].used, arc.sources[60].why = True, "It has both numbers."
+    tab.build()
+    assert cards() == [arc.sources[60].uid] + [s.uid for s in arc.sources[:30]]
+    assert any("number 61 of 90 in the order. It has both numbers." in x.text() for x in tab.holder_w.findChildren(QLabel))
+    arc.sources[60].used, arc.sources[0].used = False, True
+    tab.build()
+    assert cards() == [s.uid for s in arc.sources[:30]]                 # already first: the plain list

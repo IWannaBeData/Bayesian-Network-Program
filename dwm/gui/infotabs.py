@@ -1126,9 +1126,19 @@ class SourcesTab(QWidget):
                                      spacing=6, stretch_last=False))
         k = self.reach.get(key, 0) or (len(ranked) if self.total() <= self.ALL_UP_TO else
                                        self.FIRST if key is None and self.node_id is None else self.FIRST_EACH)
+        place = {id(s): i for i, s in enumerate(ranked)}
+        inuse = [s for s in ranked if s.used] if many else []
+        lower = bool(inuse) and place[id(inuse[0])] >= len(inuse)       # (the order alone would not put it on top)
+        if lower:
+            # the study in use stands on top wherever it ranks, and says why it is the one
+            why = inuse[0].why or "You chose it; other studies rank above it."
+            self.cards.addWidget(hint(f"In use, number {place[id(inuse[0])] + 1} of {len(ranked)} in the order. {why}"))
+            for s in inuse[:self.USED_UP_TO]:
+                self.cards.addWidget(SourceCard(s, self, key, f"{place[id(s)] + 1}.", why))
+            self.cards.addWidget(hint("The others, in order:"))
         for i, s in enumerate(ranked):
-            if i >= k and not (s.used and i < self.USED_UP_TO):
-                continue                        # the number in use is in sight wherever it ranks
+            if i >= k or (lower and s.used):
+                continue
             why = ""
             if many and i + 1 < len(ranked):
                 why = RK.reason(s, ranked[i + 1], net)
@@ -1142,7 +1152,7 @@ class SourcesTab(QWidget):
                 "Long lists open in parts, so the page stays quick"), None))
 
     # Pages with up to ALL_UP_TO studies show them all. Longer ones start with the first few of each place.
-    ALL_UP_TO, FIRST, FIRST_EACH, USED_UP_TO = 40, 30, 6, 5000
+    ALL_UP_TO, FIRST, FIRST_EACH, USED_UP_TO = 40, 30, 6, 50
 
     def _show_more(self, key, k: int):
         self.reach[key] = k

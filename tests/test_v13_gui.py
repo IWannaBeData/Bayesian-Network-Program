@@ -411,7 +411,7 @@ def test_studies_are_listed_in_the_chosen_order_and_retracted_ones_stand_out(gui
         uid = {s.uid: s.citation for s in w.doc.net.arcs[(a, b)].sources}
         return [uid[tab.cards.itemAt(i).widget().uid] for i in range(tab.cards.count())
                 if isinstance(tab.cards.itemAt(i).widget(), SourceCard)]
-    assert shown() == ["X", "Y", "Z"]                       # no impact factors here, so the newest first, retracted last
+    assert shown() == ["Z", "X", "Y"]                       # the one in use on top, then the newest first (no impact factors here)
     marks = [x.text() for x in w.inspector.page.sources.findChildren(QLabel) if x.isVisible()]
     assert "RETRACTED" in marks and any("retracted paper" in t for t in marks)
     dlg = RankDialog(w.doc.net, w)
@@ -423,7 +423,7 @@ def test_studies_are_listed_in_the_chosen_order_and_retracted_ones_stand_out(gui
     dlg.add_type("Umbrella review")
     assert dlg.apply()
     w.doc.commit("Rank studies", "info")
-    assert shown() == ["Y", "X", "Z"]
+    assert shown() == ["Z", "Y", "X"]
     assert "Umbrella review" in RK.settings(w.doc.net)["types"]
     dlg._reset()
     assert dlg.order() == [k for k in RK.DEFAULT_ORDER if k not in RK.DEFAULT_OFF] and dlg.type_names() == RK.DEFAULT_TYPES

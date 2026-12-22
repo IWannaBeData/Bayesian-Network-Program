@@ -35,7 +35,7 @@ Studies
 Large and real files
 
 - Nodes and arrows with hundreds of studies or pictures open at once: long lists open in parts, and a picture is read when
-  it comes into view. The study in use is always in sight.
+  it comes into view. The study in use stands on top of its list and says why it was chosen when others rank above it.
 - Sections and nodes that a workbook gives no place are laid out instead of lying on top of each other.
 - The window after opening a workbook says in one line how many pictures or PDFs were not found; the rest is under
   Show Details. Pictures adding up to more than 50 MB are linked instead of copied, so the workbook opens quickly.
