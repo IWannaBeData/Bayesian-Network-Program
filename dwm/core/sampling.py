@@ -41,6 +41,10 @@ from .model import CHANCE, DECISION, UTILITY, ModelError, Network
 MAX_BATCH = 20000
 MIN_BATCH = 200
 MIN_HITS = 100.0
+ENOUGH = 400.0          # usable draws an answer should rest on; until then a run goes on, up to MORE times as long
+TOO_FEW = 100.0         # with fewer than this the answers are not to be trusted, and the program says so
+MORE = 10
+SMALL = 1 << 14         # the largest table that is looked through for what a finding implies
 TILT_TOTAL = 0.3        # share of the draws, over all tilted nodes together, spent on rare states
 TILT_EACH = 0.1         # and the most for one node
 TILT_NODES = 60         # the most nodes tilted without being asked for by a target
@@ -127,6 +131,8 @@ class SamplingRun:
             self.fixed[nid] = si
             if kind != "do" and n.kind == CHANCE:
                 self.weighting.add(nid)
+        self.no_matter: dict[str, dict[str, int]] = {}      # finding -> {free parent that changes nothing about it: a state}
+        self._implied(inset)
         # nodes with a finding below them: their estimate needs the Markov blanket
         above = set()
         stack = [p for w in self.weighting for p in nodes[w].parents]
@@ -220,7 +226,12 @@ class SamplingRun:
         self.owned: dict[str, list[str]] = {}
         self.owner_of: dict[str, str] = {}
         for w in self.weighting:
-            free = [p for p in nodes[w].parents if p not in self.fixed]
+            idle = {p: x for p, x in self.no_matter.get(w, {}).items() if p not in self.fixed}
+            free = [p for p in nodes[w].parents if p not in self.fixed and p not in idle]
+            if idle:
+                self.no_matter[w] = idle
+            else:
+                self.no_matter.pop(w, None)
             if free:
                 o = max(free, key=pos.__getitem__)
                 self.owned.setdefault(o, []).append(w)
@@ -252,6 +263,42 @@ class SamplingRun:
         self.seconds = 0.0
         self.stop_check = None      # called now and then inside a batch; True abandons the batch
         self.broken = False         # a batch was abandoned half-way: the totals can no longer be used
+
+    def _implied(self, inset):
+        """What the findings leave no choice about. When a finding is impossible unless a parent is in one certain state,
+        that parent is fixed there too: the answers are the same, and no draw is wasted on states that cannot be. The same
+        is then looked for above that parent. Of a finding's other parents, those that make no difference to it (any more)
+        are noted, so that it is taken into account at the last parent that does."""
+        nodes = self.net.nodes
+        line, done = [w for w in self.weighting if w in self.fixed], {}
+        while line:
+            w = line.pop()
+            n = nodes[w]
+            free = [p for p in n.parents if p not in self.fixed]
+            cards = [nodes[p].n for p in free]
+            size = math.prod(cards)
+            if not free or size * n.n > SMALL or done.get(w) == len(free):
+                continue
+            done[w] = len(free)
+            grid = D.all_configs(tuple(cards))
+            cfg = np.empty((len(grid), len(n.parents)), dtype=np.intp)
+            for j, p in enumerate(n.parents):
+                cfg[:, j] = self.fixed[p] if p in self.fixed else grid[:, free.index(p)]
+            like = np.asarray(D.cond_dist(self.net, self.overrides.get(w, n), cfg))[:, self.fixed[w]].reshape(cards)
+            if not like.max() > 0:
+                continue                        # impossible: the run says so
+            same = {}
+            for j, p in enumerate(free):
+                a = np.moveaxis(like, j, 0).reshape(cards[j], -1)
+                can = np.flatnonzero(a.max(axis=1) > 0)
+                if len(can) == 1 and nodes[p].kind == CHANCE and p not in self.soft and cards[j] > 1:
+                    self.fixed[p] = int(can[0])
+                    self.weighting.add(p)
+                    line.append(p)
+                    line += [c for c in self.net.children(p) if c in inset and c in self.fixed and c in self.weighting]
+                elif np.all(a == a[0]):
+                    same[p] = 0
+            self.no_matter[w] = same
 
     def _tilt_around(self, nid, into=None):
         """A node estimated from its Markov blanket: it and its free neighbours above the findings
@@ -391,7 +438,7 @@ class SamplingRun:
                         S[nid] = np.full(m, x, dtype=dtype)
                         f = np.ones(m)
                         for c in own:
-                            f *= self._dist(c, S, m) @ self.like[c]
+                            f *= self._dist(c, S, m, self.no_matter.get(c)) @ self.like[c]
                         Q[:, x] *= f
                 s = Q.sum(axis=1)
                 with np.errstate(divide="ignore", invalid="ignore"):
@@ -675,13 +722,15 @@ class SamplingRun:
             if stop is not None and stop():
                 break
             if self.count >= samples:
-                if tolerance is None or self.count >= cap:
+                if self.count >= max(cap, MORE * samples if self.sw > 0 and self.ess < ENOUGH else 0):
                     break
-                if self.sw > 0 and self.worst_relative_error(targets) <= tolerance:
+                if tolerance is None and self.ess >= ENOUGH:
+                    break
+                if tolerance is not None and self.sw > 0 and self.ess >= TOO_FEW and self.worst_relative_error(targets) <= tolerance:
                     break
                 if seconds is not None and time.perf_counter() - t0 >= seconds:
                     break
-            goal = samples if self.count < samples else cap
+            goal = samples if self.count < samples else max(cap, MORE * samples)
             size = min(self.batch, goal - self.count)
             if self.count == 0:
                 size = min(size, max(1000, samples // 10))     # a short first batch shows which nodes need more care

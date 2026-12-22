@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.7.2 (22 December 2026)
+
+- Estimated answers in very large networks: what the findings leave no choice about is fixed before anything is drawn. Rare
+  findings that used to leave 5 of 20,000 simulated cases usable, with answers of exactly 0%, now leave thousands.
+- When fewer than 400 simulated cases are usable, up to ten times as many are drawn. When fewer than 100 are usable even then,
+  the bar at the bottom says "Too few usable samples" and why.
+
 ## 1.7.1 (22 December 2026)
 
 - The double-counting check compares an arrow with its study's number also when the measure has a remark, as in "OR (matched

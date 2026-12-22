@@ -16,7 +16,7 @@ import numpy as np
 from . import definitions as D
 from .gaps import assumed, evidence_waits, unknown_ids, waiting_words
 from .model import CHANCE, DECISION, DEF_EXPR, DEF_NOISY, UTILITY, ModelError, Network, Node
-from .sampling import InconsistentEvidence, SamplingRun, available_memory_bytes
+from .sampling import TOO_FEW, InconsistentEvidence, SamplingRun, available_memory_bytes
 
 
 TOO_LARGE = "The network is too large to work this out exactly."
@@ -74,6 +74,15 @@ class Result:
 
     def __getitem__(self, id):
         return self.marginals[id]
+
+    @property
+    def weak(self) -> str:
+        """Why sampled answers are not to be trusted; "" when they rest on enough draws."""
+        if self.method == "exact" or not self.samples or self.ess >= TOO_FEW:
+            return ""
+        return (f"These findings hardly ever occur together in this network: of {self.samples:,} simulated cases only about "
+                f"{max(1, round(self.ess)):,} could be used. The estimated answers can be far off. Remove a finding, or use Analyze > "
+                "Calculate until precise.")
 
     def to_dict(self) -> dict:
         """The answers as plain lists, for keeping them in the file (see dwm.io.native)."""

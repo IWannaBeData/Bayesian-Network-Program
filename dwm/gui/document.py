@@ -456,6 +456,8 @@ class Document(QObject):
             self._take(net.engine().infer(partial=True))
             if self.results.problem:
                 self.message.emit(self.results.problem)
+            elif self.results.weak:
+                self.message.emit(self.results.weak)
         except ModelError as e:
             self.results = None
             self.message.emit(str(e))
@@ -541,6 +543,8 @@ class Document(QObject):
                 self.saved_run = None
             if j.finished_goal:
                 self.precise = None
+            if res.weak:
+                self.message.emit(res.weak)
         elif msg:
             self.results = None
             self.message.emit(msg)

@@ -139,7 +139,7 @@ class CalcJob(QThread):
         def report(r):
             now = time.perf_counter()
             err = r.worst_relative_error(tg or None) if (self.tolerance and r.sw > 0) else None
-            goal = self.samples if (not self.tolerance or r.count < self.samples) else cap
+            goal = self.samples if r.count < self.samples or r.count == self.samples and not self.tolerance else max(cap, r.count)
             self.progress.emit({"phase": "Sampling", "count": r.count, "goal": goal, "error": err,
                                 "seconds": now - t0})
             if now - last_partial[0] > 2.0 and r.sw > 0 and r.count < goal:

@@ -1249,6 +1249,10 @@ class MainWindow(QMainWindow):
             self.method_label.setToolTip("Answers are estimated by simulating cases, each with its own margin of error "
                                          "(select a node to see it). Mark targets to get exact answers for them, or use "
                                          "Analyze > Calculate until precise.")
+        if r.weak and not r.partial:
+            self.method_label.setText("≈ Too few usable samples")
+            self.method_label.setStyleSheet(f"color: {T.BAD}; padding: 0 8px; font-weight: 600;")
+            self.method_label.setToolTip(r.weak)
         if r.scope == "targets":
             self.method_label.setText(self.method_label.text() + " · targets only")
         if self.doc.stale:
