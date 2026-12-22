@@ -1,6 +1,21 @@
 # Changelog
 
-## Next
+## 1.5.0 (22 December 2026)
+
+One number, one paper
+
+- A node says how common it is; an arrow says what it does. Each number comes from one selected paper, and while a paper is
+  selected there is nothing else to fill in. Pick another from the list, write a new one down, or just guess: the number
+  stays and the box opens.
+- An equation from a paper is shown as an equation. Selecting another paper and coming back brings it back.
+- On a node with causes, a paper's share is the share in everybody; the chance without any cause is worked out from it.
+- The panel has three pages: Numbers (or Effect), Papers, and More.
+
+Maybe connected
+
+- A pale band between two nodes that may have something to do with each other. It has no direction and no number and never
+  changes a result. Its page keeps why, the papers, and what came of it; one click makes it an arrow.
+- An Excel workbook lists them on the sheet "Maybe connected". Analyze > Gaps lists the ones still to check.
 
 A plain look
 

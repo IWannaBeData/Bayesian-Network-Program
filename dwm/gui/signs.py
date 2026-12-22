@@ -114,7 +114,7 @@ def trace(net, nid: str) -> tuple[set, set]:
     into: dict[str, list] = {}
     out: dict[str, list] = {}
     for (p, c), a in net.arcs.items():
-        if a.used or basis_of(a) == NOT_KNOWN:
+        if a.used or basis_of(a) == NOT_KNOWN and not a.maybe:
             into.setdefault(c, []).append(p)
             out.setdefault(p, []).append(c)
 
@@ -171,6 +171,7 @@ class Legend(QWidget):
         """(what is drawn, its words)"""
         ctx = self.view.scene().ctx
         net, types, unknown, guess, assumes, clash = ctx.net, set(), False, False, False, False
+        maybe = any(m.isVisible() for m in self.view.scene().maybes)
         for key in ctx.items:
             n = net.nodes.get(key)
             if n is None:
@@ -186,6 +187,8 @@ class Legend(QWidget):
         for (p, c), a in net.arcs.items():
             if p not in ctx.items or c not in ctx.items:
                 continue
+            if a.maybe:
+                continue
             b = basis_of(a)
             clash |= ctx.disagree(a)
             unknown |= b == NOT_KNOWN
@@ -199,6 +202,8 @@ class Legend(QWidget):
             rows.append(("assumes", "If unknown causes are absent"))
         if clash:
             rows.append(("clash", "Studies disagree"))
+        if maybe:
+            rows.append(("maybe", "Maybe connected"))
         if ctx.trace:
             rows += [("up", "Relies on")] if ctx.trace[0] else []
             rows += [("down", "Leads to")] if ctx.trace[1] else []
@@ -280,6 +285,9 @@ class Legend(QWidget):
                 p.setPen(T.qc(T.TEXT_2))
                 p.drawText(r, Qt.AlignmentFlag.AlignCenter, "≈")
                 p.setFont(T.font(8.5))
+            elif kind == "maybe":
+                p.setPen(QPen(maybe_color(), 6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
+                p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y))
             elif kind in ("assumes", "clash"):
                 p.setFont(T.font(11, True))
                 p.setPen(T.qc(T.TEXT_2 if kind == "assumes" else T.WARN))
@@ -294,6 +302,11 @@ class Legend(QWidget):
                 p.drawPolygon([QPointF(r.right(), y), QPointF(r.right() - 7, y - 4), QPointF(r.right() - 7, y + 4)])
             p.setPen(T.qc(T.TEXT))
             p.drawText(QRectF(x + 23, r.top(), wide - 23, 17), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
+
+
+def maybe_color():
+    """The wide pale band between two nodes that may be connected."""
+    return T.mix(T.ARROW_REF, T.CANVAS, 0.55)
 
 
 def trace_color(kind: str):

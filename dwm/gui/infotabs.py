@@ -22,9 +22,10 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QComplet
 from ..core import ranking as RK
 from ..core.model import EVIDENCE_TYPES, MEASURES, SETTINGS, STATUSES, Arc, Attachment, ModelError, Source, file_type, new_uid
 from ..core import flow as F
+from ..core import onepaper as P
 from ..io.tabular import xlsx_member
 from . import theme as T
-from .arrownumbers import usable, use_study
+from .arrownumbers import use_study
 from .knowledge import impact_words, papers_text
 from .rankdialog import RankDialog, summary
 from .studyview import StudyView, open_label
@@ -369,7 +370,8 @@ class SourceDialog(QDialog):
     ("arc", parent, child) one of its arrows. files: the attachments this source already has."""
 
     def __init__(self, source: Source, parent=None, title="Source", net=None, files=(), about=None, about_default=None,
-                 node_id: str | None = None):
+                 node_id: str | None = None, only=()):
+        """only: the measures that fit where this study is going to be used. The form then asks for nothing else."""
         super().__init__(parent)
         self.setWindowTitle(title)
         self.setMinimumWidth(600)
@@ -448,8 +450,8 @@ class SourceDialog(QDialog):
         fo = fold("reports", "2. What it reports (exactly as written)", True, reports)
         g2 = grid()
         self.measure = QComboBox()
-        self.measure.setEditable(True)
-        for m in MEASURES:                      # the list spells each one out; the short name is what is stored
+        self.measure.setEditable(not only)
+        for m in only or [*MEASURES, "Equation"]:                      # the list spells each one out; the short name is what is stored
             self.measure.addItem(MEASURE_NAMES.get(m, m), m)
         i = self.measure.findData(s0.measure)
         if i >= 0:
@@ -465,10 +467,19 @@ class SourceDialog(QDialog):
             e.setMinimumWidth(56)
             g2.addWidget(e, 1, i * 2 + 1)
             self.f[key] = e
-        g2.addWidget(QLabel("Where in it"), 2, 0)
+        self.number_row = [g2.itemAtPosition(1, i).widget() for i in range(8)]
+        self.equation = QPlainTextEdit(s0.equation)
+        self.equation.setFixedHeight(64)
+        self.equation.setTabChangesFocus(True)
+        self.equation.setPlaceholderText("As printed, with the names of the nodes:  logistic(-7.8 + 0.05*Age)")
+        self.equation_label = QLabel("Equation")
+        g2.addWidget(self.equation_label, 2, 0)
+        g2.addWidget(self.equation, 2, 1, 1, 7)
+        self.measure.currentTextChanged.connect(lambda _t: self._what_it_gives())
+        g2.addWidget(QLabel("Where in it"), 3, 0)
         e = QLineEdit(s0.location)
         e.setPlaceholderText("Table 2, row 4; Figure 3; page 7")
-        g2.addWidget(e, 2, 1, 1, 7)
+        g2.addWidget(e, 3, 1, 1, 7)
         self.f["location"] = e
         fo.body.addLayout(g2)
 
@@ -610,6 +621,8 @@ class SourceDialog(QDialog):
         self.used.setToolTip("A mark for readers. It does not put the number into the calculation: “Use this number” on the "
                              "study does.")
         self.used.setChecked(bool(s0.used))
+        self.used.setVisible(not only)
+        self._what_it_gives()
         outer.addWidget(self.used)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         bb.accepted.connect(self._ok)
@@ -619,6 +632,14 @@ class SourceDialog(QDialog):
         for fo in self.folds.values():
             fo.refresh_summary()
         self.resize(660, min(760, inner.sizeHint().height() + 110))
+
+    def _what_it_gives(self):
+        """A paper gives a number or an equation: only the boxes for the one it gives are there."""
+        eq = _measure_code(self.measure) == "Equation" or bool(self.src.equation)
+        for w in self.number_row:
+            w.setVisible(not eq)
+        self.equation.setVisible(eq)
+        self.equation_label.setVisible(eq)
 
     # ---- what it is about
     def _about_item(self, key, label, checked=False):
@@ -758,6 +779,7 @@ class SourceDialog(QDialog):
         for k, e in self.f.items():
             setattr(s, k, e.text().strip())
         s.measure = _measure_code(self.measure)
+        s.equation = " ".join(self.equation.toPlainText().split()) if s.measure == "Equation" or s.equation else ""
         s.setting = self.setting.currentText().strip()
         s.corrections = self.corrections.currentText().strip()
         s.quote = self.quote.toPlainText().strip()
@@ -913,7 +935,7 @@ class SourceCard(Card):
             c.setMaximumHeight(52)
             self.lay.addWidget(c)
         where = tab.where_of(key)
-        can = usable(src, where)
+        can = where is not None and P.fits(tab.doc.net, where, src)
         if state == "Retracted" and src.used:
             self.lay.addWidget(warn("The model's numbers are marked as coming from this retracted paper."))
         about = [x for x in (src.evidence_type, src.study_type, src.journal, src.year, impact_words(src),
@@ -1282,12 +1304,26 @@ class SourcesTab(QWidget):
         if run_dialog(dlg) == QDialog.DialogCode.Accepted:
             self.file_source(dlg.result_source(), dlg.about_keys() or [key], dlg.new_files)
 
+    def add_for(self, where) -> Source | None:
+        """A new paper for the number of this very node or arrow: the form offers only what fits there."""
+        h = self.resolver()
+        if h is None:
+            return None
+        dlg = SourceDialog(Source(), self, "New paper", net=self.doc.net, node_id=self.node_id, only=P.measures_for(self.doc.net, where))
+        if run_dialog(dlg) != QDialog.DialogCode.Accepted:
+            return None
+        s = dlg.result_source()
+        self.file_source(s, [None], dlg.new_files)
+        return self.resolver().source_by_uid(s.uid)
+
     def file_source(self, source: Source, keys, new_files=()):
         """Put a source in every place it is about. Each place gets its own copy, so the number can differ per arrow."""
         net = self.doc.net
         made_arrow = False
         first = True
         for key in keys:
+            if key is not None and key[0] == "new" and net.link_between(key[1], key[2]) is not None:
+                key = ("arc",) + net.link_between(key[1], key[2]).key       # a tentative link takes the study as it is
             if key is not None and key[0] == "new":
                 try:
                     net.add_arc(key[1], key[2], used=False)
@@ -1345,12 +1381,32 @@ class SourcesTab(QWidget):
                 new.figures = [u for u in new.figures if u not in dlg.removed]
             for name, data, mime in dlg.new_files:
                 attach_bytes(self.doc.net, h, name, data, mime, source=new)
-            self._commit("Edit source")
+            self._commit("Edit source", "structure" if self._use_again(before, new, key) else "info")
+
+    def _use_again(self, before: dict, new: Source, key) -> bool:
+        """The number of the paper in use was corrected on the paper: the calculation follows it."""
+        where, net = self.where_of(key), self.doc.net
+        if where is None or not new.used or new not in P.selected(net, where) or not P.fits(net, where, new) or all(
+                before.get(k, "") == getattr(new, k) for k in ("measure", "value", "ci_low", "ci_high", "equation")):
+            return False
+        if where[0] == "arc" and net.nodes[where[1]].n != 2:
+            self.doc.message.emit("The number was changed on the paper. Select the paper again to use the new number.")
+            return False
+        try:
+            P.pick(net, where, new)
+        except ModelError as e:
+            self.doc.message.emit(f"The calculation still uses the old number. {e}")
+            return False
+        self.doc.message.emit("The calculation now uses the corrected number.")
+        return True
 
     def remove(self, uid, key=None):
         h, s = self._find(uid, key)
         if s is None:
             return
+        where = self.where_of(key)
+        if where is not None and s in P.selected(self.doc.net, where) and s.used:
+            P.drop(self.doc.net, where)             # the number stays, without a paper behind it
         h.sources.remove(s)
         for a in h.attachments:          # its pictures stay under Figures, no longer tied to a source
             if a.source == s.uid:
@@ -1360,6 +1416,11 @@ class SourcesTab(QWidget):
     def set_used(self, uid, on, key=None):
         h, s = self._find(uid, key)
         if s is not None and bool(s.used) != on:
+            where = self.where_of(key)
+            if not on and where is not None and s in P.selected(self.doc.net, where):
+                P.drop(self.doc.net, where)
+                self._commit("Deselect the paper", "structure")
+                return
             s.used = on
             self._commit("Mark source")
 

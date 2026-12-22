@@ -448,7 +448,8 @@ def test_arrow_page_and_what_it_says(gui):
     w.go_to_arc(("heavy_traffic", "late_delivery"))
     pump(app, 30, 100)
     titles = [w.inspector.page.tabs.tabText(i) for i in range(w.inspector.page.tabs.count())]
-    assert titles[0] == "Relationship" and any(t.startswith("Sources") and t.endswith("3") for t in titles)
+    assert titles[0] == "Effect" and any(t.startswith("Papers") and t.endswith("3") for t in titles)
+    w.inspector.page.relation.studies_fold.button.click()
     assert w.inspector.findChildren(ForestPlot)
     n = net.nodes
     assert direction_text(n["heavy_traffic"], n["late_delivery"], 1) == "Heavy traffic = yes makes Late delivery = yes more likely."
