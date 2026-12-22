@@ -563,23 +563,23 @@ def study(measure, value, lo="", hi=""):
 def test_a_study_puts_its_odds_ratio_into_the_math():
     from dwm.core import linknumbers as K
     net = Network("t")
-    net.add_node("diabetes", "Diabetes", cpt=[0.1, 0.9])
-    net.add_node("depression", "Depression", parents=["diabetes"])
+    net.add_node("traffic", "Traffic", cpt=[0.1, 0.9])
+    net.add_node("delay", "Delay", parents=["traffic"])
     s = study("OR", "2", "1.5", "2.7")
-    net.arcs[("diabetes", "depression")].sources.append(s)
-    where = ("arc", "diabetes", "depression")
+    net.arcs[("traffic", "delay")].sources.append(s)
+    where = ("arc", "traffic", "delay")
     with pytest.raises(ModelError, match="How common"):
         K.use_study(net, where, s)
     K.use_study(net, where, s, base=0.08)
     assert s.used
-    assert net.query("depression", {"diabetes": "no"})["yes"] == pytest.approx(0.08)
-    assert net.query("depression", {"diabetes": "yes"})["yes"] == pytest.approx(2 * 0.08 / 0.92 / (1 + 2 * 0.08 / 0.92))
+    assert net.query("delay", {"traffic": "no"})["yes"] == pytest.approx(0.08)
+    assert net.query("delay", {"traffic": "yes"})["yes"] == pytest.approx(2 * 0.08 / 0.92 / (1 + 2 * 0.08 / 0.92))
     K.use_study(net, where, s, base=0.08, overall=True)
-    assert net.query("depression")["yes"] == pytest.approx(0.08)
+    assert net.query("delay")["yes"] == pytest.approx(0.08)
     t = study("RR", "3")
-    net.arcs[("diabetes", "depression")].sources.append(t)
+    net.arcs[("traffic", "delay")].sources.append(t)
     K.use_study(net, where, t, base=0.08)
-    assert t.used and not s.used and net.query("depression", {"diabetes": "yes"})["yes"] == pytest.approx(0.24)
+    assert t.used and not s.used and net.query("delay", {"traffic": "yes"})["yes"] == pytest.approx(0.24)
 
 
 def test_a_second_ratio_of_the_other_kind_means_the_same_change():
