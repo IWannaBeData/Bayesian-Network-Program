@@ -1,6 +1,6 @@
 # Changelog
 
-## Next
+## 1.5.0 (22 December 2026)
 
 A plain look
 
