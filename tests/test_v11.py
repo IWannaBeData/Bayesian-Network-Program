@@ -166,9 +166,9 @@ def test_guide_links_point_at_real_pages():
 
 def test_wording_is_general():
     """The program is for any subject: the interface does not talk about patients or disease.
-    (The health example and the ICD-10 option of the Evidence Library are features, and stay.)"""
+    (The health example and the ICD-10 option of the Evidence Library are features, and stay, and so is the list of evidence types in signs.py.)"""
     banned = re.compile(r"\b(patient|patients|clinical|clinician|disease|diseases|diagnosis|diagnoses|symptom|symptoms)\b", re.I)
-    allowed_files = {"evlib.py"}
+    allowed_files = {"evlib.py", "signs.py"}
     hits = []
     for name in sorted(os.listdir(GUI_DIR)):
         if not name.endswith(".py") or name in allowed_files:

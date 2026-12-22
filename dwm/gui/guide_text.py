@@ -678,6 +678,20 @@ TOPICS = [
             "<b>States</b>, <b>Parents</b> and <b>Before and after</b> are one line each until you click them, and stay open "
             "once you do."), "delivery", "Open the Late delivery example"),
 
+    ("signs", "Seeing what is going on", "The signs on the canvas",
+     "What changed, what is not known, and what relies on what.",
+     "<ul><li><b>▲ 12</b> or <b>▼ 3</b> on a node: your last step moved it up 12 or down 3 percentage points. The change runs along "
+     "the arrows from the node you set.</li>"
+     "<li><b>? not known</b>, red dashed border: nobody has given this number yet. No percentage is shown, here or on a node that rests on it.</li>"
+     "<li><b>≈ guess</b>, striped bars: the number is a guess, or is worked out from one.</li>"
+     "<li>A red dashed arrow with <b>?</b>: the link is there, its strength is not known.</li>"
+     "<li>Click a node: dark arrows lead to it (it relies on them), light arrows lead on from it. The other arrows fade.</li>"
+     "<li>The small picture beside a name is its evidence type.</li></ul>"
+     + ex("Made-up numbers. <i>Rain → Late bus → Missed class</i>. Click <i>Late bus</i>: the arrow from Rain turns dark, the one to Missed "
+          "class light. Say it rains, and Late bus goes from 14% to 30%: it shows ▲ 16.")
+     + here("The key at the bottom left lists the signs in use; click it to fold it away. Movement can be switched off with "
+            "<b>View → Look → Motion</b>; the marks stay."), "", ""),
+
     ("strength", "Seeing what is going on", "Arrow strength",
      "Make arrows thicker where the influence is stronger.",
      "<p>With arrow strength on, each arrow’s thickness shows how much the parent can move the child, measured from the child’s "

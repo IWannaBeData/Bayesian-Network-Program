@@ -15,7 +15,8 @@ _CLASSIC = dict(
     BAR="#5B8DEF", BAR_CALM="#B3BECF", BAR_PRIOR="#9AA4B2", TRACK="#ECEEF2", GRID="#E6E9EE", DOT="#DCE0E6",
     EVIDENCE="#C8780F", EVIDENCE_SOFT="#FBF0DE", INTERVENE="#7A56CF", INTERVENE_SOFT="#EFEAFB",
     GOOD="#2A9461", BAD="#CF4436", WARN="#B7791F", WARN_TEXT="#7A4B00",
-    UP="#C2411C", UP_SOFT="#FCE6DD", DOWN="#1D5FA8", DOWN_SOFT="#DDEAF8",
+    UP="#2456C8", UP_SOFT="#E0E9FD", DOWN="#56616E", DOWN_SOFT="#E7EAEE", HOT="#C2411C", COLD="#1D5FA8",
+    MISSING="#CC1F48", MISSING_SOFT="#FBDDE4",
     ARROW="#7A8493", ARROW_REF="#A3ABB8", ARROW_MIXED="#8B7BB8", ARROW_NONE="#B8BEC8", STACK="#F1F3F6", SECTION="#5E6B7D",
     NOTE="#FFF8DC", NOTE_LINE="#E4D9A8", NOTE_TEXT="#4A4334", SHADOW="#1E2328", ALT="#FAFBFC", ROW_HOVER="#F1F3F5",
     CHROME="#FFFFFE", CHROME_TEXT="#5A6473", CHROME_WORD="#1E232A", CHROME_HOVER="#ECEEF3", CHROME_ON="#E7EEFB",
@@ -29,7 +30,8 @@ THEMES = {
         BAR="#1BA39C", BAR_CALM="#A5CFCC", BAR_PRIOR="#8FA9AB", TRACK="#E4EDED", GRID="#DFE9E9", DOT="#C9DBDA",
         EVIDENCE="#B86E00", EVIDENCE_SOFT="#FFEFCB", INTERVENE="#8353C4", INTERVENE_SOFT="#EFE7FA",
         GOOD="#2B8F52", BAD="#CC4537", WARN="#A86E12", WARN_TEXT="#6E4500",
-        UP="#C8452B", UP_SOFT="#FFE4DB", DOWN="#2C62B8", DOWN_SOFT="#DDE8FB",
+        UP="#2459CC", UP_SOFT="#DFE9FF", DOWN="#52636B", DOWN_SOFT="#E3EAEC", HOT="#C8452B", COLD="#2C62B8",
+        MISSING="#CF1F49", MISSING_SOFT="#FFDCE4",
         ARROW="#6F8C92", ARROW_REF="#A2B6B9", ARROW_MIXED="#8A7ABA", ARROW_NONE="#B7C6C8", STACK="#E3EEEE", SECTION="#1F8A8C",
         NOTE="#FFF6D6", NOTE_LINE="#E8D9A0", NOTE_TEXT="#4B4330", SHADOW="#12333C", ALT="#F7FBFB", ROW_HOVER="#EEF5F5",
         CHROME="#124852", CHROME_TEXT="#CFE6E6", CHROME_WORD="#F2FAFA", CHROME_HOVER="#1D5C67", CHROME_ON="#2A7680",
@@ -41,7 +43,8 @@ THEMES = {
         BAR="#B257B8", BAR_CALM="#DDBFE1", BAR_PRIOR="#AD9CB6", TRACK="#F0E9F3", GRID="#ECE4F0", DOT="#DFD2E6",
         EVIDENCE="#AD6B00", EVIDENCE_SOFT="#FFF0C9", INTERVENE="#18807F", INTERVENE_SOFT="#DCF2F1",
         GOOD="#2D8D57", BAD="#CB4147", WARN="#A66F14", WARN_TEXT="#6C4600",
-        UP="#C7432F", UP_SOFT="#FFE3DD", DOWN="#2A66B5", DOWN_SOFT="#DDE9FA",
+        UP="#2C56C4", UP_SOFT="#E1E8FE", DOWN="#625A6B", DOWN_SOFT="#EBE7EE", HOT="#C7432F", COLD="#2A66B5",
+        MISSING="#CE1F47", MISSING_SOFT="#FFDDE3",
         ARROW="#8E7B9A", ARROW_REF="#B9ABC2", ARROW_MIXED="#6F7FB9", ARROW_NONE="#CABFD0", STACK="#EFE6F3", SECTION="#735C82",
         NOTE="#FFF7D8", NOTE_LINE="#EADCA6", NOTE_TEXT="#4C4231", SHADOW="#2F1D3A", ALT="#FCFAFD", ROW_HOVER="#F7F1F9",
         CHROME="#FFFFFE", CHROME_TEXT="#7A4C86", CHROME_WORD="#3E2549", CHROME_HOVER="#F5ECF7", CHROME_ON="#F0DDF3",
@@ -53,7 +56,8 @@ THEMES = {
         BAR="#4DB9D6", BAR_CALM="#3F6277", BAR_PRIOR="#7F93A6", TRACK="#2C3D4F", GRID="#30425A", DOT="#2A3B4C",
         EVIDENCE="#F5B63F", EVIDENCE_SOFT="#4A3C1D", INTERVENE="#BE9CF2", INTERVENE_SOFT="#3C3358",
         GOOD="#5FCB8E", BAD="#F0806F", WARN="#E2AC4B", WARN_TEXT="#F6D695",
-        UP="#FF9A7D", UP_SOFT="#56322B", DOWN="#8DBBFF", DOWN_SOFT="#28405F",
+        UP="#9DBDFF", UP_SOFT="#2B4070", DOWN="#B9C4CF", DOWN_SOFT="#3A4857", HOT="#FF9A7D", COLD="#8DBBFF",
+        MISSING="#FF7C95", MISSING_SOFT="#5E2A3A",
         ARROW="#8399AF", ARROW_REF="#5C7086", ARROW_MIXED="#A697DB", ARROW_NONE="#4F6276", STACK="#26364A", SECTION="#8CA6BE",
         NOTE="#3F3A25", NOTE_LINE="#645B38", NOTE_TEXT="#F0E6C4", SHADOW="#000000", ALT="#263546", ROW_HOVER="#2A3A4C",
         CHROME="#101922", CHROME_TEXT="#A9BDCF", CHROME_WORD="#E9F0F6", CHROME_HOVER="#1F2E3D", CHROME_ON="#2A4E63",
@@ -164,7 +168,7 @@ def heat(t: float) -> QColor:
 def diverging(t: float) -> QColor:
     """-1..1 -> red / white / green."""
     t = max(-1.0, min(1.0, t))
-    return mix(PANEL, UP if t > 0 else DOWN, abs(t) * 0.7)
+    return mix(PANEL, HOT if t > 0 else COLD, abs(t) * 0.7)
 
 
 # icons -----------------------------------------------------------------------
@@ -373,6 +377,12 @@ QLineEdit[role="title"]:focus {{ border: 1px solid {ACCENT}; background: {PANEL}
 QLineEdit[role="quiet"] {{ border: 1px solid transparent; background: transparent; color: {TEXT_3}; padding: 1px 3px; }}
 QLineEdit[role="quiet"]:hover {{ border: 1px solid {BORDER}; }}
 QLineEdit[role="quiet"]:focus {{ border: 1px solid {ACCENT}; background: {PANEL}; color: {TEXT}; }}
+#searchPanel {{ background: {PANEL}; border: 1px solid {BORDER_STRONG}; border-radius: 10px; }}
+#searchHit {{ background: transparent; border-radius: 6px; padding: 4px 8px; color: {TEXT}; }}
+#searchHit:hover, #searchHit[current="true"] {{ background: {ACCENT_SOFT}; }}
+QPushButton#searchState {{ background: {PANEL}; border: 1px solid {BORDER_STRONG}; border-radius: 11px; padding: 2px 11px; color: {TEXT}; }}
+QPushButton#searchState:hover {{ border-color: {EVIDENCE}; background: {EVIDENCE_SOFT}; }}
+QPushButton#searchState:checked {{ background: {EVIDENCE}; border-color: {EVIDENCE}; color: {PANEL}; font-weight: 600; }}
 QLabel[role="title"] {{ font-size: 11.5pt; font-weight: 600; }}
 QComboBox QAbstractItemView {{ background: {PANEL}; border: 1px solid {BORDER_STRONG}; selection-background-color: {ACCENT_SOFT};
                                selection-color: {TEXT}; padding: 3px; }}
