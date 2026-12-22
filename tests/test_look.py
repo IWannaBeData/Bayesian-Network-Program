@@ -545,3 +545,50 @@ def test_arrows_follow_a_dragged_box_and_settle_beside_the_others(win):
                 assert px in (box[0], box[2]) and box[1] < py < box[3]
             assert a.boundingRect().contains(a.p1) and a.boundingRect().contains(a.p2)
     assert win.scene._label_timer.isActive() is False
+
+
+def test_a_maybe_link_is_a_band_and_never_an_arrow(win):
+    from dwm.gui import signs as S
+    from dwm.gui.canvas import ArcItem, MaybeItem
+    net = win.doc.net
+    before = {i.arc.key: i.pts for i in win.scene.items() if isinstance(i, ArcItem)}
+    arc = net.add_maybe("visit_to_asia", "bronchitis", "seen together")
+    arc.basis = "not known"
+    win.doc.commit("Maybe", "structure")
+    win.scene.rebuild()
+    win.view.legend.refresh()
+    [band] = win.scene.maybes
+    assert isinstance(band, MaybeItem) and band.label() == "" and band.zValue() < 2
+    assert {i.arc.key: i.pts for i in win.scene.items() if isinstance(i, ArcItem) and i is not band} == before
+    assert S.trace(net, "bronchitis")[0] == {("smoker", "bronchitis")}
+    kinds = [k for k, _t in win.view.legend.rows]
+    assert "maybe" in kinds and "unknown" not in kinds
+    band.setSelected(True)
+    assert win.scene.selected()[1] == [arc.key] and band.zValue() < 2
+    win.view.grab()
+    old = band.pts
+    win.scene.node_item("bronchitis").setPos(900, 900)
+    assert band.pts != old
+    net.settings["show_maybe"] = False
+    win.scene.refresh()
+    win.view.legend.refresh()
+    assert not band.isVisible() and "maybe" not in [k for k, _t in win.view.legend.rows]
+
+
+def test_a_maybe_link_bends_around_a_box_in_between(win):
+    import numpy as np
+    from dwm.core.model import Network
+    from dwm.gui import route as RT
+    net = Network("Column")
+    for k in range(3):
+        net.add_node(f"n{k}", x=0, y=110 * k)
+    net.add_maybe("n0", "n2")
+    net.add_maybe("n0", "n1")
+    win.doc.net = net
+    win.scene.rebuild()
+    for band in win.scene.maybes:
+        others = np.array([i.place() for k, i in win.scene.ctx.items.items() if k not in band.arc.key])
+        assert not RT.hits(others, np.array([(*a, *b) for a, b in zip(band.pts, band.pts[1:])])).any()
+        (a, b), (r, q) = (band.pts[0], band.pts[-1]), (band.src.place(), band.dst.place())
+        for (x, y), box in ((a, r), (b, q)):                    # it reaches both boxes
+            assert box[0] - 1 <= x <= box[2] + 1 and box[1] - 1 <= y <= box[3] + 1

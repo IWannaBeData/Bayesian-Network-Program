@@ -1229,6 +1229,93 @@ class ArcItem(QGraphicsItem):
         ev.accept()
 
 
+class MaybeItem(ArcItem):
+    """"These two may be connected": a wide pale band, straight or slightly bent, under everything else. It has no head and
+    no number, so it cannot be taken for an arrow."""
+
+    def __init__(self, ctx: Ctx, src: BoxItem, dst: BoxItem, arcs: list[Arc]):
+        super().__init__(ctx, src, dst, arcs)
+        self.setZValue(1)
+
+    def _raise(self):
+        pass                            # it stays under the arrows
+
+    def label(self) -> str:
+        return ""
+
+    def _curve(self, bow: float) -> list:
+        """Points from the edge of one box to the edge of the other; `bow` is how far the middle stands aside."""
+        a, b = self.src.place(), self.dst.place()
+        ax, ay, bx, by = (a[0] + a[2]) / 2, (a[1] + a[3]) / 2, (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+        far = math.hypot(bx - ax, by - ay) or 1.0
+        mx, my = (ax + bx) / 2 - (by - ay) / far * bow * 2, (ay + by) / 2 + (bx - ax) / far * bow * 2
+
+        def at(t):
+            u = 1 - t
+            return u * u * ax + 2 * u * t * mx + t * t * bx, u * u * ay + 2 * u * t * my + t * t * by
+
+        def leaves(box, lo, hi):
+            """Where the curve crosses the edge of a box: inside at `lo`, outside at `hi`."""
+            for _ in range(14):
+                t = (lo + hi) / 2
+                x, y = at(t)
+                lo, hi = (t, hi) if box[0] < x < box[2] and box[1] < y < box[3] else (lo, t)
+            return lo
+        t0, t1 = leaves(a, 0.0, 0.5), leaves(b, 1.0, 0.5)
+        return [at(t0 + (t1 - t0) * k / 24) for k in range(25)]
+
+    def update_geometry(self):
+        boxes = self.ctx.items
+        pts = self._curve(0.0)
+        if len(boxes) <= 150:           # bent aside when another box stands in the way
+            solid = np.array([it.place() for it in boxes.values() if it is not self.src and it is not self.dst],
+                             dtype=float).reshape(-1, 4) + np.array([-6, -6, 6, 6])
+            best = None
+            for bow in (0.0, 45.0, -45.0, 90.0, -90.0, 140.0, -140.0, 200.0, -200.0, 300.0, -300.0):
+                line = self._curve(bow)
+                through = int(RT.hits(solid, np.array([(*p, *q) for p, q in zip(line, line[1:])])).any(axis=1).sum())
+                if best is None or through < best:
+                    best, pts = through, line
+                if not through:
+                    break
+        if pts == self._drawn:
+            return
+        self.prepareGeometryChange()
+        self._drawn = self.pts = pts
+        self.length = sum(math.hypot(x2 - x1, y2 - y1) for (x1, y1), (x2, y2) in zip(pts, pts[1:]))
+        self._path = square_path([QPointF(*q) for q in pts], 0)
+        st = QPainterPathStroker()
+        st.setWidth(16)
+        self._shape = self._line_shape = st.createStroke(self._path)
+
+    def paint(self, p, option, widget=None):
+        if self.length < 4:
+            return
+        hl, nodes = self.ctx.highlight_arcs, self.ctx.highlight_nodes
+        if (hl is not None and not any(a.key in hl for a in self.arcs_)) or (hl is None and nodes is not None):
+            p.setOpacity(0.3)
+        color = T.mix(T.SELECT, T.CANVAS, 0.45) if self.isSelected() else S.maybe_color()
+        if self.hover and not self.isSelected():
+            color = T.mix(T.ARROW_REF, T.CANVAS, 0.25)
+        p.setPen(QPen(color, 7.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap, Qt.PenJoinStyle.RoundJoin))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(self._path)
+        p.setOpacity(1.0)
+
+    def hoverEnterEvent(self, ev):
+        self.hover = True
+        net = self.ctx.net
+        said = {"connected": "Checked: they are connected", "not connected": "Checked: no connection found"}
+        lines = []
+        for a in self.arcs_[:12]:
+            lines.append(f"{net.nodes[a.parent].name} and {net.nodes[a.child].name} may be connected")
+            if a.description:
+                lines.append(a.description)
+            lines.append(said.get(a.found, "Still to check") + ". It changes no number.")
+        self.setToolTip("\n".join(lines))
+        self.update()
+
+
 # ------------------------------------------------------------------ notes
 
 class NoteItem(QGraphicsTextItem):
@@ -1313,6 +1400,7 @@ class CanvasScene(QGraphicsScene):
         self._label_timer = QTimer(self, singleShot=True, interval=120)
         self._label_timer.timeout.connect(self.settle_labels)
         self._loading = False
+        self.maybes: list = []          # the "maybe connected" lines
         self._planned = None            # (boxes, arrows, boxes with a point for a side, how the arrows run): see plan_arrows
         self._link_src = None
         self._link_line = None
@@ -1357,6 +1445,7 @@ class CanvasScene(QGraphicsScene):
         self.blockSignals(True)
         self.clear()
         self._link_line = self._link_src = self.ctx.link_target = None
+        self.maybes = []
         net = self.ctx.net
         view = self.ctx.submodel
         if view and view not in net.submodels:
@@ -1374,6 +1463,7 @@ class CanvasScene(QGraphicsScene):
                 items["@" + s.id] = it
         self.ctx.items = items
         groups: dict = {}
+        maybes: dict = {}
         cache = {}
 
         def rep(nid):
@@ -1390,9 +1480,16 @@ class CanvasScene(QGraphicsScene):
                 continue
             if rp == rc:
                 continue
+            if a.maybe:
+                maybes.setdefault((rc, rp) if (rc, rp) in maybes else (rp, rc), []).append(a)
+                continue
             groups.setdefault((rp, rc), []).append(a)
         for (rp, rc), arcs in groups.items():
             self.addItem(ArcItem(self.ctx, items[rp], items[rc], arcs))
+        self.maybes = [MaybeItem(self.ctx, items[a], items[b], arcs) for (a, b), arcs in maybes.items()]
+        for it in self.maybes:
+            self.addItem(it)
+        self._show_maybes()
         self.plan_arrows()
         for t in net.textboxes:
             if t.submodel == view:
@@ -1413,9 +1510,16 @@ class CanvasScene(QGraphicsScene):
         self.update_scene_rect()
         self.selectionChanged.emit()
 
+    def _show_maybes(self):
+        show = self.ctx.setting("show_maybe", True) is not False
+        for it in self.maybes:
+            it.setVisible(show)
+
     def plan_arrows(self):
         """Work out together how all arrows run (see route.py): beside each other, and around the boxes in between."""
-        arcs = [it for it in self.items() if isinstance(it, ArcItem)]
+        for it in self.maybes:
+            it.update_geometry()
+        arcs = [it for it in self.items() if isinstance(it, ArcItem) and not isinstance(it, MaybeItem)]
         if not self._loading and len(arcs) > 4000:
             for a in arcs:              # in a web this large the arrows keep to the way they had
                 a.update_geometry()
@@ -1442,7 +1546,7 @@ class CanvasScene(QGraphicsScene):
         if not self._loading:
             self.plan_arrows()
         if len(self.ctx.items) <= 150:
-            place_labels([it for it in self.items() if isinstance(it, ArcItem)], list(self.ctx.items.values()))
+            place_labels([it for it in self.items() if isinstance(it, ArcItem) and not isinstance(it, MaybeItem)], list(self.ctx.items.values()))
 
     def update_scene_rect(self):
         r = self.itemsBoundingRect()
@@ -1451,6 +1555,7 @@ class CanvasScene(QGraphicsScene):
         self.setSceneRect(r.adjusted(-1500, -1200, 1500, 1200))
 
     def refresh(self, relayout: bool = False):
+        self._show_maybes()
         for it in self.ctx.items.values():
             if relayout and isinstance(it, NodeItem):
                 it.relayout(arrows=False)
