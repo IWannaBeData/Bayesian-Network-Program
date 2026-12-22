@@ -1602,8 +1602,11 @@ class CanvasView(QGraphicsView):
 
     def mousePressEvent(self, ev):
         left = ev.button() == Qt.MouseButton.LeftButton
-        under = next((i for i in self.items(ev.position().toPoint()) if isinstance(i, (BoxItem, ArcItem, NoteItem))), None)
-        self.pressed.emit(under.key() if isinstance(under, BoxItem) else "")
+        def at_pointer():
+            return next((i for i in self.items(ev.position().toPoint()) if isinstance(i, (BoxItem, ArcItem, NoteItem))), None)
+        under = at_pointer()
+        self.pressed.emit(under.key() if isinstance(under, BoxItem) and ev.button() != Qt.MouseButton.RightButton else "")
+        under = at_pointer()                # a name that was being typed is kept now, and that draws its box anew
         note("press", ev.button().name, type(under).__name__, "pan" if self._pan is not None else "")
         if ev.button() == Qt.MouseButton.RightButton:
             # The menu belongs to what is under the pointer: it is selected here, when the button goes down, so the
@@ -1654,6 +1657,7 @@ class CanvasView(QGraphicsView):
                 ev.accept()
                 return
             self._menu_due = False
+        self.pressed.emit("")               # keep a name that is being typed first: it draws its box anew
         super().contextMenuEvent(ev)
 
     def mouseReleaseEvent(self, ev):

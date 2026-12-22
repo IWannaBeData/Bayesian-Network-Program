@@ -430,3 +430,29 @@ def test_a_field_shows_small_numbers_with_three_figures(gui):
         e.set_value(v)
         assert e.text() == text and e.value() == v
         assert e.fontMetrics().horizontalAdvance(text) + 8 < e.width()
+
+
+@pytest.mark.parametrize("same", [True, False])
+@pytest.mark.parametrize("press", [True, False])
+def test_a_right_click_keeps_the_name_being_typed_and_opens_the_menu(win, monkeypatch, same, press):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QContextMenuEvent
+    from PySide6.QtWidgets import QApplication
+    menus = []
+    win.scene.node_menu.disconnect()
+    win.scene.node_menu.connect(lambda nid, _p: menus.append(nid))
+    first, other = list(win.scene.ctx.items)[:2]
+    win.go_to_node(other)
+    win.rename_inline(first)
+    win._rename_edit.setText("A new name")
+    it = win.scene.ctx.items[first if same else other]
+    at = win.view.mapFromScene(it.sceneBoundingRect().center())
+    vp = win.view.viewport()
+    if press:
+        QTest.mousePress(vp, Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, at)
+    QApplication.sendEvent(vp, QContextMenuEvent(QContextMenuEvent.Reason.Mouse, at, vp.mapToGlobal(at)))
+    QTest.mouseRelease(vp, Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, at)
+    QTest.qWait(400)
+    names = {n.name: n.id for n in win.doc.net.nodes.values()}
+    assert "A new name" in names and win._rename_edit is None
+    assert menus == [names["A new name"] if same else other]
