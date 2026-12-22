@@ -350,6 +350,7 @@ class MainWindow(QMainWindow):
         self.toast.lie_over(self.view)
         self.setCentralWidget(central)
         self.minimap = MiniMap(self.view)
+        self.minimap.toggled.connect(lambda: self.a_minimap.trigger())
         self.palette = CommandPalette(self)
 
         # docks
@@ -963,7 +964,7 @@ class MainWindow(QMainWindow):
         st = settings()
         self.scene.snap = st.value("snap", False, type=bool)
         self.view.show_grid = st.value("grid", True, type=bool)
-        self.minimap.set_enabled(st.value("minimap", True, type=bool))
+        self.minimap.set_enabled(st.value("map_open", False, type=bool))
         net.engine().sample_count = int(net.settings.get("samples", 20000))
         self._sync_toggles()
         self.scene.rebuild()
@@ -1507,7 +1508,7 @@ class MainWindow(QMainWindow):
     def _toggle_minimap(self, on):
         self.minimap.asked = bool(on)
         self.minimap.set_enabled(on)
-        settings().setValue("minimap", on)
+        settings().setValue("map_open", on)
         self.minimap.place()
 
     def calc_settings(self):

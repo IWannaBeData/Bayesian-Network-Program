@@ -311,7 +311,8 @@ def test_the_whole_network_fits_above_the_key(win):
     win.view.fit()
     QTest.qWait(200)
     win.view.fit()
-    top = win.view.legend.geometry().top()
+    top = win.view.viewport().height()
+    assert win.view.legend.geometry().top() >= win.view.viewport().geometry().bottom()
     assert win.view.legend.isVisibleTo(win.view)
     for it in win.scene.ctx.items.values():
         assert win.view.mapFromScene(it.sceneBoundingRect()).boundingRect().bottom() <= top
@@ -323,6 +324,7 @@ def test_on_a_low_canvas_the_key_and_the_map_make_room_until_asked_for(win):
     win.view.set_zoom(2.0)                  # part of the network is out of sight: a case for the map
     QTest.qWait(200)
     key.refresh()
+    win.minimap.set_enabled(True)
     assert key.open and not win.minimap.isHidden()
     win.resize(1500, 900)
     win.dock_bottom.show()
@@ -346,3 +348,38 @@ def test_a_line_through_a_label_is_found():
     r = QRectF(0, 0, 10, 4)
     assert _crosses(r, P(-5, -5), P(15, 9)) and _crosses(r, P(5, -9), P(5, 9)) and _crosses(r, P(1, 1), P(2, 2))
     assert not _crosses(r, P(-5, 5), P(15, 5)) and not _crosses(r, P(-5, 2), P(-1, 2)) and not _crosses(r, P(12, -9), P(12, 9))
+
+
+def test_the_map_opens_from_its_button_where_it_hides_least(win):
+    view, m = win.view, win.minimap
+    view.set_zoom(2.0)
+    QTest.qWait(150)
+    assert m.isHidden() and not m.button.isHidden()                 # closed until asked for
+    assert m.button.geometry().top() >= view.viewport().geometry().bottom()
+    m.button.click()
+    QTest.qWait(100)
+    assert not m.isHidden() and m.button.isChecked() and win.a_minimap.isChecked()
+
+    def hides():
+        g = view.viewport().geometry().topLeft()
+        return sum(view.mapFromScene(i.sceneBoundingRect()).boundingRect().translated(g).intersects(m.geometry())
+                   for i in win.scene.ctx.items.values())
+    best = hides()
+    for corner in ((0, 0), (0, 1), (1, 0), (1, 1)):
+        m._corner = corner
+        m._settle()
+        assert hides() == best
+    m.button.click()
+    assert m.isHidden() and not win.a_minimap.isChecked()
+    view.fit()
+    QTest.qWait(150)
+    assert m.button.isHidden()                                      # nothing is out of sight
+
+
+def test_selecting_does_not_change_the_size_of_the_drawing_area(win):
+    object.__setattr__(win.doc.net.nodes["smoker"], "evidence_type", "Behavior")
+    win.view.legend.refresh()
+    before = win.view.viewport().size()
+    win.go_to_node("smoker")
+    QTest.qWait(250)
+    assert win.view.legend.isVisibleTo(win.view) and win.view.viewport().size() == before

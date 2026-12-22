@@ -342,6 +342,8 @@ QToolButton {{ border: 1px solid transparent; border-radius: 5px; padding: 5px; 
 QToolButton:hover {{ background: {TRACK}; }}
 QToolButton:pressed {{ background: {BORDER}; }}
 QToolButton:checked {{ background: {ACCENT_SOFT}; border-color: {ACCENT}; }}
+QToolButton#mapbutton {{ background: {PANEL}; border-color: {BORDER}; padding: 2px; }}
+QToolButton#mapbutton:checked {{ background: {ACCENT_SOFT}; border-color: {ACCENT}; }}
 QToolBar QToolButton {{ color: {CHROME_WORD}; }}
 QToolBar QToolButton:hover {{ background: {CHROME_HOVER}; }}
 QToolBar QToolButton:pressed, QToolBar QToolButton:checked {{ background: {CHROME_ON}; border-color: transparent; }}

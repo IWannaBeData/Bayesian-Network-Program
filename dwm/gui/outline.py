@@ -6,9 +6,9 @@ import json
 import os
 import time
 
-from PySide6.QtCore import QEvent, QEventLoop, QMimeData, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QEventLoop, QMimeData, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDialog, QHBoxLayout, QLabel, QPushButton, QLineEdit, QListWidget, QStyle, QStyledItemDelegate, QListWidgetItem,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDialog, QHBoxLayout, QLabel, QPushButton, QLineEdit, QListWidget, QStyle, QStyledItemDelegate, QListWidgetItem, QToolButton,
                                QMenu, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from ..core import find as FD
@@ -352,7 +352,10 @@ class _DragList(QListWidget):
 # ------------------------------------------------------------------ minimap
 
 class MiniMap(QWidget):
-    """A small overview in the corner of the canvas. Click or drag to move the view."""
+    """A small overview in a corner of the canvas. Click or drag to move the view.
+
+    It stays closed until its button, beside the key, is pressed: open, it hides a part of the network."""
+    toggled = Signal()
 
     def __init__(self, view):
         super().__init__(view)
@@ -365,8 +368,20 @@ class MiniMap(QWidget):
         self._timer.setSingleShot(True)
         self._timer.setInterval(60)
         self._timer.timeout.connect(self._tick)
-        self.enabled = True
+        self.enabled = False
         self.asked = False              # switched on by hand: then it also shows on a low canvas
+        self._corner = (1, 1)           # right, bottom
+        self.button = QToolButton(view)
+        self.button.setObjectName("mapbutton")
+        self.button.setText("Map")
+        self.button.setCheckable(True)
+        self.button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.button.setToolTip("Overview map: part of the network is out of sight")
+        self.button.setFixedSize(46, 24)
+        self.button.clicked.connect(self.toggled)
+        self.button.hide()
+        self.hide()
         # bound methods, not lambdas: Qt drops these connections by itself when the map is destroyed with its window
         view.horizontalScrollBar().valueChanged.connect(self._kick)
         view.verticalScrollBar().valueChanged.connect(self._kick)
@@ -386,13 +401,36 @@ class MiniMap(QWidget):
     def _tick(self):
         """The map only earns its space when part of the network is out of sight."""
         vp = self.view.viewport().size()
-        room = vp.width() >= 2.5 * self.width() and vp.height() >= 2 * self.height() and \
-            (self.asked or vp.height() >= LOW)          # never cover a small canvas
-        want = self.enabled and room and self._something_hidden()
+        room = vp.width() >= 2.5 * self.width() and vp.height() >= 2 * self.height()
+        useful = room and self._something_hidden()
+        self.button.setChecked(self.enabled)
+        if useful != self.button.isVisibleTo(self.view):
+            self.button.setVisible(useful)
+        g = self.view.viewport().geometry()
+        self.button.move(g.right() - self.button.width() - 12, g.top() + self.view.tall() - self.button.height() - 5)
+        want = self.enabled and useful and (self.asked or self.view.tall() >= LOW)      # never cover a small canvas
+        if want:
+            self._settle()
+            self.update()
         if want != self.isVisibleTo(self.view):
             self.setVisible(want)
-        if want:
-            self.update()
+
+    def _settle(self):
+        """Into the corner where it hides the fewest nodes; it stays where it is unless another one is better."""
+        g = self.view.viewport().geometry()
+        boxes = [self.view.mapFromScene(i.sceneBoundingRect()).boundingRect().translated(g.topLeft()) for i in self._boxes()]
+
+        def place(corner):
+            return QRect(g.right() - self.width() - 12 if corner[0] else g.left() + 12,
+                         g.bottom() - self.height() - 12 if corner[1] else g.top() + 12, self.width(), self.height())
+
+        def hidden(corner):
+            at = place(corner)
+            return sum(at.intersects(b) for b in boxes)
+        if not self.underMouse():               # not away from under a drag
+            order = [self._corner] + [c for c in ((1, 1), (1, 0), (0, 1), (0, 0)) if c != self._corner]
+            self._corner = min(order, key=hidden)
+        self.move(place(self._corner).topLeft())
 
     def _something_hidden(self) -> bool:
         vis = self.view.mapToScene(self.view.viewport().rect()).boundingRect()
@@ -402,8 +440,6 @@ class MiniMap(QWidget):
         return False
 
     def place(self):
-        vp = self.view.viewport().geometry()
-        self.move(vp.right() - self.width() - 12, vp.bottom() - self.height() - 12)
         self._tick()
 
     def _boxes(self):

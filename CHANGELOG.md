@@ -47,6 +47,9 @@ Fixed
 - The number on a closed study card could be cut off at the right edge.
 - Files saved by 1.3 and earlier did not tell missing numbers from even ones. Nodes that hold only even numbers open as
   not known, with a notice; "50/50 is right" sets that straight.
+- The key lies under the network, no longer over it. The overview map opens from the Map button beside the key, in the
+  corner where it hides the fewest nodes.
+- No arrow runs through the label of another one: a label without a free spot shows when its arrow is pointed at.
 
 ## 1.3.0 (22 December 2026)
 

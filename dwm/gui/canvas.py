@@ -1484,7 +1484,21 @@ class CanvasView(QGraphicsView):
         self._menu_clicked = False          # a right button has been pressed here at all (tests send bare menu requests)
         self.hint = ""
         self.show_grid = True
+        self._strip = 0
         self.legend = S.Legend(self)
+
+    def strip(self) -> int:
+        """Height of the band under the drawing area, where the key lies: it never covers a node there."""
+        return self._strip
+
+    def set_strip(self, height: int):
+        if height != self._strip:
+            self._strip = height
+            self.setViewportMargins(0, 0, 0, height)
+
+    def tall(self) -> int:
+        """The height of the drawing area together with the band under it."""
+        return self.viewport().height() + self._strip
 
     def zoom(self) -> float:
         return self.transform().m11()
@@ -1510,10 +1524,7 @@ class CanvasView(QGraphicsView):
         for i in items:
             r = r.united(i.sceneBoundingRect())
         r = r.adjusted(-40, -40, 40, 40)
-        self.legend.refresh()                   # the key lies along the bottom: keep the network above it
-        low, tall = self.legend.taken(), self.viewport().height()
-        if low and tall > 2 * low:
-            r.setBottom(r.bottom() + r.height() * low / (tall - low))
+        self.legend.refresh()                   # it settles how high the drawing area is
         self.fitInView(r, Qt.AspectRatioMode.KeepAspectRatio)
         if self.zoom() > 1.25:
             self.set_zoom(1.25)

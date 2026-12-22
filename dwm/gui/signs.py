@@ -166,7 +166,7 @@ class Legend(QWidget):
 
     @property
     def low(self) -> bool:
-        return self.view.viewport().height() < LOW
+        return self.view.tall() < LOW
 
     @property
     def open(self) -> bool:
@@ -216,11 +216,11 @@ class Legend(QWidget):
             rows += [("down", "Leads to")] if ctx.trace[1] else []
         return rows
 
-    def _flow(self, width: float) -> tuple[list, int, int]:
+    def _flow(self, rows: list, width: float) -> tuple[list, int, int]:
         """The rows side by side along the bottom, in as many lines as it takes. -> places, width, height"""
         fm = QFontMetricsF(T.font(8.5))
         x, y, places, wide = 9.0, 6.0, [], 0.0
-        for _kind, text in self.rows:
+        for _kind, text in rows:
             w = 23 + fm.horizontalAdvance(text) + 14
             if places and x + w > width:
                 x, y = 9.0, y + 21
@@ -229,24 +229,28 @@ class Legend(QWidget):
             wide = max(wide, x)
         return places, int(wide), int(y + 24)
 
-    def taken(self) -> int:
-        """How much of the bottom of the canvas the key covers."""
-        return self.height() + 14 if self.open and not self.isHidden() else 0
-
     def refresh(self):
         rows = self.in_use()
         vp = self.view.viewport().geometry()
         new = rows != self.rows
         self.rows = rows
-        places, w, h = self._flow(min(900, vp.width() - 226))       # the overview map has the right corner
+        width = min(1100, vp.width() - 90)                          # the button of the overview map has the right corner
+        places, w, h = self._flow(rows, width)
+        # room for what a selection adds, so that the drawing area does not change under a click
+        full = [r for r in rows if r[0] not in ("up", "down")] + [("up", "Relies on"), ("down", "Leads to")]
+        high = max(h, self._flow(full, width)[2])
         if not self.open:
-            w, h = 46, 24
+            w, h, high = 46, 24, 24
         self._places = places
-        show = bool(rows) and vp.width() > 420 and vp.height() > 3 * h
+        tall = self.view.tall()
+        fits = vp.width() > 420 and tall > 3 * high
+        show = bool(rows) and fits
+        self.view.set_strip(high + 10 if fits else 0)
+        vp = self.view.viewport().geometry()
         if new or self.width() != w or self.height() != h:
             self.setFixedSize(max(1, w), h)
             self.update()
-        self.move(vp.left() + 12, vp.bottom() - h - 10)
+        self.move(vp.left() + 12, vp.top() + tall - h - 5)
         if show != self.isVisibleTo(self.view):
             self.setVisible(show)
 
