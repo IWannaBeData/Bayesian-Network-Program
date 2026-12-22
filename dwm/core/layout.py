@@ -10,6 +10,7 @@ from .model import Network
 WIDE = 178.0            # an ordinary box
 COLUMN = 294.0          # from one column to the next: room for the arrow, its corner and its label
 ROW = 110.0             # from one box with two states to the one below it
+GROUP_LIMIT = 1500      # a bigger web is not grouped by type
 
 
 def auto_layout(net: Network, ids=None, dx: float = COLUMN, dy: float = ROW, origin=(100.0, 80.0),
@@ -270,18 +271,8 @@ def _settle(want: list, room: list) -> list:
     return [v + d for v, d in zip(out, shift)]
 
 
-def _layers(net, members, parents, dx, dy, origin, sizes=None):
-
-    def title(i):
-        return (net.submodels[i[1:]].name if i.startswith("@") else net.nodes[i].name).lower()
-
-    def place(i, x, y):
-        box = net.submodels[i[1:]] if i.startswith("@") else net.nodes[i]
-        box.x, box.y = x, y
-    children = {i: [] for i in members}
-    for i in members:
-        for p in parents[i]:
-            children[p].append(i)
+def _depths(members, parents, children) -> dict:
+    """The column of each box: one further than the last of its parents, and next to its first child."""
     layer = {}
 
     def depth(i, stack=()):
@@ -306,6 +297,22 @@ def _layers(net, members, parents, dx, dy, origin, sizes=None):
     for i in sorted(members, key=lambda k: -layer[k]):
         if children[i]:
             layer[i] = max(layer[i], min(layer[c] for c in children[i]) - 1)
+    return layer
+
+
+def _layers(net, members, parents, dx, dy, origin, sizes=None):
+
+    def title(i):
+        return (net.submodels[i[1:]].name if i.startswith("@") else net.nodes[i].name).lower()
+
+    def place(i, x, y):
+        box = net.submodels[i[1:]] if i.startswith("@") else net.nodes[i]
+        box.x, box.y = x, y
+    children = {i: [] for i in members}
+    for i in members:
+        for p in parents[i]:
+            children[p].append(i)
+    layer = _depths(members, parents, children)
     rows = {}
     for i in members:
         rows.setdefault(layer[i], []).append(i)
@@ -363,6 +370,95 @@ def _layers(net, members, parents, dx, dy, origin, sizes=None):
         before = wide
         for i in col:
             place(i, round(x, 1), round(origin[1] + at[i] - top, 1))
+
+
+def by_type(net: Network, ids, kind_of, place, origin=(100.0, 80.0), sizes: dict | None = None, dx: float = COLUMN, dy: float = ROW):
+    """Columns with the boxes of one type together: causes on the left as always, and within a column the types one below
+    the other in the order of `place`, with room for a name above each. `kind_of(id)` is the type of a box."""
+    members = list(dict.fromkeys(ids))
+    if not members:
+        return
+
+    def box(i):
+        return net.submodels[i[1:]] if i.startswith("@") else net.nodes[i]
+    parents = _with_reference(net, members, _item_edges(net, members))
+    children = {i: [] for i in members}
+    for i in members:
+        for p in parents[i]:
+            children[p].append(i)
+    layer = _depths(members, parents, children)
+    tall = {i: _tall(net, i, sizes) for i in members}
+    wide = max([WIDE] + [float(sizes[i][0]) for i in members if sizes and i in sizes])
+    air, head, side = dy - 71.0, 46.0, wide + 40.0
+    rows: dict[int, dict] = {}
+    for i in members:
+        rows.setdefault(layer[i], {}).setdefault(kind_of(i), []).append(i)
+
+    def stack(block):
+        return sum(tall[i] + air for i in block) - air
+    total = {d: sum(stack(g) + head for g in groups.values()) for d, groups in rows.items()}
+    most = max(8 * dy, (sum(total.values()) * 0.62 * dx) ** 0.5)     # about as high as a window is for its width
+    x = origin[0]
+    for d in sorted(rows):
+        lanes, height = [[]], 0.0                       # side by side, each a list of (blocks next to each other)
+        for t in sorted(rows[d], key=place):
+            group = sorted(rows[d][t], key=lambda i: box(i).name.lower())
+            parts = max(1, math.ceil(stack(group) / most))
+            per = math.ceil(len(group) / parts)
+            block = [group[k:k + per] for k in range(0, len(group), per)]
+            h = max(stack(b) for b in block) + head
+            if lanes[-1] and height + h > most * 1.12:
+                lanes.append([])
+                height = 0.0
+            lanes[-1].append((block, h))
+            height += h
+        for lane in lanes:
+            y = -sum(h for _b, h in lane) / 2
+            for block, h in lane:
+                for k, part in enumerate(block):
+                    at = y + head
+                    for i in part:
+                        box(i).x, box(i).y = round(x + k * side, 1), round(at + tall[i] / 2, 1)
+                        at += tall[i] + air
+                y += h
+            x += (max(len(b) for b, _h in lane) - 1) * side + wide + 60.0
+        x += dx - wide - 60.0 + 26.0                    # room for the arrows between this column and the next
+    top = min(box(i).y - tall[i] / 2 for i in members)
+    for i in members:
+        box(i).y = round(box(i).y - top + origin[1], 1)
+
+
+def clusters(net: Network, at: dict, kinds: dict) -> list[tuple[str, list]]:
+    """Boxes of one type that stand together. `at` gives (x, y, height). Boxes joined by an arrow are never in one group:
+    a cause and what follows from it stay apart. -> (type, ids)"""
+    by: dict[str, list] = {}
+    for i, t in kinds.items():
+        if t:
+            by.setdefault(t, []).append(i)
+    joined = {(a.parent, a.child) for a in net.arcs.values() if not a.maybe}
+    out = []
+    for t, ids in by.items():
+        ids.sort(key=lambda i: (at[i][0], at[i][1]))
+        up = {i: i for i in ids}
+
+        def root(i):
+            while up[i] != i:
+                up[i] = up[up[i]]
+                i = up[i]
+            return i
+        for k, i in enumerate(ids):
+            for j in ids[k + 1:]:
+                if at[j][0] - at[i][0] > COLUMN - 20:
+                    break
+                near = (abs(at[i][0] - at[j][0]) < WIDE and abs(at[i][1] - at[j][1]) < (at[i][2] + at[j][2]) / 2 + ROW * 0.8
+                        or abs(at[i][1] - at[j][1]) < ROW * 0.7)
+                if near and (i, j) not in joined and (j, i) not in joined:
+                    up[root(j)] = root(i)
+        groups: dict = {}
+        for i in ids:
+            groups.setdefault(root(i), []).append(i)
+        out += [(t, g) for g in groups.values()]
+    return out
 
 
 def spring_layout(ids: list[str], edges: list[tuple], dx: float = 230.0, dy: float = 130.0, origin=(120.0, 100.0),

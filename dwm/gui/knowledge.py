@@ -13,7 +13,8 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QGridLayout, QHBoxLayout, Q
 from ..core import agree as AG
 from ..core import definitions as D
 from ..core import gaps as G
-from ..core.model import CHANCE, DEF_EXPR, EVIDENCE_TYPES
+from ..core import medical as MD
+from ..core.model import CHANCE, DEF_EXPR, GENERAL_TYPES
 from . import theme as T
 from .charts import pct
 from .panels import Panel, make_table
@@ -533,10 +534,8 @@ class TypePicker(QComboBox):
         self.doc, self.resolver = doc, resolver
         self.setEditable(True)
         self.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self.addItems(EVIDENCE_TYPES)
-        self.lineEdit().setPlaceholderText("Evidence type")
-        self.setToolTip("What kind of thing this is: a cause, a sign, a test, an outcome…\n"
-                        "Pick one or type your own. The Outline can show one type at a time.")
+        self._medical = None
+        self.setToolTip("What kind of thing this is. Pick one or type your own. The Outline groups the nodes by it.")
         self.lineEdit().editingFinished.connect(self._set)
         self.activated.connect(lambda _i: self._set())
         self.refresh()
@@ -547,14 +546,26 @@ class TypePicker(QComboBox):
     def _set(self):
         h = self.resolver()
         text = self.currentText().strip()
-        if h is not None and h.evidence_type != text:
+        if h is None or text == MD.kind(h, bool(self._medical)):
+            return
+        if self._medical:
+            h.diagnostic_type = MD.clean(text)      # empty: worked out again from what else is known of the node
+        else:
             h.evidence_type = text
-            self.doc.commit("Set evidence type", "info")
+        self.doc.commit("Set type", "info")
 
     def refresh(self):
         h = self.resolver()
+        medical = MD.is_on(self.doc.net)
+        if medical != self._medical:
+            self._medical = medical
+            self.clear()
+            self.addItems(["", *MD.TYPES] if medical else GENERAL_TYPES)
+            for i, tip in enumerate(MD.TYPES.values() if medical else (), 1):
+                self.setItemData(i, tip, Qt.ItemDataRole.ToolTipRole)
+            self.lineEdit().setPlaceholderText("Type")
         if h is not None and not self.lineEdit().hasFocus():
-            self.setCurrentText(h.evidence_type)
+            self.setCurrentText(MD.kind(h, medical))
 
 
 # ------------------------------------------------------------------ the list of gaps

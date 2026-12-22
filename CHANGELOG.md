@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.6.0 (22 December 2026)
+
+Medical mode
+
+- View > Medical mode, or a click on the mode at the bottom of the window, sorts the nodes the way a visit note is laid
+  out: Demographics, Signs, Symptoms, Vital signs, Lab work, Imaging and other tests, Medications, Allergies,
+  Immunizations, Medical history, Procedures, Family history, Social history, Risk scores, Diagnoses, Complications,
+  Outcomes. The type is worked out from the evidence type and the name until you pick one. No number changes.
+- Import and Export to Excel show the switch, and how many nodes each type gets. In the workbook the type is the new
+  column "Diagnostic type". A workbook that has it opens in medical mode.
+- Without medical mode the list of types is general: cause, condition, measurement, action…
+
+Grouped by type
+
+- The Outline lists the nodes under their types. A click on a type folds it.
+- Network > Group by type puts the nodes of one type together on the canvas, in a light frame with a name. A medical
+  workbook that comes from elsewhere opens this way.
+
+More room
+
+- The side panels start narrower and can be dragged much narrower. The strips beside the canvas fold them away.
+
 ## 1.5.2 (22 December 2026)
 
 - Build a regression has a graph: the curve moves while the numbers are typed. Data points with error bars can be typed,

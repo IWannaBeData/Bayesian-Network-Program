@@ -30,6 +30,7 @@ from ..core import definitions as D
 from ..core import flow as F
 from ..core import gaps as G
 from ..core import measures as M
+from ..core import medical as MD
 from ..core import ranking as R
 from ..core.model import (CHANCE, DECISION, DEF_EFFECTS, DEF_EXPR, DEF_NOISY, DEF_TABLE, RELATIONS, STATUSES, UTILITY,
                           PDF_FOLDERS, Attachment, Case, ModelError, Network, Source, TextBox, file_type, slugify, unique_id)
@@ -59,6 +60,7 @@ NODE_COLS = [
     ("code", "Code", 12, ("icd 10", "icd10", "classification code")),
     ("target", "Target", 9, ()),
     ("evidence_type", "Evidence type", 18, ("type of evidence", "node category")),
+    ("diagnostic_type", "Diagnostic type", 22, ("medical type", "information type", "section of the note")),
     ("basis", "Baseline status", 14, ("number status", "numbers status")),
     ("basis_from", "Baseline from", 14, ("number from",)),
     ("basis_note", "Baseline population", 26, ()),
@@ -521,6 +523,8 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
     file_of: dict[str, str] = {}             # attachment uid -> name written in the workbook
     to_write: list[tuple[str, bytes]] = []
     nref = _node_refs(net)
+    medical = MD.is_on(net)
+    node_cols = NODE_COLS if medical else [c for c in NODE_COLS if c[0] != "diagnostic_type"]
 
     def take(holder, where: dict):
         for a in holder.attachments:
@@ -589,6 +593,8 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
             d["baseline"] = _n(n.table[0]) if n.n == 2 else "; ".join(str(_n(v)) for v in n.table)
         for k, v in n.custom.items():
             d[("custom", k)] = v
+        if medical:
+            d["diagnostic_type"] = MD.kind(n, True)
         node_rows.append(d)
 
     # ---- connections
@@ -742,8 +748,8 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
     sheets = [
         {"name": "Read me", "rows": readme, "header": False, "widths": [118]},
         {"name": "Network", "rows": net_rows, "widths": [22, 90], "wrap": [1]},
-        _sheet("Nodes", NODE_COLS, node_rows, node_custom, ("description", "notes", "equation"),
-               {"kind": [CHANCE, DECISION, UTILITY], "defined": list(DEFINED_LABEL.values()), "scale": ["yes", "no"],
+        _sheet("Nodes", node_cols, node_rows, node_custom, ("description", "notes", "equation"),
+               {"diagnostic_type": list(MD.TYPES), "kind": [CHANCE, DECISION, UTILITY], "defined": list(DEFINED_LABEL.values()), "scale": ["yes", "no"],
                 "target": ["yes", "no"], "status": [s for s in STATUSES if s], "time": ["every step"]}),
         _sheet("Connections", CONN_COLS, conn_rows, arc_custom, ("description", "notes"),
                {"used": ["yes", "no"], "relation": [r for r in RELATIONS if r], "status": [s for s in STATUSES if s],
@@ -1002,6 +1008,7 @@ def load(path: str) -> Network:
             d = _norm(t.get(row, "defined"))
             defined[n.id] = next((k for k, words in DEFINED_WORDS.items() if d in words), DEF_TABLE) if d else ""
             _read_standing(n, t, row)
+            n.diagnostic_type = MD.clean(t.get(row, "diagnostic_type"))
             n.unit, n.studied_range = t.get(row, "unit"), t.get(row, "studied_range")
             if t.get(row, "reference"):
                 i = _state_of(n, t.get(row, "reference"))

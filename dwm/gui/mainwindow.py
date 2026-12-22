@@ -19,6 +19,7 @@ from ..core import flow as F
 from ..core import gaps as G
 from ..core import layout as LY
 from ..core import linknumbers as K
+from ..core import medical as MD
 from ..core import ranking as RK
 from ..core.model import CHANCE, DECISION, UTILITY, ModelError, Network, TextBox
 from ..io import code as CODE
@@ -34,6 +35,7 @@ from .extras import ReportDialog, add_test_dialog
 from ..core.merge import extract_network, merge_network
 from .guide import GuidePanel
 from .infotabs import SOURCE_MIME, file_sources
+from .mode import ask_mode
 from .links import ManyParentsDialog, TwoWayDialog, wants_guard
 from .timeview import TimeDialog, add_later_copy, toggle_changes
 from ..core import timesteps as TS
@@ -47,6 +49,9 @@ from .widgets import HelpButton, natural_key, ask_text, bus, button, confirm, in
 from ..core.model import Source
 
 WINDOWS: list = []
+LEFT_WIDE, RIGHT_WIDE = 205, 330          # the side panels at the start
+LEFT_LEAST, RIGHT_LEAST = 120, 260        # and as narrow as they can be dragged
+MODE_TIP = "Medical mode sorts the nodes the way a visit note is laid out: demographics, signs, lab work, medications…"
 ARRANGE = (
     ("left", "Line up left edges", "Move the selected boxes so their left edges are in one line"),
     ("hcenter", "Line up in a column", "Put the selected boxes one above the other, centered"),
@@ -315,6 +320,21 @@ def _pc(x: float) -> str:
     return f"{v:.0f}%" if v >= 10 else (f"{v:.1f}%".replace(".0%", "%") if v >= 0.1 else f"{v:.2g}%")
 
 
+def group_by_type(net, ids, origin=(120.0, 90.0), sizes=None):
+    medical = MD.is_on(net)
+    LY.by_type(net, ids, lambda i: "" if i.startswith("@") else MD.kind(net.nodes[i], medical), MD.place, origin, sizes)
+
+
+def group_when_new(net):
+    """A workbook that this program never had open comes in grouped by type when it is a medical one. One that was
+    saved from here, or that has sections, keeps its places."""
+    if "roomy" in net.settings or "by_type" in net.settings or net.submodels or not MD.is_on(net):
+        return
+    if 3 <= len(net.nodes) <= 400:
+        net.settings["by_type"] = net.settings["roomy"] = True
+        group_by_type(net, list(net.nodes))
+
+
 class MainWindow(QMainWindow):
     def __init__(self, net: Network | None = None, path: str | None = None):
         super().__init__()
@@ -344,7 +364,15 @@ class MainWindow(QMainWindow):
         cl.setContentsMargins(0, 0, 0, 0)
         cl.setSpacing(0)
         cl.addWidget(self.crumb)
-        cl.addWidget(self.view, 1)
+        middle = QHBoxLayout()
+        middle.setContentsMargins(0, 0, 0, 0)
+        middle.setSpacing(0)
+        self.fold_left = self._fold_button("list on the left", lambda: self.fold_panel("left"))
+        self.fold_right = self._fold_button("panel on the right", lambda: self.fold_panel("right"))
+        middle.addWidget(self.fold_left)
+        middle.addWidget(self.view, 1)
+        middle.addWidget(self.fold_right)
+        cl.addLayout(middle, 1)
         self.toast = Toast(central)
         self.toast.lie_over(self.view)
         self.setCentralWidget(central)
@@ -359,11 +387,11 @@ class MainWindow(QMainWindow):
         left_tabs.setDocumentMode(True)
         left_tabs.addTab(self.outline, "Outline")
         left_tabs.addTab(self.library, "Saved nodes")
-        left_tabs.setMinimumWidth(236)
+        left_tabs.setMinimumWidth(LEFT_LEAST)
         self._left_tabs = left_tabs
         self.dock_left = self._dock("Outline", left_tabs, Qt.DockWidgetArea.LeftDockWidgetArea)
         self.inspector = Inspector(self.doc)
-        self.inspector.setMinimumWidth(404)
+        self.inspector.setMinimumWidth(RIGHT_LEAST)
         self.dock_insp = self._dock("Inspector", self.inspector, Qt.DockWidgetArea.RightDockWidgetArea)
         self.guide = GuidePanel()
         self.dock_guide = self._dock("Guide", self.guide, Qt.DockWidgetArea.RightDockWidgetArea)
@@ -390,7 +418,7 @@ class MainWindow(QMainWindow):
             w.select_node.connect(self.go_to_node)
         self.gaps.open_arc.connect(self.go_to_arc)
         self.dock_bottom = self._dock("Analysis", self.bottom, Qt.DockWidgetArea.BottomDockWidgetArea)
-        self.resizeDocks([self.dock_left, self.dock_insp], [250, 420], Qt.Orientation.Horizontal)
+        self.resizeDocks([self.dock_left, self.dock_insp], [LEFT_WIDE, RIGHT_WIDE], Qt.Orientation.Horizontal)
         self.resizeDocks([self.dock_bottom], [310], Qt.Orientation.Vertical)
         self.dock_bottom.hide()             # opened when asked for: by its button, or by anything that shows a result there
 
@@ -456,6 +484,9 @@ class MainWindow(QMainWindow):
         self._autosave.setInterval(120_000)
         self._autosave.timeout.connect(self.autosave)
         self._autosave.start()
+        for dock in (self.dock_left, self.dock_insp, self.dock_guide):
+            dock.visibilityChanged.connect(lambda _on: self._fold_signs())
+        self._fold_signs()
         self._loaded()
         self._title()
         self._calc_changed()          # menu entries for a running calculation start in their true state
@@ -463,7 +494,7 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, self._taskbar_identity)
 
     # ------------------------------------------------------------------ window layout between sessions
-    LAYOUT_VERSION = 4          # 4: the Analysis panel starts closed
+    LAYOUT_VERSION = 5          # 4: the Analysis panel starts closed, 5: narrower side panels
 
     def _restore_layout(self):
         """Put the panels back where they were last time. The first window decides; later ones copy it."""
@@ -488,6 +519,36 @@ class MainWindow(QMainWindow):
     def has_saved_layout(self) -> bool:
         st = settings()
         return int(st.value("layout_version", 0) or 0) == self.LAYOUT_VERSION and st.value("geometry") is not None
+
+    # ------------------------------------------------------------------ folding the side panels away
+    def _fold_button(self, what: str, slot) -> QToolButton:
+        b = QToolButton()
+        b.setFixedWidth(15)
+        b.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
+        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        b.setCursor(Qt.CursorShape.PointingHandCursor)
+        b.setToolTip(f"Fold away or bring back the {what}")
+        b.setAccessibleName(f"Fold the {what}")
+        b.setStyleSheet(f"QToolButton {{ border: none; border-radius: 0; padding: 0; background: {T.CANVAS}; color: {T.TEXT_2}; font-size: 15px; }}"
+                        f"QToolButton:hover {{ background: {T.ROW_HOVER}; color: {T.ACCENT}; }}")
+        b.clicked.connect(slot)
+        return b
+
+    def _side_open(self, side: str) -> bool:
+        docks = (self.dock_left,) if side == "left" else (self.dock_insp, self.dock_guide)
+        return any(d.toggleViewAction().isChecked() and not d.isFloating() for d in docks)
+
+    def fold_panel(self, side: str):
+        on = not self._side_open(side)
+        for d in (self.dock_left,) if side == "left" else (self.dock_guide, self.dock_insp):
+            d.setVisible(on)
+        if on and side == "right":
+            self.dock_insp.raise_()
+        self._fold_signs()
+
+    def _fold_signs(self):
+        self.fold_left.setText("‹" if self._side_open("left") else "›")
+        self.fold_right.setText("›" if self._side_open("right") else "‹")
 
     # ------------------------------------------------------------------ construction helpers
     def _dock(self, title, widget, area):
@@ -580,6 +641,9 @@ class MainWindow(QMainWindow):
         self.a_labels = A_("Arrow labels", lambda on: self.set_setting("show_labels", on), None, None, True,
                            "Show each arrow's label (by default the reported measure of its first source)", "View")
         self.a_unsourced = A_("Dash arrows without a source", lambda on: self.set_setting("dash_unsourced", on), None, None, True, menu_path="View")
+        self.a_medical = A_("Medical mode", self.set_medical, None, None, True, MODE_TIP, "View")
+        self.a_by_type = A_("Group by type", self.set_by_type, None, None, True,
+                            "Put the nodes of one type together, each group with a frame and a name", "Network")
         self.a_maybe = A_("Maybe-connected lines", lambda on: self.set_setting("show_maybe", on), None, None, True,
                           "Show the pale bands between nodes that may be connected. They never change a number.", "View")
         self.a_link_maybe = A_("Mark as maybe connected", self.link_maybe, None, None,
@@ -724,7 +788,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addActions([self.a_save, self.a_save_as, self.a_snapshot])
         m.addSeparator()
-        imp = m.addAction("Import…", self.open_dialog)
+        imp = m.addAction("Import…", self.import_dialog)
         imp.setToolTip("Excel workbook (.xlsx), GeNIe (.xdsl), Hugin (.net), BIF, XMLBIF, Netica (.dne)")
         self._commands.append(("Import from Excel or another program", imp))
         m.addAction(self.a_merge)
@@ -766,6 +830,8 @@ class MainWindow(QMainWindow):
         m.addAction(self.a_link_maybe)
 
         m = mb.addMenu("&View")
+        m.addAction(self.a_medical)
+        m.addSeparator()
         sm = m.addMenu("Show nodes as")
         sm.addActions(self.displays.actions())
         cm = m.addMenu("Color nodes by")
@@ -791,7 +857,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addActions([self.a_target, self.a_watch, self.a_clear_ev])
         m.addSeparator()
-        m.addActions([self.a_group, self.a_ungroup, self.a_layout])
+        m.addActions([self.a_group, self.a_ungroup, self.a_layout, self.a_by_type])
         self.arrange_menu = m.addMenu("Arrange")
         self._fill_arrange(self.arrange_menu)
         m.addSeparator()
@@ -899,7 +965,7 @@ class MainWindow(QMainWindow):
 
     def _fit_to_width(self):
         """A narrow window keeps every button: the words beside the icons go (they stay as tool tips), the search
-        box shrinks to its icon and the side panels may be made narrower."""
+        box shrinks to its icon."""
         if not hasattr(self, "_roomy"):
             return
         w = self.width()
@@ -911,9 +977,6 @@ class MainWindow(QMainWindow):
                 b.setToolButtonStyle(style)
             self._search_button.setToolButtonStyle(style)
             self._search_button.setMinimumWidth(190 if roomy else 0)
-        small = w < 1000
-        self._left_tabs.setMinimumWidth(170 if small else 236)
-        self.inspector.setMinimumWidth(320 if small else 404)
 
     def _build_status(self):
         sb = self.statusBar()
@@ -923,6 +986,7 @@ class MainWindow(QMainWindow):
         self.method_btn = HelpButton("method")
         self.pe_label = QLabel()
         self.zoom_label = QLabel("100%")
+        self.mode_label = link("", lambda: self.set_medical(not MD.is_on(self.doc.net)), MODE_TIP + "\nClick to switch.")
         self.calc_bar = QProgressBar()
         self.calc_bar.setFixedWidth(150)
         self.calc_bar.setFixedHeight(14)
@@ -933,7 +997,7 @@ class MainWindow(QMainWindow):
         for w in (self.calc_label, self.calc_bar, self.calc_pause, self.calc_stop):
             sb.addPermanentWidget(w)
             w.hide()
-        for w in (self.pe_label, self.count_label, self.method_label, self.method_btn, self.zoom_label):
+        for w in (self.mode_label, self.pe_label, self.count_label, self.method_label, self.method_btn, self.zoom_label):
             if isinstance(w, QLabel):
                 w.setStyleSheet(f"color: {T.TEXT_2}; padding: 0 8px;")
             sb.addPermanentWidget(w)
@@ -975,7 +1039,9 @@ class MainWindow(QMainWindow):
 
     def _sync_toggles(self):
         s = self.doc.net.settings
-        pairs = [(self.a_strength, bool(s.get("show_strength", False))), (self.a_labels, bool(s.get("show_labels", True))),
+        medical = MD.is_on(self.doc.net)
+        self.mode_label.setText("Medical mode" if medical else "General mode")
+        pairs = [(self.a_medical, medical), (self.a_by_type, bool(s.get("by_type", False))), (self.a_strength, bool(s.get("show_strength", False))), (self.a_labels, bool(s.get("show_labels", True))),
                  (self.a_maybe, s.get("show_maybe", True) is not False),
                  (self.a_unsourced, bool(s.get("dash_unsourced", False))), (self.a_bands, bool(self.doc.show_bands)),
                  (self.a_grid, self.view.show_grid), (self.a_snap, self.scene.snap), (self.a_minimap, self.minimap.enabled)]
@@ -1451,7 +1517,7 @@ class MainWindow(QMainWindow):
             dock.setVisible(dock is not self.dock_bottom)
         self.tabifyDockWidget(self.dock_insp, self.dock_guide)
         self.dock_insp.raise_()
-        self.resizeDocks([self.dock_left, self.dock_insp], [250, 420], Qt.Orientation.Horizontal)
+        self.resizeDocks([self.dock_left, self.dock_insp], [LEFT_WIDE, RIGHT_WIDE], Qt.Orientation.Horizontal)
         self.resizeDocks([self.dock_bottom], [310], Qt.Orientation.Vertical)
 
     # ------------------------------------------------------------------ tools and settings
@@ -1476,6 +1542,41 @@ class MainWindow(QMainWindow):
         net.settings[key] = value
         self.doc.commit("Change view", "look", origin="view-setting")
         self.scene.refresh(relayout=True)
+
+    def set_medical(self, on: bool):
+        """Sort the nodes the way a visit note is laid out, or by their general types. The numbers stay as they are."""
+        net = self.doc.net
+        settings().setValue("medical", "1" if on else "0")
+        if MD.is_on(net) != bool(on):
+            net.settings["medical"] = bool(on)
+            if net.settings.get("by_type"):
+                self._place_by_type()
+            self.doc.commit("Medical mode" if on else "General mode", "all" if net.settings.get("by_type") else "info")
+            self.say("Medical mode: the nodes are sorted the way a visit note is laid out." if on else
+                     "General mode: the nodes are sorted by their general types.")
+        self._sync_toggles()
+
+    def set_by_type(self, on: bool):
+        net = self.doc.net
+        if bool(net.settings.get("by_type")) == bool(on):
+            return
+        if on and len(net.nodes) > LY.GROUP_LIMIT:
+            self.say(f"Grouping by type works for networks of up to {LY.GROUP_LIMIT:,} nodes.")
+            self._sync_toggles()
+            return
+        net.settings["by_type"] = bool(on)
+        self.tidy()
+
+    def _place_by_type(self, ids=None, origin=(120.0, 90.0)):
+        net, view = self.doc.net, self.scene.ctx.submodel
+        if ids is None:
+            ids = [n.id for n in net.nodes.values() if n.submodel == view] + ["@" + s.id for s in net.submodels.values() if s.parent == view]
+        sizes = {}
+        for i in ids:
+            it = self.scene.node_item(i)
+            if it is not None:
+                sizes[i] = (it.size().width(), it.size().height())
+        group_by_type(net, ids, origin, sizes)
 
     def toggle_bands(self, on):
         self.doc.set_show_bands(on)
@@ -1946,6 +2047,13 @@ class MainWindow(QMainWindow):
             ids = [n.id for n in net.nodes.values() if n.submodel == view] + \
                   ["@" + s.id for s in net.submodels.values() if s.parent == view]
         if not ids:
+            if net.settings.get("by_type") is not None:
+                self.doc.commit("Group by type", "look")
+            return
+        if net.settings.get("by_type") and not chosen and len(ids) <= LY.GROUP_LIMIT:
+            self._place_by_type(ids)
+            self.doc.commit("Group by type", "structure")
+            self.view.fit()
             return
 
         def box(i):
@@ -2551,14 +2659,16 @@ class MainWindow(QMainWindow):
         self._show_beside(w)
         return w
 
-    def open_dialog(self):
-        st = settings()
+    def import_dialog(self):
+        self.open_dialog("Import a network", ask=True)
+
+    def open_dialog(self, title: str = "Open a network", ask: bool = False):
         filt = ("Networks and workbooks (*.dwm *.xlsx *.xlsm *.csv *.xdsl *.net *.bif *.xml *.xmlbif *.dne *.json);;"
                 f"{APP_NAME} files (*.dwm);;Excel workbook or CSV table (*.xlsx *.xlsm *.csv *.tsv);;"
                 "GeNIe (*.xdsl);;Hugin (*.net);;BIF (*.bif);;XMLBIF (*.xml *.xmlbif);;Netica (*.dne);;All files (*)")
-        path, _ = QFileDialog.getOpenFileName(self, "Open a network", start_folder("last_dir"), filt)
+        path, _ = QFileDialog.getOpenFileName(self, title, start_folder("last_dir"), filt)
         if path:
-            self.open_path(path)
+            self.open_path(path, ask)
 
     def _load_any(self, path: str):
         """A network from any file the program reads. None when the file is a table with no network in it."""
@@ -2573,7 +2683,9 @@ class MainWindow(QMainWindow):
             raise ModelError("The file could not be read as a workbook or a table.")
         return IO.load(path)
 
-    def open_path(self, path: str):
+    def open_path(self, path: str, ask: bool = False):
+        """Open a network file, or turn a workbook into a network. With `ask`, a workbook is first shown with the
+        switch for medical mode."""
         for w in WINDOWS:
             if w.doc.path and os.path.abspath(w.doc.path) == os.path.abspath(path):
                 w.raise_()
@@ -2601,6 +2713,14 @@ class MainWindow(QMainWindow):
             self.evidence_library(net)
             return self
         native = path.lower().endswith(".dwm")
+        if ask and path.lower().endswith(TABLE_EXTS):
+            medical = ask_mode(net, f"Import {name}", "Import", self)
+            if medical is None:
+                return None
+            net.settings["medical"] = medical
+            st.setValue("medical", "1" if medical else "0")
+        if not native:
+            group_when_new(net)
         w = self.open_network(net, path if native else None)
         if native:
             w._add_recent(path)
@@ -2732,14 +2852,23 @@ class MainWindow(QMainWindow):
 
     def export_format(self, ext: str):
         label = IO.FORMATS.get(ext, (ext,))[0]
+        net = self.doc.net
+        medical = was = net.settings.get("medical")
+        if ext == ".xlsx":
+            medical = ask_mode(net, "Export as an Excel workbook", "Export…", self)
+            if medical is None:
+                return
         path = self._export_path(f"Export: {label}", ext, f"{label} (*{ext})")
         if not path:
             return
         try:
-            notes = IO.save(self.doc.net, path)
+            net.settings["medical"] = medical           # (the workbook remembers it)
+            notes = IO.save(net, path)
         except Exception as e:      # noqa: BLE001
             info(self, "Could not export", "The export did not work.", str(e))
             return
+        finally:
+            net.settings["medical"] = was
         self._export_done(path, notes)
 
     def export_code(self, kind: str):

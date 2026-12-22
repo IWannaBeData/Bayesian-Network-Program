@@ -17,6 +17,7 @@ from PySide6.QtCore import QObject, QSettings, Qt, QTimer, Signal
 
 from ..core import analysis as A
 from ..core import gaps as G
+from ..core import medical as MD
 from ..core.definitions import rename_names
 from ..core.model import (CHANCE, DECISION, UTILITY, Arc, ModelError, Network, Node, Submodel, unique_id)
 
@@ -105,6 +106,7 @@ class Document(QObject):
         self._bands_key = None
         self.utilities = {}
         self.show_bands = bool(self.net.settings.get("show_bands", True))
+        self._settle_mode()
         if not self.net.nodes:
             self.net.settings["roomy"] = True           # (see layout.make_room)
         self._undo: list[tuple[str, tuple]] = []
@@ -808,6 +810,12 @@ class Document(QObject):
         self.commit("Change identifier")
         return new_id
 
+    def _settle_mode(self):
+        """Medical or not: a new network goes by the last choice, a file that does not say by its types."""
+        s = self.net.settings
+        if "medical" not in s:
+            s["medical"] = MD.looks_medical(self.net) if self.net.nodes else str(settings().value("medical", "0")) == "1"
+
     def load(self, net: Network, path: str | None = None):
         """Replace the open network (File > Open, New, examples). Clears the undo history."""
         self.net = net
@@ -816,6 +824,7 @@ class Document(QObject):
         self._baseline = self._infl = self.bands = None
         self._baseline_key = self._infl_key = self._bands_key = None
         self.show_bands = bool(net.settings.get("show_bands", True))
+        self._settle_mode()
         if not net.nodes:
             net.settings["roomy"] = True
         self._marks = G.marks(net)

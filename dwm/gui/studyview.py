@@ -6,6 +6,7 @@ from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import QDialog, QGridLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
 
+from ..core import medical as MD
 from ..core import ranking as RK
 from ..core.model import Source
 from . import theme as T
@@ -13,7 +14,7 @@ from .widgets import button, heading, hint, row, warn
 
 PICTURE_WIDTH = 640
 
-FACTS = [("Evidence type", "evidence_type"), ("Article type", "study_type"), ("Journal", "journal"), ("Journal impact factor", "impact_factor"), ("Impact factor, an estimate", "impact_estimate"),
+FACTS = [("Article type", "study_type"), ("Journal", "journal"), ("Journal impact factor", "impact_factor"), ("Impact factor, an estimate", "impact_estimate"),
          ("Number of citations", "citations"), ("Publication year", "year"), ("Corrections/retractions", "corrections"),
          ("Correction notice", "correction_note"), ("My rank", "rank"), ("Why this one", "why"), ("Compared with", "comparator"),
          ("Adjusted for", "adjustment"), ("p", "p_value"), ("Population", "population"), ("N", "n"),
@@ -113,7 +114,8 @@ class StudyView(QDialog):
                 lay.addWidget(row(button(f"Open {a.name}", lambda _=False, f=open_: f()), None))
                 if a.caption:
                     lay.addWidget(_text(a.caption, f"color: {T.TEXT_2};"))
-        facts = [(t, getattr(src, k)) for t, k in FACTS if getattr(src, k)] + [(k, v) for k, v in src.custom.items() if v]
+        about = MD.study_kind(src, doc.net, holder)
+        facts = ([("Type", about)] if about else []) + [(t, getattr(src, k)) for t, k in FACTS if getattr(src, k)] + [(k, v) for k, v in src.custom.items() if v]
         if facts:
             lay.addWidget(heading("About the study"))
             box = QWidget()

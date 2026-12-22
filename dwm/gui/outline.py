@@ -12,7 +12,9 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDial
                                QMenu, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from ..core import find as FD
+from ..core import medical as MD
 from ..core.model import CHANCE, DECISION, UTILITY
+from . import signs as S
 from . import theme as T
 from .signs import LOW
 from .document import CLIP_MIME, app_data_dir
@@ -45,7 +47,7 @@ class OutlinePanel(QWidget):
         self.filter.textChanged.connect(lambda _t: self.rebuild())
         lay.addWidget(self.filter)
         self.kind = QComboBox()             # shown once something says what type it is
-        self.kind.setToolTip("Show one evidence type only")
+        self.kind.setToolTip("Show one type only")
         self.kind.activated.connect(lambda _i: self._timer.start())
         self.kind.hide()
         lay.addWidget(self.kind)
@@ -56,7 +58,10 @@ class OutlinePanel(QWidget):
         self.tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.tree.itemClicked.connect(self._clicked)
         self.tree.itemExpanded.connect(self._expanded)
+        self.tree.itemExpanded.connect(lambda it: self._folded_now(it, False))
+        self.tree.itemCollapsed.connect(lambda it: self._folded_now(it, True))
         self._pending = {}          # section id -> (item, its nodes) not listed yet (large networks)
+        self._folded = set()        # the types whose nodes are folded away
         self._ev_marks = None
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._menu)
@@ -91,6 +96,7 @@ class OutlinePanel(QWidget):
 
     def rebuild(self):
         net = self.doc.net
+        self._medical = MD.is_on(net)
         words = self.filter.text().lower().split()
         only = self._fill_kinds()
         expanded = {it.data(0, ID_ROLE) for it in self._all_items() if it.data(0, KIND_ROLE) == "sub" and it.isExpanded()}
@@ -103,11 +109,11 @@ class OutlinePanel(QWidget):
         self._pending = {}
 
         def match(n):
-            if only is not None and not (n.evidence_type.lower() == only or only == "\0" and self._weak(n.id)):
+            if only is not None and not (MD.kind(n, self._medical).lower() == only or only == "\0" and self._weak(n.id)):
                 return False
             if not words:
                 return True
-            blob = f"{n.name} {n.id} {' '.join(n.tags)} {n.status} {n.icd10} {n.evidence_type}".lower()
+            blob = f"{n.name} {n.id} {' '.join(n.tags)} {n.status} {n.icd10} {MD.kind(n, self._medical)}".lower()
             return all(w in blob for w in words)
         kids: dict[str, list] = {}
         for s in net.submodels.values():
@@ -160,19 +166,19 @@ class OutlinePanel(QWidget):
         return self.doc.standing(nid) in ("unknown", "guess")
 
     def _fill_kinds(self) -> str | None:
-        """The evidence types there are, with how many nodes each has. -> the chosen one in small letters, or None."""
+        """The types there are, with how many nodes each has. -> the chosen one in small letters, or None."""
         counts: dict[str, int] = {}
         names: dict[str, str] = {}
         for n in self.doc.net.nodes.values():
-            t = n.evidence_type.strip()
+            t = MD.kind(n, self._medical)
             if t:
                 names.setdefault(t.lower(), t)
                 counts[t.lower()] = counts.get(t.lower(), 0) + 1
         was = self.kind.currentData()
         self.kind.blockSignals(True)
         self.kind.clear()
-        self.kind.addItem("Every evidence type", None)
-        for t in sorted(counts):
+        self.kind.addItem("Every type", None)
+        for t in sorted(counts, key=lambda t: MD.place(names[t])):
             self.kind.addItem(f"{names[t]} ({counts[t]:,})", t)
         self.kind.addItem("Not known or a guess", "\0")
         i = self.kind.findData(was)
@@ -182,6 +188,32 @@ class OutlinePanel(QWidget):
         return self.kind.currentData() if counts else None
 
     def _list_nodes(self, parent_item, nodes):
+        """The nodes of one level under the names of their types, in the order of the types."""
+        by: dict[str, list] = {}
+        for n in nodes:
+            by.setdefault(MD.kind(n, self._medical), []).append(n)
+        if not any(by):
+            self._list_plain(parent_item, nodes)
+            return
+        for t in sorted(by, key=MD.place):
+            it = QTreeWidgetItem([f"{t or 'No type yet'}  ({len(by[t]):,})"])
+            it.setData(0, ID_ROLE, t)
+            it.setData(0, KIND_ROLE, "type")
+            it.setIcon(0, S.type_icon(t, 15) if t in S.TYPES else T.icon("tag", T.TEXT_2, 15))
+            f = it.font(0)
+            f.setBold(True)
+            it.setFont(0, f)
+            if t in MD.TYPES:
+                it.setToolTip(0, MD.TYPES[t])
+            (parent_item.addChild(it) if parent_item is not None else self.tree.addTopLevelItem(it))
+            self._list_plain(it, by[t])
+            it.setExpanded(t not in self._folded or bool(self.filter.text().strip()))
+
+    def _folded_now(self, it, folded: bool):
+        if it.data(0, KIND_ROLE) == "type" and not self.filter.text().strip():
+            (self._folded.add if folded else self._folded.discard)(it.data(0, ID_ROLE))
+
+    def _list_plain(self, parent_item, nodes):
         nodes = sorted(nodes, key=lambda n: natural_key(n.name))
         more = len(nodes) - LIST_LIMIT
         for n in nodes[:LIST_LIMIT]:
@@ -189,7 +221,8 @@ class OutlinePanel(QWidget):
             it.setData(0, ID_ROLE, n.id)
             it.setData(0, KIND_ROLE, "node")
             it.setIcon(0, self._icon(n))
-            tip = n.id + (f"\n{n.evidence_type}" if n.evidence_type else "") + (f"\n{n.description}" if n.description else "") + (f"\nTags: {', '.join(n.tags)}" if n.tags else "")
+            what = MD.kind(n, self._medical)
+            tip = n.id + (f"\n{what}" if what else "") + (f"\n{n.description}" if n.description else "") + (f"\nTags: {', '.join(n.tags)}" if n.tags else "")
             it.setToolTip(0, tip)
             (parent_item.addChild(it) if parent_item is not None else self.tree.addTopLevelItem(it))
             self._items[n.id] = it
@@ -249,9 +282,12 @@ class OutlinePanel(QWidget):
             self.tree.blockSignals(False)
 
     def _clicked(self, it, _col):
-        if it.data(0, KIND_ROLE) == "node":
+        what = it.data(0, KIND_ROLE)
+        if what == "node":
             self.node_chosen.emit(it.data(0, ID_ROLE))
-        else:
+        elif what == "type":
+            it.setExpanded(not it.isExpanded())
+        elif what == "sub":
             self.submodel_chosen.emit(it.data(0, ID_ROLE))
 
     def _menu(self, pos):
@@ -649,8 +685,9 @@ class CommandPalette(QDialog):
             exact.sort(key=lambda n: (not n.name.lower().startswith(q[0]), len(n.name)))
             for i, n in enumerate(exact[:40]):
                 where = net.submodels[n.submodel].name if n.submodel in net.submodels else ""
-                if n.evidence_type:
-                    where = f"{where}  ·  {n.evidence_type}" if where else n.evidence_type
+                what = MD.kind(n, MD.is_on(net))
+                if what:
+                    where = f"{where}  ·  {what}" if where else what
                 self._add(T.icon("target" if n.target else "chance", T.ACCENT, 16), n.name, (where + "  ·  " if where else "") + n.id, ("node", n.id))
                 if i < self.WITH_BUTTONS:
                     self._state_buttons(n)

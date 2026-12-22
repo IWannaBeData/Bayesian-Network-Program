@@ -13,6 +13,8 @@ from PySide6.QtWidgets import (QApplication, QFrame, QGraphicsItem, QGraphicsSce
 
 from ..core import agree as AG
 from ..core import gaps as GP
+from ..core import layout as LY
+from ..core import medical as MD
 from ..core.model import CHANCE, DECISION, UTILITY, Arc, ModelError, Network, Node, Submodel, TextBox
 from . import route as RT
 from . import theme as T
@@ -123,6 +125,10 @@ class Ctx:
 
     def setting(self, key, default=None):
         return self.doc.net.settings.get(key, default)
+
+    @property
+    def medical(self) -> bool:
+        return MD.is_on(self.doc.net)
 
     def display_mode(self, node: Node) -> str:
         return node.display or self.setting("display", "bars")
@@ -308,9 +314,8 @@ class NodeItem(BoxItem):
         k = self._type_width(n)
         return QRectF(b.left() + 11 + k, b.top() + 5, b.width() - 20 - k - self._badge_width(n), self.header_h - 8)
 
-    @staticmethod
-    def _type_width(n: Node) -> float:
-        return 21.0 if n.kind != UTILITY and S.type_of(n) else 0.0
+    def _type_width(self, n: Node) -> float:
+        return 21.0 if n.kind != UTILITY and S.type_of(n, self.ctx.medical) else 0.0
 
     # ---- layout
     def relayout(self, arrows: bool = True):
@@ -481,7 +486,7 @@ class NodeItem(BoxItem):
             p.setClipPath(path)
             p.fillRect(QRectF(b.left(), b.top(), 4, b.height()), T.qc(tag_col))
             p.restore()
-        what = S.type_of(n) if n.kind != UTILITY else ""
+        what = S.type_of(n, self.ctx.medical) if n.kind != UTILITY else ""
         if what:
             S.paint_type(p, QRectF(b.left() + 9, b.top() + self.header_h / 2 - 8, 17, 17), what)
         # name
@@ -776,7 +781,8 @@ class NodeItem(BoxItem):
             self.setToolTip(tip)
         else:
             self.unsetCursor()
-            tip = n.name + (f"\n{S.type_of(n)}" if S.type_of(n) else "") + f"\nIdentifier: {n.id}"
+            what = S.type_of(n, self.ctx.medical)
+            tip = n.name + (f"\n{what}" if what else "") + f"\nIdentifier: {n.id}"
             if n.description:
                 tip += "\n" + n.description
             if len(n.sources) > 1:
@@ -1339,6 +1345,66 @@ class MaybeItem(ArcItem):
 
 # ------------------------------------------------------------------ notes
 
+class GroupsItem(QGraphicsItem):
+    """A light frame with a name around boxes of the same type that stand together (Network > Group by type)."""
+    PAD, HEAD = 13.0, 25.0
+
+    def __init__(self, ctx: Ctx):
+        super().__init__()
+        self.ctx = ctx
+        self.frames: list = []          # (rectangle, type)
+        self._was = None
+        self.setZValue(-100)
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+
+    def boundingRect(self):
+        r = QRectF()
+        for f, _t in self.frames:
+            r = r.united(f)
+        return r.adjusted(-2, -2, 2, 2) if self.frames else r
+
+    def shape(self):
+        return QPainterPath()           # a click goes through to the canvas
+
+    def update_geometry(self):
+        net, on = self.ctx.net, self.ctx.setting("by_type", False)
+        boxes = {}
+        if on and len(self.ctx.items) <= LY.GROUP_LIMIT:
+            medical = self.ctx.medical
+            for k, it in self.ctx.items.items():
+                n = net.nodes.get(k)
+                left, top, right, bottom = it.place()
+                boxes[k] = (QRectF(left, top, right - left, bottom - top), MD.kind(n, medical) if n is not None else "")
+        now = [(k, r.getRect(), t) for k, (r, t) in boxes.items()]
+        if now == self._was:
+            return
+        self._was = now
+        frames = []
+        for t, members in LY.clusters(net, {k: (r.center().x(), r.center().y(), r.height()) for k, (r, _t) in boxes.items()},
+                                      {k: t for k, (_r, t) in boxes.items()}):
+            r = QRectF()
+            for k in members:
+                r = r.united(boxes[k][0])
+            r = r.adjusted(-self.PAD, -self.HEAD, self.PAD, self.PAD)
+            inside = set(members)
+            if not any(r.intersects(q) for k, (q, _t) in boxes.items() if k not in inside):
+                frames.append((r, t))
+        self.prepareGeometryChange()
+        self.frames = frames
+        self.update()
+
+    def paint(self, p, opt, widget=None):
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        for r, t in self.frames:
+            c = S.type_color(t) if t in S.TYPES else T.TEXT_2
+            p.setPen(QPen(T.mix(c, T.CANVAS, 0.68), 1))
+            p.setBrush(T.mix(c, T.CANVAS, 0.955))
+            p.drawRoundedRect(r, 4, 4)
+            p.setPen(T.mix(c, T.TEXT, 0.25))
+            p.setFont(T.font(8.5, True))
+            p.drawText(QRectF(r.left() + 10, r.top() + 4, r.width() - 14, 18), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, t)
+
+
 class NoteItem(QGraphicsTextItem):
     def __init__(self, ctx: Ctx, box: TextBox):
         super().__init__()
@@ -1421,6 +1487,7 @@ class CanvasScene(QGraphicsScene):
         self._label_timer = QTimer(self, singleShot=True, interval=120)
         self._label_timer.timeout.connect(self.settle_labels)
         self._loading = False
+        self.groups = None              # the frames around the types (GroupsItem)
         self.maybes: list = []          # the "maybe connected" lines
         self._planned = None            # (boxes, arrows, boxes with a point for a side, how the arrows run): see plan_arrows
         self._link_src = None
@@ -1467,6 +1534,7 @@ class CanvasScene(QGraphicsScene):
         self.clear()
         self._link_line = self._link_src = self.ctx.link_target = None
         self.maybes = []
+        self.groups = None
         net = self.ctx.net
         view = self.ctx.submodel
         if view and view not in net.submodels:
@@ -1511,6 +1579,8 @@ class CanvasScene(QGraphicsScene):
         for it in self.maybes:
             self.addItem(it)
         self._show_maybes()
+        self.groups = GroupsItem(self.ctx)
+        self.addItem(self.groups)
         self.plan_arrows()
         for t in net.textboxes:
             if t.submodel == view:
@@ -1540,6 +1610,8 @@ class CanvasScene(QGraphicsScene):
         """Work out together how all arrows run (see route.py): beside each other, and around the boxes in between."""
         for it in self.maybes:
             it.update_geometry()
+        if self.groups is not None:
+            self.groups.update_geometry()
         arcs = [it for it in self.items() if isinstance(it, ArcItem) and not isinstance(it, MaybeItem)]
         if not self._loading and len(arcs) > 4000:
             for a in arcs:              # in a web this large the arrows keep to the way they had

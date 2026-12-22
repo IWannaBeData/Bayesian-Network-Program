@@ -38,6 +38,8 @@ CONFOUNDING = ["", "none", "possible"]                 # the arrow button: could
 MAYBE_FOUND = ["", "connected", "not connected"]        # what looking into a tentative link gave; "" = still to check
 EVIDENCE_TYPES = ["", "Disease", "Complication", "Comorbidity", "Symptom", "Sign", "Test or biomarker", "Demographic",
                   "Risk factor", "Behavior", "Treatment", "Genetic", "Prognosis", "Outcome", "Base rate", "Not sorted"]
+GENERAL_TYPES = ["", "Cause", "Risk factor", "Condition", "Sign", "Measurement", "Demographic", "Behavior", "Action",
+                 "Outcome", "Base rate", "Not sorted"]       # offered when a network is not in medical mode
 MEASURES = ["", "Prevalence", "Incidence", "OR", "RR", "HR", "Sensitivity", "Specificity",
             "LR+", "LR-", "PPV", "NPV", "Risk difference", "Correlation", "Other"]
 
@@ -296,7 +298,7 @@ class Attachment:
 class Info:
     """Embedded information shared by nodes, arcs, submodels and the network."""
 
-    _MORE = ("evidence_type", "missing", "agree", "basis", "basis_from", "basis_note")
+    _MORE = ("evidence_type", "diagnostic_type", "missing", "agree", "basis", "basis_from", "basis_note")
 
     def _init_info(self):
         self.description = ""
@@ -307,6 +309,7 @@ class Info:
         self.status = ""
         self.grade = ""
         self.evidence_type = ""     # what kind of thing it is (see EVIDENCE_TYPES); free text is kept
+        self.diagnostic_type = ""   # where it belongs in a visit note, for medical mode (see medical.py)
         self.missing = ""           # what is still to be found out, in plain words, separated by semicolons
         self.agree = ""             # what a person or a workbook says about its studies: agree, disagree, ...
         self.basis = ""             # where its numbers stand: "", reported, worked out, guess, not known (see gaps.py)
@@ -370,7 +373,7 @@ class Info:
 
     def info_text(self) -> str:
         """All embedded text, for search."""
-        parts = [self.description, self.notes, " ".join(self.tags), self.status, self.grade, self.evidence_type, self.missing]
+        parts = [self.description, self.notes, " ".join(self.tags), self.status, self.grade, self.evidence_type, self.diagnostic_type, self.missing]
         parts += [f"{k} {v}" for k, v in self.custom.items()]
         for s in self.sources:
             parts += [s.citation, s.paper_id, s.doi, s.pmid, s.quote, s.long_quote, s.notes, s.journal, s.population, s.measure,

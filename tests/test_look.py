@@ -241,7 +241,10 @@ def test_every_evidence_type_has_its_own_sign_and_the_key_lists_those_in_use(win
     win.scene.refresh(relayout=True)
     win.view.legend.refresh()
     assert ("type", "Behavior") in win.view.legend.rows and ("type", "Not sorted") in win.view.legend.rows
-    assert len({b for _c, b in S.TYPES.values()}) == len(S.TYPES) == 12
+    from dwm.core import medical as MD
+    from dwm.core.model import EVIDENCE_TYPES, GENERAL_TYPES
+    for names in (MD.TYPES, [t for t in EVIDENCE_TYPES if t in S.TYPES], [t for t in GENERAL_TYPES if t in S.TYPES]):
+        assert len({S.TYPES[t][1] for t in names}) == len(names) >= 10
     for theme in T.THEMES:
         T.set_look("", "default", theme)
         for name in S.TYPES:

@@ -727,12 +727,22 @@ TOPICS = [
      "<li><b>*</b> after a percentage: right if the causes nobody has a rate for are absent. Point at it to see which.</li>"
      "<li><b>3 ≠</b>: three papers, and they disagree.</li>"
      "<li>Click a node: dark arrows lead to it (it relies on them), light arrows lead on from it. The other arrows fade.</li>"
-     "<li>The small picture beside a name is its evidence type.</li></ul>"
+     "<li>The small picture beside a name is its type (see <a href=\"guide:medical\">Medical mode and types</a>).</li></ul>"
      + ex("Made-up numbers. <i>Rain → Late bus → Missed class</i>. Click <i>Late bus</i>: the arrow from Rain turns dark, the one to Missed "
           "class light. Say it rains, and Late bus goes from 14% to 30%: it shows ▲ 16.")
      + here("The key at the bottom left lists the signs in use; click it to fold it away. Movement can be switched off with "
             "<b>View → Look → Motion</b>; the marks stay.")),
 
+    ("medical", "Seeing what is going on", "Medical mode and types",
+     "Every node can have a type. The Outline lists the nodes under their types, and <i>Network > Group by type</i> does the same on the canvas.",
+     "<p><b>Medical mode</b> sorts the nodes the way a visit note is laid out: demographics, signs, vital signs, lab work, imaging, medications, "
+     "history, and so on. Switch it with <i>View > Medical mode</i>, by clicking the mode at the bottom of the window, or while importing or exporting a workbook.</p>"
+     "<ul><li>The type is worked out from the evidence type and the name. Pick another one under the node's name, and that one stays.</li>"
+     "<li>In a workbook it is the column <i>Diagnostic type</i> on the <i>Nodes</i> sheet.</li>"
+     "<li>Switching the mode never changes a number, and the general evidence type is kept.</li></ul>"
+     + ex("Add nodes called <i>Age</i>, <i>Current smoking</i> and <i>Hemoglobin A1c</i>. In medical mode the Outline lists them under "
+          "Demographics, Social history and Lab work without any typing.")
+     + here("The thin strips beside the canvas fold the side panels away. Drag the edge of a panel to make it narrower.")),
     ("strength", "Seeing what is going on", "Arrow strength",
      "Make arrows thicker where the influence is stronger.",
      "<p>With arrow strength on, each arrow’s thickness shows how much the parent can move the child, measured from the child’s "

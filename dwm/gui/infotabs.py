@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QComplet
                                QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QRadioButton, QScrollArea, QSizePolicy,
                                QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
+from ..core import medical as MD
 from ..core import ranking as RK
 from ..core.model import EVIDENCE_TYPES, MEASURES, SETTINGS, STATUSES, Arc, Attachment, ModelError, Source, file_type, new_uid
 from ..core import flow as F
@@ -552,7 +553,7 @@ class SourceDialog(QDialog):
         g3 = grid()
         field(g3, "n", "N", 0, 0)
         e = field(g3, "evidence_type", "Evidence type", 0, 1, placeholder="what kind of thing it is about")
-        kinds = QCompleter([x for x in EVIDENCE_TYPES if x], e)
+        kinds = QCompleter(list(MD.TYPES) if net is not None and MD.is_on(net) else [x for x in EVIDENCE_TYPES if x], e)
         kinds.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         kinds.setFilterMode(Qt.MatchFlag.MatchContains)
         e.setCompleter(kinds)
@@ -938,7 +939,7 @@ class SourceCard(Card):
         can = where is not None and P.fits(tab.doc.net, where, src)
         if state == "Retracted" and src.used:
             self.lay.addWidget(warn("The model's numbers are marked as coming from this retracted paper."))
-        about = [x for x in (src.evidence_type, src.study_type, src.journal, src.year, impact_words(src),
+        about = [x for x in (MD.study_kind(src, tab.doc.net, tab.holder(key)), src.study_type, src.journal, src.year, impact_words(src),
                              f"{src.citations} citations" if src.citations else "") if x]
         if about:
             m = ElidedLabel(" · ".join(about))
@@ -1092,12 +1093,13 @@ class SourcesTab(QWidget):
             return
         own = groups[0][1]
         arrows = groups[1:]
-        types = sorted({s.evidence_type for _k, h, _t in groups for s in h.sources if s.evidence_type}, key=str.lower)
+        net = self.doc.net
+        types = sorted({t for _k, h, _t in groups for s in h.sources if (t := MD.study_kind(s, net, h))}, key=MD.place)
         if self.only_type not in types:
             self.only_type = ""
         if len(types) > 1:
             pick = QComboBox()
-            pick.addItem("Every evidence type", "")
+            pick.addItem("Every type", "")
             for t in types:
                 pick.addItem(t, t)
             pick.setCurrentIndex(max(0, pick.findData(self.only_type)))
@@ -1140,7 +1142,7 @@ class SourcesTab(QWidget):
                 self.cards.addWidget(lab)
         ranked = RK.ranked(sources, net)
         if self.only_type:
-            ranked = [s for s in ranked if s.evidence_type == self.only_type]
+            ranked = [s for s in ranked if MD.study_kind(s, net, h) == self.only_type]
         many = len(ranked) > 1 and self.where_of(key) is not None
         if many:
             self.cards.addWidget(row(hint("Order: " + summary(net)), link("Change…", self.rank_dialog,

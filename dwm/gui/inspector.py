@@ -36,8 +36,7 @@ KIND_NAMES = {CHANCE: "Chance node", DECISION: "Decision node", UTILITY: "Utilit
 def scrolled(widget: QWidget) -> QScrollArea:
     sa = QScrollArea()
     sa.setWidgetResizable(True)
-    sa.setWidget(widget)
-    sa.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    sa.setWidget(widget)            # (in a very narrow panel it scrolls sideways too)
     return sa
 
 
@@ -1372,7 +1371,6 @@ class Inspector(QWidget):
         doc.changed.connect(self._changed)
         doc.resultsChanged.connect(self._results)
         doc.nodeRenamed.connect(self._renamed)
-        self.setMinimumWidth(330)
         self.show_selection((), (), ())
 
     def _renamed(self, old, new):

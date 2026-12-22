@@ -8,6 +8,7 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QBrush, QFontMetricsF, QPainter, QPen, QPixmap, QTransform
 from PySide6.QtWidgets import QWidget
 
+from ..core import medical as MD
 from . import theme as T
 
 # name: (color, drawing on a 24 x 24 field)
@@ -23,8 +24,31 @@ TYPES = {
     "Treatment": ("#23824C", '<rect x="1.5" y="8" width="21" height="8" rx="4" transform="rotate(-45 12 12)"/><path d="M9.2 9.200l5.6 5.6"/>'),
     "Genetic": ("#4A52BE", '<path d="M7 2c0 7 10 9 10 20M17 2c0 7-10 9-10 20M8 5h8M8 19h8M10 9.500h4M10 14.500h4"/>'),
     "Outcome": ("#3C4B5C", '<path d="M5 22V3M5 4h13l-3 4.5 3 4.500H5"/>'),
+    "Cause": ("#A2571C", '<path d="M3 12h13M11 6l6 6-6 6"/><path d="M21 5v14"/>'),
+    "Condition": ("#7D3FA0", '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>'),
+    "Measurement": ("#0C7F86", '<path d="M3 16L16 3l5 5L8 21z"/><path d="M7 12l2 2M10 9l2 2M13 6l2 2"/>'),
+    "Action": ("#23824C", '<circle cx="12" cy="12" r="9"/><path d="M10 8l6 4-6 4z"/>'),
     "Not sorted": ("#7D8894", '<path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4"/>'),
 }
+TYPES.update({          # the sections of a visit note (medical mode)
+    MD.DEMOGRAPHICS: TYPES["Demographic"],
+    MD.SIGNS: TYPES["Sign"],
+    MD.SYMPTOMS: TYPES["Symptom"],
+    MD.VITALS: ("#C0392F", '<path d="M2 12h5l2.500-6 4.500 12 2.500-6H22"/>'),
+    MD.LAB: TYPES["Test or biomarker"],
+    MD.IMAGING: ("#33658A", '<path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4"/><circle cx="12" cy="12" r="4"/>'),
+    MD.MEDICATIONS: TYPES["Treatment"],
+    MD.ALLERGIES: ("#8F6F00", '<circle cx="12" cy="12" r="2.500"/><path d="M12 9.500c-3-3-2-6.500 0-6.500s3 3.500 0 6.500M12 14.500c3 3 2 6.500 0 6.500s-3-3.500 0-6.500M9.500 12c-3 3-6.500 2-6.500 0s3.500-3 6.500 0M14.500 12c3-3 6.500-2 6.500 0s-3.500 3-6.500 0"/>'),
+    MD.IMMUNIZATIONS: ("#2E7D6B", '<path d="M17 3l4 4M19 5l-3 3M9 5l10 10M17 13l-7 7H5v-5l7-7M5 20l-3 2M9 13l2 2"/>'),
+    MD.HISTORY: ("#6B5B95", '<path d="M4 12a8 8 0 1 0 2.500-5.800"/><path d="M4 4v4h4M12 8v4l3 2"/>'),
+    MD.PROCEDURES: ("#8A5A44", '<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.500 7.700L20 18M8.500 16.300L20 6"/>'),
+    MD.FAMILY: ("#96527A", '<circle cx="12" cy="5" r="2.500"/><circle cx="5" cy="19" r="2.500"/><circle cx="19" cy="19" r="2.500"/><path d="M12 7.500V12M5 16.500V12h14v4.500"/>'),
+    MD.SOCIAL: TYPES["Behavior"],
+    MD.SCORES: ("#4A52BE", '<path d="M3 18a9 9 0 0 1 18 0"/><path d="M12 18l4-6"/>'),
+    MD.DIAGNOSES: TYPES["Disease"],
+    MD.COMPLICATIONS: TYPES["Complication"],
+    MD.OUTCOMES: TYPES["Outcome"],
+})
 _BY_LOWER = {k.lower(): k for k in TYPES}
 T._I.update({"type " + k: body for k, (_c, body) in TYPES.items()})
 
@@ -33,9 +57,9 @@ _pixmaps: dict = {}
 LOW = 500               # a canvas lower than this (the Analysis panel is open) has no room for the key and the overview map
 
 
-def type_of(obj) -> str:
-    """The evidence type of a node or a study as one of TYPES, or "" when it has none."""
-    t = str(getattr(obj, "evidence_type", "") or "").strip()
+def type_of(obj, medical: bool = False) -> str:
+    """The type of a node as one of TYPES, or "" when it has none. In medical mode it is the section of a visit note."""
+    t = MD.kind(obj, medical)
     return _BY_LOWER.get(t.lower(), "Not sorted" if t else "")
 
 
@@ -176,7 +200,7 @@ class Legend(QWidget):
             n = net.nodes.get(key)
             if n is None:
                 continue
-            t = type_of(n)
+            t = type_of(n, ctx.medical)
             if t:
                 types.add(t)
             b = basis_in(net, n)
@@ -193,7 +217,8 @@ class Legend(QWidget):
             clash |= ctx.disagree(a)
             unknown |= b == NOT_KNOWN
             guess |= b == GUESS
-        rows = [("type", t) for t in TYPES if t in types]
+        named = {t for _r, t in groups.frames} if (groups := self.view.scene().groups) is not None else set()
+        rows = [("type", t) for t in TYPES if t in types and t not in named]       # (a frame says its type itself)
         if unknown:
             rows.append(("unknown", "Not known yet"))
         if guess:
