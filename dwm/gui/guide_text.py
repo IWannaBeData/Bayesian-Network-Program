@@ -780,6 +780,26 @@ TOPICS = [
             "words. To see what a parent does in one exact situation, enter that situation as evidence on the canvas."),
      "regression", "Show me"),
 
+    ("graph", "Seeing what is going on", "A graph with your own data points",
+     "See an equation as a curve and put data points with error bars next to it.",
+     "<p>The graph window draws the node's equation along one parent. Beside it is a small table: type or paste points into it and "
+     "they appear in the graph. A paper that prints only its finished equation gives no points; the points in the table are "
+     "yours, and they change nothing in the network by themselves.</p>"
+     "<ul><li><b>Error bars:</b> fill in Low and High, or type ±5 in either of them. 6.6 (6.1–7.1) typed under Y fills all three.</li>"
+     "<li><b>From a spreadsheet:</b> copy two columns (X, Y), three (X, Y, ±) or four (X, Y, Low, High) and paste.</li>"
+     "<li><b>In the graph:</b> drag a point or the end of its error bar, double-click to add a point.</li></ul>"
+     "<p>A dashed line is fitted through your points, with a shaded 95% interval. When every point has an error bar, a point with a "
+     "short bar pulls harder than one with a long bar.</p>"
+     + ex("Three points, made-up numbers: at X = 0, 1 and 2 the Y values are 0, 1 and 5. Without error bars the line rises 2.5 per step. "
+          "Give the first two points a bar of ±1 and the last one ±10: the line now rises 1.09 per step, because the last "
+          "point is so uncertain that it hardly counts.")
+     + here("Press <b>Show graph</b> beside an equation. <b>Use my line in the node</b> replaces the node's equation by your line; it is "
+            "one step to undo, and only possible when the node has one parent. <b>Fill in from the equation</b> gives you "
+            "points to play with; they are open circles, because nobody measured them.")
+     + note("Low and High can be a 95% interval or one standard error each way; say which under the table. A standard deviation is "
+            "neither: it tells how far single cases spread, not how certain their average is."),
+     "regression", "Show me an equation node"),
+
     ("heat", "Seeing what is going on", "Heat maps",
      "Tint nodes by probability, by change, by what they tell about the target, by review status, or by tag.",
      "<ul><li><b>Probability</b>: darker blue means the first state is more likely.</li>"

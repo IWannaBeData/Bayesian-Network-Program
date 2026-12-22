@@ -11,6 +11,14 @@ A plain look
 - Error bars are on from the start, drawn on the bars, and move with them.
 - A number nobody gave: an ordinary box with empty bars and a small red "!" in the corner.
 
+Graphs with your own data points
+
+- "Show graph" beside an equation opens its curve next to a small table. Type points, paste them from a spreadsheet, or drag
+  them in the graph; Low and High are error bars (a 95% interval or a standard error).
+- A straight line or an S-curve is fitted through the points with its 95% interval. With an error bar on every point, short
+  bars count more. "Use my line in the node" puts it into the network, as one step to undo.
+- Points are kept in the file. Points read off the equation are drawn as open circles, so they never pass for measurements.
+
 ## 1.4.0 (22 December 2026)
 
 Not known is not 50/50
