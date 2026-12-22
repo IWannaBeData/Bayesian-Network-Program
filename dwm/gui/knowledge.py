@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QGridLayout, QHBoxLayout, Q
                                QWidget)
 
 from ..core import agree as AG
+from ..core import definitions as D
 from ..core import gaps as G
 from ..core.model import CHANCE, DEF_EXPR, EVIDENCE_TYPES
 from . import theme as T
@@ -252,6 +253,8 @@ class PatientValues(QWidget):
                 text += f"<br><span style='color:{T.TEXT_2}'>Averaged over {html.escape(', '.join(missing))}, not entered.</span>"
             else:
                 worked = self.worked()
+                if self.number is not None:     # the number itself says more than a row of 0% and 100%
+                    text = f"{html.escape(n.name)} = <b>{self.number:.4g}{html.escape(' ' + n.unit if n.unit else '')}</b>"
                 if worked:
                     text += f"<br><span style='color:{T.TEXT_2}'>{html.escape(worked)}</span>"
             self.answer.setText(text)
@@ -261,9 +264,10 @@ class PatientValues(QWidget):
     def worked(self) -> str:
         """The equation with the entered numbers in place of the names."""
         n, net = self.node, self.doc.net
+        self.number = None              # what an equation for a measurement gives, such as 8.96 %
         if n.def_type != DEF_EXPR or not n.expression or len(n.expression) > 400 or "\n" in n.expression.strip():
             return ""
-        values = {}
+        values, numbers = {}, {}
         for pid in n.parents:
             ev = net.evidence.get(pid) or {}
             v = ev.get("value")
@@ -274,7 +278,8 @@ class PatientValues(QWidget):
                 v = float(nums[net.nodes[pid].state_index(ev["state"])])
             if v is None:
                 return ""
-            values[pid] = f"{v:g}" if v >= 0 else f"({v:g})"
+            numbers[pid], values[pid] = v, f"{v:g}" if v >= 0 else f"({v:g})"
+        self.number = D.expression_number(net, n, numbers)
         return "Worked out as " + re.sub(r"[A-Za-z_]\w*", lambda t: values.get(t.group(0), t.group(0)), n.expression.strip())
 
 
@@ -579,6 +584,7 @@ class GapsPanel(Panel):
         self.table.setColumnWidth(0, 200)
         self.table.setColumnWidth(2, 130)
         self.table.setColumnWidth(3, 110)
+        self.table.setWordWrap(True)
         self.table.cellClicked.connect(self._clicked)
         lay.addWidget(self.table, 1)
         self.rows = []
@@ -625,6 +631,8 @@ class GapsPanel(Panel):
                 if c == 2 and g["kind"] in colors:
                     it.setForeground(T.qc(colors[g["kind"]]))
                 self.table.setItem(i, c, it)
+        if len(shown) <= 300:                       # what is missing is a sentence: give it the lines it needs
+            self.table.resizeRowsToContents()
 
     def _clicked(self, r, _c):
         it = self.table.item(r, 0)

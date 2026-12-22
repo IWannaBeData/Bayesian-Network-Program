@@ -172,6 +172,7 @@ def test_every_command(gui, tmp_path, monkeypatch):
         x.doc.dirty = False
         x.close()
     pump(app)
+    MW.release_clipboard()              # as the program does when it quits (see test_quit.py)
     assert not failed, f"{failed}\n{errors[0]}"
 
 

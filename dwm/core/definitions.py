@@ -1115,6 +1115,22 @@ def plain_terms(net, n: Node, spec: dict) -> dict:
     return out
 
 
+def expression_number(net, n: Node, values: dict) -> float | None:
+    """The number an equation gives for a node that measures something (8.96 %), before it is put into one of the node's
+    ranges. values: {parent id: number} for every parent. None when the equation gives chances, not one number."""
+    if n.def_type != DEF_EXPR or not n.measured():
+        return None
+    code, _names = compile_expression(n.expression)
+    env = dict(FUNCTIONS)
+    env["normal"] = lambda mean, sd: None
+    env.update({p: float(v) for p, v in values.items()})
+    try:
+        out = eval(code, {"__builtins__": {}}, env)     # noqa: S307  (compile_expression allows arithmetic only)
+        return float(out) if isinstance(out, (int, float, np.integer, np.floating)) and np.isfinite(out) else None
+    except Exception:       # noqa: BLE001
+        return None
+
+
 def expression_at(net, n: Node, values: dict):
     """Evaluate a formula node with chosen parents set to plain numbers instead of states.
 

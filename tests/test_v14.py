@@ -358,3 +358,21 @@ def test_pictures_come_before_other_files_and_say_whose_they_are(tmp_path):
     texts = [tab.list.item(i).text() for i in range(3)]
     assert [t.split("\n")[1] for t in texts] == ["three.png", "two.png", "one.pdf"]
     assert texts[0].split("\n")[0] == b.label()
+
+
+def test_an_equation_for_a_measurement_gives_its_number():
+    from dwm.core import definitions as D
+    net = Network("Made up")
+    net.add_node("x", "X", states=("0 to 100", "100 to 200"))
+    y = net.add_node("y", "Y", states=("low", "mid", "high"))
+    net.add_arc("x", "y")
+    for s, (lo, hi) in zip(y.states, ((0.0, 5.0), (5.0, 10.0), (10.0, 20.0))):
+        s.lo, s.hi = lo, hi
+    y.def_type, y.expression = DEF_EXPR, "3.5 + 0.02*x"
+    assert D.expression_number(net, y, {"x": 150}) == pytest.approx(6.5)
+    y.expression = "normal(3.5 + 0.02*x, 1)"
+    assert D.expression_number(net, y, {"x": 150}) is None
+    r = net.add_node("r", "R", states=("yes", "no"))
+    net.add_arc("x", "r")
+    r.def_type, r.expression = DEF_EXPR, "logistic(0.01*x)"
+    assert D.expression_number(net, r, {"x": 150}) is None
