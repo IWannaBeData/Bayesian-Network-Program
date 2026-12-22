@@ -105,13 +105,16 @@ class PaperPicker(QWidget):
         if self.box.count():
             self.box.insertSeparator(self.box.count())
         now = 0
+        read = P.cited(net, self.where[1]) if self.where[0] == "node" and h.basis != G.NOT_KNOWN else None
         if not got:
-            if h.basis == G.WORKED_OUT:
+            if read is not None:
+                now = self._add(read.label(), ("stay", ""))
+            elif h.basis == G.WORKED_OUT:
                 now = self._add("Worked out", ("stay", ""))
             elif h.basis in (G.REPORTED, ""):
                 now = self._add("No paper selected", ("stay", ""))
         guess = self._add("Just a guess", ("guess", ""))
-        if h.basis == G.GUESS and not got:
+        if h.basis == G.GUESS and not got and read is None:
             now = guess
         if self.where[0] == "node" and not h.parents or h.basis == G.NOT_KNOWN:
             unknown = self._add("Not known", ("unknown", ""))
@@ -125,7 +128,7 @@ class PaperPicker(QWidget):
             self.box.setItemData(i, self.box.itemText(i), Qt.ItemDataRole.ToolTipRole)
         self.box.setCurrentIndex(now)
         self.box.blockSignals(False)
-        self.off.setVisible(bool(got))
+        self.off.setVisible(bool(got) or read is not None)
 
     def _add(self, text, data) -> int:
         self.box.addItem(text, data)
@@ -256,7 +259,7 @@ class NodeNumber(QWidget):
         if s is not None and is_retracted(s):
             self.body.addWidget(warn("This paper is RETRACTED."))
         # with a paper selected there is nothing to type and nothing else to pick
-        self.other.setVisible(s is None)
+        self.other.setVisible(s is None and P.cited(net, self.nid) is None)
         if form in ("share", "without") and not typed_in:
             self._share(n, s, form == "without")
         elif form == "equation":
@@ -304,6 +307,11 @@ class NodeNumber(QWidget):
                 self.match = button("Use it", lambda: select_paper(self.doc, ("node", self.nid), s, self))
                 self.body.addWidget(row(hint(f"The network uses {pct(base)}."), self.match, None))
             return
+        read = P.cited(net, n.id) if without and base is not None else None
+        if read is not None:
+            self.body.addWidget(big(pct(base), of, ""))
+            self.body.addWidget(hint("From the paper on the arrow, which gives both numbers."))
+            return
         now = base
         if tied:
             m = self.doc.marginal(self.nid)
@@ -316,7 +324,7 @@ class NodeNumber(QWidget):
             self.edit.setText(pct_text(float(f"{now:.4g}")))
             self.edit._shown = self.edit.text()
         self.edit.committed.connect(self._typed)
-        self.edit.setToolTip(f"How common {n.name} is in the whole population: 8%, 0.08 or 12/150")
+        self.edit.setToolTip(f"How common {n.name} is {f'without {net.nodes[n.parents[0]].name}' if without else 'in the whole population'}: 8%, 0.08 or 12/150")
         self.body.addWidget(row(self.edit, QLabel(of), None, spacing=6))
         if tied and base is not None:
             self.body.addWidget(hint(f"{pct(base, 2)} without any of its causes."))

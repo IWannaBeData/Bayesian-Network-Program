@@ -51,9 +51,25 @@ def form(net: Network, nid: str) -> str:
     if n.n == 2 and (n.def_type == DEF_EFFECTS or n.def_type == DEF_TABLE and not n.param_sources
                      and not any(F.matters(net, nid, p) for p in n.parents)):
         return "share"
-    if n.n == 2 and n.def_type == DEF_TABLE and not n.param_sources and len(n.parents) == 1 and net.nodes[n.parents[0]].n == 2:
+    if n.n == 2 and n.def_type == DEF_TABLE and len(n.parents) == 1 and net.nodes[n.parents[0]].n == 2:
         return "without"
     return "table"
+
+
+def cited(net: Network, nid: str) -> Source | None:
+    """The study that the chance without the one parent was read from, when that study is filed on the arrow: a paper
+    that compares people with and without something gives both numbers at once."""
+    n = net.nodes[nid]
+    if not n.param_sources or selected(net, ("node", nid)) or form(net, nid) != "without":
+        return None
+    p = n.parents[0]
+    uid = next((n.param_sources[k] for k in _cells(net, n) if k in n.param_sources), "")
+    return n.source_by_uid(uid) or (net.arcs[p, nid].source_by_uid(uid) if (p, nid) in net.arcs else None) if uid else None
+
+
+def _cells(net: Network, n) -> list[str]:
+    row = D.absent_state(net.nodes[n.parents[0]])
+    return [f"{row}:{j}" for j in range(n.n)]
 
 
 def by_equation(net: Network, nid: str) -> bool:
@@ -120,6 +136,9 @@ def drop(net: Network, where, basis: str = G.GUESS) -> bool:
         for s in selected(net, where)[:1]:
             if not s.equation:
                 s.equation = h.expression           # so that selecting the study again brings its equation back
+    if where[0] == "node" and h.kind == CHANCE and form(net, h.id) == "without":
+        for k in _cells(net, h):
+            h.param_sources.pop(k, None)
     for s in h.sources:
         if s.used:
             s.used = False

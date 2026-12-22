@@ -312,3 +312,20 @@ def test_one_yes_no_parent_the_node_holds_the_chance_without_it():
     n = net.nodes["b"]
     assert np.allclose(n.table, [[0.3, 0.7], [0.2, 0.8]]) and "without A" in said[0]
     assert np.allclose(n.table_lo[1], [0.15, 0.7]) and np.allclose(n.table_hi[1], [0.3, 0.85])
+
+
+def test_a_paper_on_the_arrow_that_gave_both_numbers_is_named_on_the_node():
+    net = Network("both")
+    net.add_node("a", "A")
+    net.set_table("a", [0.5, 0.5])
+    net.add_node("b", "B")
+    net.add_arc("a", "b")
+    net.set_table("b", [[0.3, 0.7], [0.1, 0.9]])
+    s = paper("Proportion", "0.3")
+    net.arcs["a", "b"].sources.append(s)
+    n = net.nodes["b"]
+    n.param_sources = {"0:0": s.uid, "1:0": s.uid}
+    assert P.cited(net, "b") is s
+    P.drop(net, ("node", "b"))
+    assert P.cited(net, "b") is None and n.param_sources == {"0:0": s.uid} and n.basis == "guess"
+    assert np.allclose(n.table, [[0.3, 0.7], [0.1, 0.9]])
