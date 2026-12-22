@@ -2579,10 +2579,10 @@ class MainWindow(QMainWindow):
             w.say(f"Imported {name}. {note + ' ' if note else ''}{keep}")
         elif report.lines():
             info(w, "Workbook opened", f"{name} became a network: {report.summary()}.",
-                 "\n\n".join(report.brief()) + f"\n\n{keep}",
+                 "\n\n".join(report.brief() + ([report.linked] if report.linked else [])) + f"\n\n{keep}",
                  "" if report.brief() == report.lines() else "\n\n".join(report.lines()))
         else:
-            w.say(f"Opened {name}: {report.summary()}. {keep}")
+            w.say(f"Opened {name}: {report.summary()}. {report.linked + ' ' if report.linked else ''}{keep}")
         return w
 
     def _net_from_evidence(self, path: str):

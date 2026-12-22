@@ -313,6 +313,7 @@ class Report:
         self.counts: dict[str, int] = {}
         self.notes: list[str] = []
         self._seen: dict[str, int] = {}
+        self.linked = ""              # said when the pictures are linked and not copied: nothing went wrong
         self.unknown = 0              # nodes nobody gave a number for
         self.plain_nodes = 0          # nodes made from names when the workbook has no Nodes sheet
 
@@ -1712,8 +1713,8 @@ def _attach_files(net, workbook_path, pending, rep: Report):
     total = sum(v for v in small.values() if v <= EMBED_LIMIT)
     too_much = total > EMBED_TOTAL
     if too_much:
-        rep.note(f"The pictures and files add up to {total / 1024 ** 2:,.0f} MB, so the network keeps links to them and no "
-                 f"copies. Keep the folder “{stem} files” where it is.")
+        rep.linked = (f"Its pictures and files add up to {total / 1024 ** 2:,.0f} MB, so the network links to them and holds no "
+                      "copies: leave them where they are.")
     done: dict[tuple, Attachment | None] = {}
     blobs: dict[str, str] = {}
     for holder, src, name, full, caption, shown, embed in rows:

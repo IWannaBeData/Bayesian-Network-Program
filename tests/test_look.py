@@ -77,7 +77,8 @@ def test_a_theme_can_be_changed_while_the_program_runs(win):
         QTest.qWait(20)
         assert T.THEME == key
         img = win.view.viewport().grab().toImage()
-        assert QColor(img.pixel(3, img.height() - 4)).name().lower() == T.CANVAS.lower()
+        spots = [QColor(img.pixel(x, img.height() - 4)).name().lower() for x in range(2, 40)]       # (some fall on the grid's dots)
+        assert max(set(spots), key=spots.count) == T.CANVAS.lower()
         assert T.TEXT.lower() in win.guide.view.document().defaultStyleSheet().lower()
 
 

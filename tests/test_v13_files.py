@@ -106,7 +106,7 @@ def test_many_large_pictures_are_linked(tmp_path, monkeypatch):
     monkeypatch.setattr(X, "EMBED_TOTAL", 100)
     net = X.load(p)
     assert all(x.linked and x.find() for x in only_arrow(net).attachments) and not net.blobs
-    assert any("links to them" in t for t in net.import_report.lines())
+    assert "links to them" in net.import_report.linked
 
 
 def test_quotes_and_pdfs_survive_every_round_trip(tmp_path):

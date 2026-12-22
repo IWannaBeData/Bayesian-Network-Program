@@ -576,9 +576,9 @@ class GapsPanel(Panel):
         self.table = make_table(["Where", "What is missing", "Kind", "Answers waiting"], 1)
         for c in (0, 2, 3):
             self.table.horizontalHeader().setSectionResizeMode(c, QHeaderView.ResizeMode.Interactive)
-        self.table.setColumnWidth(0, 280)
-        self.table.setColumnWidth(2, 170)
-        self.table.setColumnWidth(3, 120)
+        self.table.setColumnWidth(0, 200)
+        self.table.setColumnWidth(2, 130)
+        self.table.setColumnWidth(3, 110)
         self.table.cellClicked.connect(self._clicked)
         lay.addWidget(self.table, 1)
         self.rows = []
