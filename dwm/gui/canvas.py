@@ -25,6 +25,7 @@ from .document import CLIP_MIME, Document
 NODE_W = 178.0
 ROW_H = 17.0
 MAX_ROWS = 10
+MANY_BANDS = 8          # with more "maybe connected" bands than this on the canvas they are drawn as thin lines
 HANDLE_R = 5.0
 
 _F_NAME = None
@@ -184,12 +185,21 @@ class BoxItem(QGraphicsItem):
     def hoverEnterEvent(self, ev):
         self.hover = True
         self.update()
+        self._update_bands()
 
     def hoverLeaveEvent(self, ev):
         self.hover = False
         self.update()
+        self._update_bands()
+
+    def _update_bands(self):
+        for a in self.arcs:
+            if isinstance(a, MaybeItem):
+                a.update()
 
     def itemChange(self, change, value):
+        if change == QGraphicsItem.GraphicsItemChange.ItemSelectedHasChanged:
+            self._update_bands()
         if change == QGraphicsItem.GraphicsItemChange.ItemPositionChange and self.scene() is not None:
             sc = self.scene()
             if getattr(sc, "snap", False) and not getattr(sc, "_loading", False):
@@ -1243,6 +1253,13 @@ class MaybeItem(ArcItem):
     def label(self) -> str:
         return ""
 
+    def quiet(self) -> bool:
+        """Among many bands only those of the box that is selected or pointed at have their full width."""
+        sc, hl = self.scene(), self.ctx.highlight_arcs
+        if sc is None or len(sc.maybes) <= MANY_BANDS or (hl is not None and any(a.key in hl for a in self.arcs_)):
+            return False
+        return not any(b.hover or b.isSelected() for b in (self.src, self.dst))
+
     def _curve(self, bow: float) -> list:
         """Points from the edge of one box to the edge of the other; `bow` is how far the middle stands aside."""
         a, b = self.src.place(), self.dst.place()
@@ -1294,10 +1311,14 @@ class MaybeItem(ArcItem):
         hl, nodes = self.ctx.highlight_arcs, self.ctx.highlight_nodes
         if (hl is not None and not any(a.key in hl for a in self.arcs_)) or (hl is None and nodes is not None):
             p.setOpacity(0.3)
-        color = T.mix(T.SELECT, T.CANVAS, 0.45) if self.isSelected() else S.maybe_color()
-        if self.hover and not self.isSelected():
+        color, wide = S.maybe_color(), 7.0
+        if self.isSelected():
+            color = T.mix(T.SELECT, T.CANVAS, 0.45)
+        elif self.hover:
             color = T.mix(T.ARROW_REF, T.CANVAS, 0.25)
-        p.setPen(QPen(color, 7.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap, Qt.PenJoinStyle.RoundJoin))
+        elif self.quiet():
+            color, wide = T.mix(T.ARROW_REF, T.CANVAS, 0.62), 2.0
+        p.setPen(QPen(color, wide, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap, Qt.PenJoinStyle.RoundJoin))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(self._path)
         p.setOpacity(1.0)
@@ -1748,6 +1769,10 @@ class CanvasView(QGraphicsView):
         r = QRectF()
         for i in items:
             r = r.united(i.sceneBoundingRect())
+        lines = {a for i in items if isinstance(i, BoxItem) for a in i.arcs if a.isVisible()}
+        for a in lines:                         # arrows and bands may run outside the boxes they join
+            if not selected_only or (a.src in items and a.dst in items):
+                r = r.united(a._path.boundingRect())
         r = r.adjusted(-40, -40, 40, 40)
         self.legend.refresh()                   # it settles how high the drawing area is
         self.fitInView(r, Qt.AspectRatioMode.KeepAspectRatio)

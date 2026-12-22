@@ -592,3 +592,32 @@ def test_a_maybe_link_bends_around_a_box_in_between(win):
         (a, b), (r, q) = (band.pts[0], band.pts[-1]), (band.src.place(), band.dst.place())
         for (x, y), box in ((a, r), (b, q)):                    # it reaches both boxes
             assert box[0] - 1 <= x <= box[2] + 1 and box[1] - 1 <= y <= box[3] + 1
+
+
+def test_many_maybe_links_stay_in_the_background_and_in_the_picture(win):
+    from dwm.core.model import Network
+    net = Network("Column")
+    for k in range(6):
+        net.add_node(f"n{k}", x=0, y=110 * k)
+    for a in range(6):
+        for b in range(a):
+            net.add_maybe(f"n{a}", f"n{b}")
+    win.doc.net = net
+    win.scene.rebuild()
+    bands = win.scene.maybes
+    assert len(bands) == 15 and all(b.quiet() for b in bands)
+    win.scene.node_item("n2").setSelected(True)
+    assert {b.arc.key for b in bands if not b.quiet()} == {b.arc.key for b in bands if "n2" in b.arc.key}
+    win.scene.clearSelection()
+    win.scene.node_item("n4").hoverEnterEvent(None)
+    assert sum(not b.quiet() for b in bands) == 5
+    win.scene.node_item("n4").hoverLeaveEvent(None)
+    assert all(b.quiet() for b in bands)
+    win.view.fit()
+    seen = win.view.mapToScene(win.view.viewport().rect()).boundingRect()
+    assert all(seen.contains(b._path.boundingRect().adjusted(0, 0, 1, 1)) for b in bands)
+    win.view.grab()
+    for b in list(bands)[8:]:
+        del net.arcs[b.arc.key]
+    win.scene.rebuild()
+    assert len(win.scene.maybes) == 8 and not any(b.quiet() for b in win.scene.maybes)
