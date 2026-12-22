@@ -254,8 +254,8 @@ def test_parts_of_the_node_page_open_when_asked_and_stay_that_way(gui):
     w.go_to_node("late_delivery")
     pump(app, 20, 60)
     page = w.inspector.page
-    assert not page.folds["states"].is_open() and not page.folds["parents"].is_open() and page.folds["numbers"].is_open()
-    assert "Heavy traffic" in page._parents_summary() and page._numbers_summary().startswith("Risk factors")
+    assert page.folds["states"].is_open() and not page.folds["parents"].is_open()
+    assert "Heavy traffic" in page._parents_summary()
     assert not page.change_fold.isVisible()                      # nothing observed: nothing to compare
     page.folds["parents"].button.click()
     w.doc.set_evidence("heavy_traffic", "hard", "yes")
@@ -302,6 +302,10 @@ def test_typing_a_bare_number_above_one_says_how_it_was_read(gui):
     root = next(n for n in w.doc.net.nodes.values() if not n.parents and n.def_type == "table")
     w.go_to_node(root.id)
     pump(app, 20, 60)
+    page = w.inspector.page
+    page.number.picker.deselect()                                # no paper: the other ways of giving numbers are there
+    page.number.other.set_open(True)
+    pump(app, 5, 20)
     view = next(v for v in w.inspector.findChildren(CptView) if v.isVisible())
     model = view.model()
     col = next(c for c in range(model.columnCount()) if model.is_value_col(c))

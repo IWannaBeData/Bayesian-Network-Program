@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
 from ..core import definitions as D
 from ..core import linknumbers as K
 from ..core import measures as M
+from ..core import onepaper as P
 from ..core.model import CHANCE, ModelError
 from ..core.ranking import correction_state
 from . import theme as T
@@ -279,6 +280,12 @@ class ArrowNumbersDialog(QDialog):
         self.ok.setEnabled(bool(bars))
 
     # ---- doing it
+    def _let_go(self, net) -> bool:
+        """A typed number is nobody's paper. It counts as a guess where there was a paper or a guess before."""
+        a = net.arcs[self.key]
+        self._was_guess = a.basis == "guess" or bool(P.selected(net, ("arc",) + self.key))
+        return True
+
     def apply(self) -> bool:
         """Put the numbers into the network. False when something was in the way (and was said)."""
         a = self.answers()
@@ -296,13 +303,15 @@ class ArrowNumbersDialog(QDialog):
                     self.doc.message.emit("That study is no longer there.")
                     return False
                 said = K.use_study(net, ("arc",) + self.key, s, base, overall, next(iter(got)))
-            elif kind == "chance":
+            elif self._let_go(net) and kind == "chance":
                 said = K.set_chances(net, *self.key, {k: v[0] for k, v in got.items()}, base)
             else:
                 said = K.set_ratio(net, *self.key, got, kind, base, overall)
         except ModelError as e:
             self.doc.message.emit(str(e))
             return False
+        if self.source is None and self._was_guess:
+            P.drop(net, ("arc",) + self.key)
         self.doc.commit("Use a study's number" if self.source is not None else "Set the arrow's numbers", "structure")
         if said:
             self.doc.message.emit(" ".join(said))
@@ -331,10 +340,10 @@ def open_arrow_numbers(doc, key, source=None, drawn=False, parent=None):
 
 def use_study(doc, where, source, parent=None):
     """The "Use this number" button. Asks only for what the study does not say."""
-    if where[0] == "arc" and K.kind_of(source.measure) in ("odds", "risk"):
+    if where[0] == "arc" and K.kind_of(source.measure) in ("odds", "risk") and not P.by_equation(doc.net, where[2]):
         return open_arrow_numbers(doc, where[1:], source, parent=parent)
     try:
-        said = K.use_study(doc.net, where, source)
+        said = P.pick(doc.net, where, source)
     except ModelError as e:
         doc.message.emit(str(e))
         return None

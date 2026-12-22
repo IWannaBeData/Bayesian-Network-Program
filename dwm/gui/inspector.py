@@ -6,7 +6,7 @@ import html
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
-                               QFormLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QPushButton, QScrollArea,
+                               QFormLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QPushButton, QRadioButton, QScrollArea,
                                QTabWidget, QVBoxLayout, QWidget)
 
 from ..core import analysis as A
@@ -20,10 +20,11 @@ from . import theme as T
 from .charts import DistributionChart, pct
 from . import charts as CH
 from .document import settings
-from .knowledge import BasisRow, PapersLine, PatientValues, StandingNote, TypePicker, ValueRow, risk_words
+from .knowledge import BasisRow, PatientValues, StandingNote, TypePicker, ValueRow, risk_words
 from .definition import DefinitionEditor, StatesEditor
 from .motion import quiet_states
-from .infotabs import FiguresTab, NotesTab, SourcesTab
+from .infotabs import FiguresTab, NotesTab, SourcesTab, TextBox
+from .onepaper import LinkRows, NodeNumber, select_paper
 from .relation import RelationTab
 from .response import ResponsePanel
 from .widgets import (ColorButton, FlowLayout, Fold, bus, clear_layout, discard, HelpButton, NumberEdit, button, fmt, heading, hint, line, link, reading, row,
@@ -190,8 +191,7 @@ class NodePage(QWidget):
         if n.kind == CHANCE:
             self.kind_of_thing = TypePicker(self.doc, lambda: self.doc.net.nodes.get(self.nid))
             self.kind_of_thing.setMinimumWidth(120)
-        self.ident.setProperty("role", "quiet")
-        hl.addWidget(row(self.kind_of_thing or kind, None, self.ident, HelpButton("code"), spacing=5))
+        hl.addWidget(row(self.kind_of_thing or kind, None, spacing=5))
         lay.addWidget(head)
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
@@ -217,16 +217,13 @@ class NodePage(QWidget):
             bl.addWidget(self.chart)
             self.stands = StandingNote(self.doc, nid, self.insp.select_node.emit, self._enter_number)
             bl.addWidget(self.stands)
-            self.about = reading("")
-            self.about.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            bl.addWidget(self.about)
             self.patient_fold = self._fold("inputs", "Type the values it depends on",
                                            True, self._patient_summary, "values")
             self.patient = PatientValues(self.doc, nid)
             self.patient_fold.add(self.patient)
             bl.addWidget(self.patient_fold)
-            self.papers = PapersLine(self.doc, lambda: self.doc.net.nodes.get(self.nid), lambda: self.tabs.setCurrentWidget(self.sources))
-            bl.addWidget(self.papers)
+            self.number = NodeNumber(self.doc, nid, self._new_paper, lambda: self.tabs.setCurrentWidget(self.sources))
+            self.defn = self.number.defn
             self.still = hint("")
             self.still_fix = link("Fix this…", self._fix_still)
             self.still_row = row(self.still, self.still_fix, spacing=6)
@@ -237,26 +234,67 @@ class NodePage(QWidget):
             self.util_label = reading("")
             self.util_label.hide()
             bl.addWidget(self.util_label)
+            if n.kind == CHANCE:
+                bl.addWidget(line())
+                bl.addWidget(self.number)
+        else:
+            self.states = None
+            self.known = self.value = self.stands = self.patient = self.patient_fold = self.about = None
+            self.still_row = None
+            self.change_fold = None
+            self.util_label = reading("")
+            bl.addWidget(self.util_label)
+        if n.kind != CHANCE:
+            self.number = None
+            self.defn = DefinitionEditor(self.doc, nid)
+            bl.addWidget(self.defn)
+        else:
+            self.about_fold = self._fold("about", "In words", False, lambda: self.about.text(), None)
+            self.about = reading("")
+            self.about.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            self.about_fold.add(self.about)
+            bl.addWidget(self.about_fold)
+        self.up_fold = self._fold("up", "What changes it", True, lambda: self._links_summary(True), "arrow")
+        self.up = LinkRows(self.doc, nid, True, insp.show_arc)
+        self.up_fold.add(self.up)
+        self.down_fold = self._fold("down", "What it changes", True, lambda: self._links_summary(False), "arrow")
+        self.down = LinkRows(self.doc, nid, False, insp.show_arc)
+        self.down_fold.add(self.down)
+        bl.addWidget(self.up_fold)
+        bl.addWidget(self.down_fold)
+        if n.kind != UTILITY:
             # what the findings changed: asked for, not always in view
             self.change_fold = self._fold("change", "Before and after", False, self._change_summary, "evidence")
             self.change_text = reading("")
             self.change_text.setTextFormat(Qt.TextFormat.RichText)
             self.change_fold.add(self.change_text)
             bl.addWidget(self.change_fold)
-            fo = self._fold("states", "States", False,
+        self.graph_fold = self._fold("graph", "Graph", False, lambda: "how each cause moves it", "response")
+        self.response = ResponsePanel(self.doc, nid)
+        self.graph_fold.add(self.response)
+        bl.addWidget(self.graph_fold)
+        bl.addStretch(1)
+        self.tabs.addTab(scrolled(body), "Numbers")
+
+        resolver = lambda: self.doc.net.nodes.get(self.nid)
+        self.sources = SourcesTab(self.doc, resolver, node_id=nid, open_arc=insp.show_arc)
+        self.figures = FiguresTab(self.doc, resolver)
+        self.notes = NotesTab(self.doc, resolver, node_fields=True)
+        self.tabs.addTab(self.sources, "Papers")
+
+        # what is set once: states, order of the parents, where the number stands, the identifier
+        setup = QWidget()
+        sl = QVBoxLayout(setup)
+        sl.setContentsMargins(12, 8, 12, 12)
+        sl.setSpacing(6)
+        if n.kind != UTILITY:
+            fo = self._fold("states", "States", True,
                             lambda: ", ".join(s.label or s.name for s in self.node.states) if self.node else "", "node")
             self.states = StatesEditor(self.doc, nid)
             fo.add(self.states)
-            bl.addWidget(fo)
-        else:
-            self.states = None
-            self.known = self.value = self.stands = self.patient = self.patient_fold = self.papers = None
-            self.still_row = None
-            self.change_fold = None
-            self.util_label = reading("")
-            bl.addWidget(self.util_label)
+            sl.addWidget(fo)
         self.parents_head = self._fold("parents", "Parents", False, self._parents_summary, "arrow")
-        bl.addWidget(self.parents_head)
+        sl.addWidget(self.parents_head)
         self.parents = QListWidget()
         self.parents.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.parents.itemDoubleClicked.connect(lambda it: self.insp.select_node.emit(it.data(Qt.ItemDataRole.UserRole)))
@@ -268,25 +306,10 @@ class NodePage(QWidget):
                                  link("Go to parent", self._goto_parent), spacing=2)
         self.parents_head.add(self.parents)
         self.parents_head.add(self.parents_tools)
-        fo = self._fold("numbers", "Probabilities" if n.kind == CHANCE else ("Scores" if n.kind == UTILITY else "Options"),
-                        True, self._numbers_summary, "table" if n.kind == CHANCE else "decision")
-        self.defn = DefinitionEditor(self.doc, nid)
-        fo.add(self.defn)
         self.basis = BasisRow(self.doc, nid)
-        fo.add(self.basis)
-        self.response = ResponsePanel(self.doc, nid)
-        fo.add(self.response)
-        bl.addWidget(fo)
-        bl.addStretch(1)
-        self.tabs.addTab(scrolled(body), "Numbers")
-
-        resolver = lambda: self.doc.net.nodes.get(self.nid)
-        self.sources = SourcesTab(self.doc, resolver, node_id=nid, open_arc=insp.show_arc)
-        self.figures = FiguresTab(self.doc, resolver)
-        self.notes = NotesTab(self.doc, resolver, node_fields=True)
-        self.tabs.addTab(self.sources, "Sources")
-        self.tabs.addTab(self.figures, "Figures")
-        self.tabs.addTab(self.notes, "Notes")
+        sl.addWidget(self.basis)
+        sl.addWidget(row(QLabel("Identifier"), self.ident, HelpButton("code"), None, spacing=5))
+        sl.addStretch(1)
 
         # look tab
         look = QWidget()
@@ -314,21 +337,33 @@ class NodePage(QWidget):
         self.watch.toggled.connect(lambda on: self._look("watch", on))
         fl.addRow(row(self.target, HelpButton("target"), None, spacing=3))
         fl.addRow(self.watch)
-        self.tabs.addTab(look, "Look")
+        self.more = more_tabs(self.tabs, [(self.figures, "Figures"), (self.notes, "Notes"), (scrolled(setup), "Setup"), (look, "Look")])
         self.refresh_all()
 
     @property
     def node(self):
         return self.doc.net.nodes.get(self.nid)
 
+    def _new_paper(self):
+        """Write down a new paper for this node's own number, and use it."""
+        add_and_use(self.doc, ("node", self.nid), self.sources, self)
+
+    def _links_summary(self, up: bool) -> str:
+        i = 1 if up else 0
+        net = self.doc.net
+        return ", ".join(net.nodes[a.key[1 - i]].name for a in net.arcs_of(self.nid) if a.key[i] == self.nid and not a.maybe)
+
     def _enter_number(self):
         """Open the numbers and put the cursor in the first box that takes one."""
         self.tabs.setCurrentIndex(0)
-        self.folds["numbers"].set_open(True)
         QTimer.singleShot(0, self._to_numbers)
 
     def _to_numbers(self):
         area = self.tabs.widget(0)
+        if self.number is not None and self.number.edit is not None and not self.number.other.is_open():
+            area.ensureWidgetVisible(self.number, 0, 60)
+            self.number.edit.setFocus()
+            return
         area.ensureWidgetVisible(self.defn, 0, 60)
         view = self.defn.table
         if view is not None:
@@ -352,10 +387,11 @@ class NodePage(QWidget):
             return
         self.value.refresh()
         self.stands.refresh()
-        text = " ".join((self.node.description or "").split()) if self.node is not None else ""
-        self.about.setText(text if len(text) <= 420 else text[:400].rsplit(" ", 1)[0] + " …")
-        self.about.setToolTip(text if len(text) > 420 else "")
-        self.about.setVisible(bool(text))
+        if self.about is not None:
+            text = " ".join((self.node.description or "").split()) if self.node is not None else ""
+            self.about.setText(text)
+            self.about_fold.setVisible(bool(text))
+            self.about_fold.refresh_summary()
         fits = PatientValues.fits(self.doc.net, self.node)
         self.patient_fold.setVisible(fits)
         if fits:
@@ -384,15 +420,6 @@ class NodePage(QWidget):
             return ""
         net = self.doc.net
         return ", ".join(net.nodes[p].name for p in n.parents if p in net.nodes)
-
-    def _numbers_summary(self) -> str:
-        n = self.node
-        if n is None:
-            return ""
-        if n.kind != CHANCE:
-            return ""
-        names = {"table": "A table", "noisy": "Independent causes", "effects": "Risk factors", "expression": "An equation"}
-        return names.get(n.def_type, "")
 
     def _change_rows(self):
         n = self.node
@@ -469,8 +496,8 @@ class NodePage(QWidget):
 
     def refresh_titles(self):
         k = self.sources.total()
-        self.tabs.setTabText(1, f"Sources {k}" if k else "Sources")
-        self.tabs.setTabText(2, f"Figures {self.figures.count()}" if self.figures.count() else "Figures")
+        self.tabs.setTabText(1, f"Papers {k}" if k else "Papers")
+        self.more.setTabText(0, f"Figures {self.figures.count()}" if self.figures.count() else "Figures")
 
     def refresh_look(self):
         n = self.node
@@ -496,6 +523,10 @@ class NodePage(QWidget):
         has = bool(n.parents)
         self.parents.setFixedHeight(min(5, max(1, len(n.parents))) * 25 + 8)
         self.parents_head.setVisible(has)
+        for rows, fo in ((self.up, self.up_fold), (self.down, self.down_fold)):
+            rows.build()
+            fo.setVisible(bool(rows.count))
+        self.graph_fold.setVisible(has and n.kind == CHANCE)
         for fo in self.folds.values():
             fo.refresh_summary()
         self.parents_tools.setVisible(len(n.parents) > 1)
@@ -630,8 +661,12 @@ class NodePage(QWidget):
         if n is None:
             return
         self.basis.refresh()
-        if self.papers is not None and kind in ("info", "all", "structure", "params"):
-            self.papers.refresh()
+        if self.number is not None and kind in ("info", "all", "structure", "params") and (origin is None or (
+                origin is not self.defn.sub and (self.defn.table is None or origin is not self.defn.table.m))):
+            self.number.build()
+        if kind in ("info", "params"):
+            self.up.build()
+            self.down.build()
         if self.kind_of_thing is not None:
             self.kind_of_thing.refresh()
         if kind in ("structure", "all"):
@@ -662,6 +697,23 @@ class NodePage(QWidget):
 
 # ------------------------------------------------------------------ arrow page
 
+def more_tabs(tabs: QTabWidget, pages) -> QTabWidget:
+    """The last tab of a page: what few people need every day, each on a page of its own."""
+    more = QTabWidget()
+    more.setDocumentMode(True)
+    for w, title in pages:
+        more.addTab(w, title)
+    tabs.addTab(more, "More")
+    return more
+
+
+def add_and_use(doc, where, sources: SourcesTab, parent=None):
+    """The form for a new paper, asking only for what fits here; the paper is then the one in use."""
+    s = sources.add_for(where)
+    if s is not None:
+        select_paper(doc, where, s, parent)
+
+
 class ArcPage(QWidget):
     def __init__(self, insp, key):
         super().__init__()
@@ -686,14 +738,9 @@ class ArcPage(QWidget):
                                   for i, k in enumerate(self.key)))
         title.setToolTip("Click a name to open that node")
         title.linkActivated.connect(lambda i: insp.select_node.emit(self.key[int(i)]))
-        self.used = QCheckBox("Used in the calculation")
+        self.used = QCheckBox("In the calculation")
         self.used.setToolTip("Off: the arrow is kept for reference only. It holds sources and notes but changes no result.")
         self.used.toggled.connect(self._set_used)
-        hl.addWidget(row(self.used, HelpButton("reference"), None, spacing=3))
-        self.reading = reading("")
-        hl.addWidget(self.reading)
-        self.papers = PapersLine(self.doc, lambda: self.doc.net.arcs.get(self.key), lambda: self.tabs.setCurrentWidget(self.sources))
-        hl.addWidget(self.papers)
         lay.addWidget(head)
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
@@ -702,16 +749,15 @@ class ArcPage(QWidget):
         self.sources = SourcesTab(self.doc, resolver)
         self.figures = FiguresTab(self.doc, resolver)
         self.notes = NotesTab(self.doc, resolver, describe=False)
-        self.relation = RelationTab(self.doc, self.key, add_study=self._add_study,
-                                    show_sources=lambda: self.tabs.setCurrentWidget(self.sources), set_used=self._set_used)
-        self.tabs.addTab(self.relation, "Relationship")
-        self.tabs.addTab(self.sources, "Sources")
-        self.tabs.addTab(self.figures, "Figures")
-        self.tabs.addTab(self.notes, "Notes")
+        self.relation = RelationTab(self.doc, self.key, self._new_paper, lambda: self.tabs.setCurrentWidget(self.sources),
+                                    insp.select_node.emit, self._set_used)
+        self.tabs.addTab(self.relation, "Effect")
+        self.tabs.addTab(self.sources, "Papers")
         look = QWidget()
         fl = QFormLayout(look)
         fl.setContentsMargins(12, 12, 12, 12)
         fl.setVerticalSpacing(9)
+        fl.addRow(row(self.used, HelpButton("reference"), None, spacing=3))
         self.label = QLineEdit()
         self.label.setToolTip("Text shown on the arrow. Leave empty to show the reported measure of its first source.")
         self.label.editingFinished.connect(lambda: self._look("label", self.label.text().strip()))
@@ -733,7 +779,8 @@ class ArcPage(QWidget):
         fl.addRow(line())
         fl.addRow(row(button("Reverse arrow", self._reverse, tip="Turn the arrow around and recompute both tables so every answer stays the same"),
                       button("Delete", lambda: self.doc.delete(arcs=[self.key])), None))
-        self.tabs.addTab(look, "Arrow")
+        self.more = more_tabs(self.tabs, [(self.figures, "Figures"), (self.notes, "Notes"), (scrolled(self.relation.words), "In words"),
+                                          (look, "Arrow")])
         self.refresh_all()
 
     @property
@@ -757,17 +804,13 @@ class ArcPage(QWidget):
         self.style.setCurrentIndex(max(0, self.style.findData(a.style)))
         for w in (self.used, self.label, self.width, self.color, self.style):
             w.blockSignals(False)
-        p, c = net.nodes[a.parent], net.nodes[a.child]
-        self.papers.refresh()
-        if a.relation:
-            self.reading.setText(f"{p.name} {a.relation} {c.name}")
-        self.reading.setVisible(bool(a.relation))
-        self.tabs.setTabText(self.tabs.indexOf(self.sources), f"Sources {self.sources.count()}" if self.sources.count() else "Sources")
-        self.tabs.setTabText(self.tabs.indexOf(self.figures), f"Figures {self.figures.count()}" if self.figures.count() else "Figures")
+        k = self.sources.count()
+        self.tabs.setTabText(1, f"Papers {k}" if k else "Papers")
+        self.more.setTabText(0, f"Figures {self.figures.count()}" if self.figures.count() else "Figures")
 
-    def _add_study(self):
-        self.tabs.setCurrentWidget(self.sources)
-        self.sources.add()
+    def _new_paper(self):
+        """Write down a new paper for this arrow's number, and use it."""
+        add_and_use(self.doc, ("arc",) + self.key, self.sources, self)
 
     def _set_used(self, on):
         a = self.arc
@@ -965,7 +1008,8 @@ class NetworkPage(QWidget):
         self._want_checks = False
         nodes = list(net.nodes.values())
         used = sum(1 for a in net.arcs.values() if a.used)
-        ref = len(net.arcs) - used
+        maybe = sum(1 for a in net.arcs.values() if a.maybe)
+        ref = len(net.arcs) - used - maybe
         holders = nodes + list(net.arcs.values()) + list(net.submodels.values()) + [net]
         nsrc = sum(len(h.sources) for h in holders)
         nfig = sum(len(h.attachments) for h in holders)
@@ -973,6 +1017,7 @@ class NetworkPage(QWidget):
         for n in nodes:
             by_status[n.status or "not set"] = by_status.get(n.status or "not set", 0) + 1
         rows = [("Nodes", f"{len(nodes):,}"), ("Arrows", f"{used:,}" + (f" (+ {ref:,} reference-only)" if ref else "")),
+                ("Maybe connected", f"{maybe:,}"),
                 ("Sections", f"{len(net.submodels):,}"), ("Sources", f"{nsrc:,}"), ("Figures and files", f"{nfig:,}"),
                 ("Evidence", f"{len(net.evidence):,}")]
         rows = rows[:2] + [x for x in rows[2:] if x[1] != "0"]
@@ -1204,6 +1249,110 @@ class MultiPage(QWidget):
 
 # ------------------------------------------------------------------ the inspector
 
+class MaybePage(QWidget):
+    """A tentative link: why somebody thinks so, what the papers say, and what came of it. Never a number."""
+
+    def __init__(self, insp, key):
+        super().__init__()
+        self.insp, self.doc, self.key = insp, insp.doc, tuple(key)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        head = QWidget()
+        hl = QVBoxLayout(head)
+        hl.setContentsMargins(12, 10, 12, 8)
+        self.title = QLabel("")
+        self.title.setProperty("role", "title")
+        self.title.setWordWrap(True)
+        self.title.setTextFormat(Qt.TextFormat.RichText)
+        self.title.linkActivated.connect(lambda i: insp.select_node.emit(self.key[int(i)]))
+        hl.addWidget(self.title)
+        says = row(hint("Maybe connected. It changes no number."), HelpButton("maybe"), spacing=3)
+        says.layout().setStretch(0, 1)
+        hl.addWidget(says)
+        lay.addWidget(head)
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        lay.addWidget(self.tabs, 1)
+        body = QWidget()
+        bl = QVBoxLayout(body)
+        bl.setContentsMargins(12, 8, 12, 12)
+        bl.setSpacing(8)
+        bl.addWidget(heading("Why"))
+        self.why = TextBox(height=70, placeholder="Why these two may overlap")
+        self.why.committed.connect(self._set_why)
+        bl.addWidget(self.why)
+        bl.addWidget(heading("What the papers say"))
+        self.found = {}
+        for code, text in (("", "Still to check"), ("connected", "Connected"), ("not connected", "Not connected")):
+            b = QRadioButton(text)
+            b.toggled.connect(lambda on, c=code: self._set_found(c) if on else None)
+            self.found[code] = b
+        bl.addWidget(row(*self.found.values(), None, spacing=12))
+        bl.addWidget(heading("Make it an arrow"))
+        self.arrows = [button("", lambda _=False, i=i: self._arrow(i)) for i in (0, 1)]
+        for b in self.arrows:
+            bl.addWidget(row(b, None))
+        bl.addStretch(1)
+        bl.addWidget(row(None, link("Delete", lambda: self.doc.delete(arcs=[self.key]), "Take the band away")))
+        self.tabs.addTab(scrolled(body), "Link")
+        resolver = lambda: self.doc.net.arcs.get(self.key)
+        self.sources = SourcesTab(self.doc, resolver)
+        self.figures = FiguresTab(self.doc, resolver)
+        self.notes = NotesTab(self.doc, resolver, describe=False)
+        self.tabs.addTab(self.sources, "Papers")
+        self.more = more_tabs(self.tabs, [(self.figures, "Figures"), (self.notes, "Notes")])
+        self.refresh_all()
+
+    @property
+    def arc(self):
+        return self.doc.net.arcs.get(self.key)
+
+    def refresh_all(self):
+        a, net = self.arc, self.doc.net
+        if a is None:
+            return
+        names = [net.nodes[i].name for i in self.key]
+        self.title.setText("  –  ".join(f"<a href='{i}' style='color:{T.TEXT}; text-decoration:none'>{html.escape(x)}</a>"
+                                       for i, x in enumerate(names)))
+        self.why.set_text(a.description)
+        for b in self.found.values():
+            b.blockSignals(True)
+        self.found[a.found].setChecked(True)
+        for b in self.found.values():
+            b.blockSignals(False)
+        self.arrows[0].setText(f"{names[0]} → {names[1]}")
+        self.arrows[1].setText(f"{names[1]} → {names[0]}")
+        k = self.sources.count()
+        self.tabs.setTabText(1, f"Papers {k}" if k else "Papers")
+
+    def _set_why(self, text):
+        a = self.arc
+        if a is not None and a.description != text.strip():
+            a.description = text.strip()
+            self.doc.commit("Say why they may be connected", "info", origin=self)
+
+    def _set_found(self, code):
+        a = self.arc
+        if a is not None and a.found != code:
+            a.found = code
+            self.doc.commit("Say what the papers show", "info", origin=self)
+
+    def _arrow(self, i: int):
+        p, c = self.key if i == 0 else self.key[::-1]
+        if self.doc.add_arc(p, c) is not None:
+            self.insp.select_arc.emit((p, c))
+
+    def on_changed(self, kind, origin):
+        if self.arc is None:
+            return
+        if kind in ("info", "all"):
+            for t in (self.sources, self.figures, self.notes):
+                if origin is not t:
+                    t.build()
+        self.refresh_all()
+
+
 class Inspector(QWidget):
     select_node = Signal(str)
     select_arc = Signal(object)
@@ -1238,9 +1387,16 @@ class Inspector(QWidget):
                 self.page.defn.preview.m.nid = new
             if self.page.defn.sub is not None:
                 self.page.defn.sub.nid = new
+            if self.page.number is not None:
+                self.page.number.rename(new)
+            self.page.up.nid = self.page.down.nid = new
+        if isinstance(self.page, MaybePage):
+            self.page.key = tuple(new if i == old else i for i in self.page.key)
+            self.page.refresh_all()
         if isinstance(self.page, ArcPage):
             k = self.page.key
             self.page.key = (new if k[0] == old else k[0], new if k[1] == old else k[1])
+            self.page.relation.rename(self.page.key)
         if isinstance(self.page, MultiPage):
             self.page.nodes = [new if i == old else i for i in self.page.nodes]
         self.sel = (tuple(new if i == old else i for i in self.sel[0]),
@@ -1263,7 +1419,7 @@ class Inspector(QWidget):
         elif total == 1 and nodes:
             self.page = NodePage(self, nodes[0])
         elif total == 1 and arcs:
-            self.page = ArcPage(self, arcs[0])
+            self.page = (MaybePage if net.arcs[arcs[0]].maybe else ArcPage)(self, arcs[0])
         elif total == 1 and subs:
             self.page = SubmodelPage(self, subs[0])
         else:
@@ -1312,13 +1468,18 @@ class Inspector(QWidget):
             self.page.layout().insertWidget(0, row(b, None, margins=(8, 6, 8, 0)))
 
     def show_tab(self, title: str):
+        """Bring up the page whose tab starts with `title`, also one under More."""
         tabs = getattr(self.page, "tabs", None)
         if tabs is None:
             return
-        for i in range(tabs.count()):
-            if tabs.tabText(i).startswith(title):
-                tabs.setCurrentIndex(i)
-                return
+        title = {"Sources": "Papers", "Relationship": "Effect"}.get(title, title)
+        for holder in (tabs, getattr(self.page, "more", None)):
+            for i in range(holder.count() if holder is not None else 0):
+                if holder.tabText(i).startswith(title):
+                    holder.setCurrentIndex(i)
+                    if holder is not tabs:
+                        tabs.setCurrentWidget(holder)
+                    return
 
     def figures_tab(self):
         return getattr(self.page, "figures", None)
@@ -1330,6 +1491,8 @@ class Inspector(QWidget):
         net = self.doc.net
         nodes, arcs, subs = self.sel
         gone = any(i not in net.nodes for i in nodes) or any(k not in net.arcs for k in arcs) or any(s not in net.submodels for s in subs)
+        if isinstance(self.page, (ArcPage, MaybePage)) and self.page.key in net.arcs:       # a pale band became an arrow, or the reverse
+            gone = gone or isinstance(self.page, MaybePage) != net.arcs[self.page.key].maybe
         if gone:
             self.show_selection(nodes, arcs, subs, force=True)
             return

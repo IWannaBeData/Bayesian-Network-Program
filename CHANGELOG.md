@@ -1,6 +1,21 @@
 # Changelog
 
-## Next
+## 1.5.0 (22 December 2026)
+
+One number, one paper
+
+- A node says how common it is; an arrow says what it does. Each number comes from one selected paper, and while a paper is
+  selected there is nothing else to fill in. Pick another from the list, write a new one down, or just guess: the number
+  stays and the box opens.
+- An equation from a paper is shown as an equation. Selecting another paper and coming back brings it back.
+- On a node with causes, a paper's share is the share in everybody; the chance without any cause is worked out from it.
+- The panel has three pages: Numbers (or Effect), Papers, and More.
+
+Maybe connected
+
+- A pale band between two nodes that may have something to do with each other. It has no direction and no number and never
+  changes a result. Its page keeps why, the papers, and what came of it; one click makes it an arrow.
+- An Excel workbook lists them on the sheet "Maybe connected". Analyze > Gaps lists the ones still to check.
 
 A plain look
 
@@ -10,6 +25,14 @@ A plain look
   share the last stretch. An arrow goes around a box that is in its way. Tidy layout sets causes left and effects right.
 - Error bars are on from the start, drawn on the bars, and move with them.
 - A number nobody gave: an ordinary box with empty bars and a small red "!" in the corner.
+
+Graphs with your own data points
+
+- "Show graph" beside an equation opens its curve next to a small table. Type points, paste them from a spreadsheet, or drag
+  them in the graph; Low and High are error bars (a 95% interval or a standard error).
+- A straight line or an S-curve is fitted through the points with its 95% interval. With an error bar on every point, short
+  bars count more. "Use my line in the node" puts it into the network, as one step to undo.
+- Points are kept in the file. Points read off the equation are drawn as open circles, so they never pass for measurements.
 
 ## 1.4.0 (22 December 2026)
 
