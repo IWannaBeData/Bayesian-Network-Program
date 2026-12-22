@@ -170,6 +170,7 @@ class ResponsePanel(QWidget):
         self.pick.setVisible(len(n.parents) > 1)
         pid = self.pick.currentData()
         p = net.nodes[pid]
+        self.chart.setVisible(n.basis != "not known")
         if n.basis == "not known":
             self.chart.set_data([], None, [])
             self.text.setText("Not known yet: some of its numbers are missing.")

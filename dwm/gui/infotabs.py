@@ -1098,7 +1098,8 @@ class SourcesTab(QWidget):
         """The studies of one place, in the order the person chose for studies."""
         net = self.doc.net
         h = self.holder(key)
-        if len(sources) > 1 and h is not None:
+        own_arrow = key is None and self.node_id is None        # (an arrow's page says it above its tabs)
+        if len(sources) > 1 and h is not None and not own_arrow:
             text, more = papers_text(h, net)
             if text:
                 lab = hint(text)
