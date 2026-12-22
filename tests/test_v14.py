@@ -340,3 +340,21 @@ def test_a_value_typed_into_an_equation_is_no_gap():
     net.add_node("child", "Child", states=("yes", "no"))
     net.add_arc("age", "child")
     assert not G.is_input(net, net.nodes["age"])                # something else needs its rate
+
+
+def test_pictures_come_before_other_files_and_say_whose_they_are(tmp_path):
+    pytest.importorskip("PySide6")
+    from dwm.core.model import Attachment
+    from dwm.gui.document import Document
+    from dwm.gui.infotabs import FiguresTab
+    net = Network("Made up")
+    a, b = Source(citation="Early A. Made up. 2001."), Source(citation="Later B. Made up. 2002.", used=True)
+    n = net.add_node("x", "X")
+    n.sources += [a, b]
+    n.attachments += [Attachment(name="one.pdf", mime="application/pdf", path="one.pdf", source=a.uid),
+                      Attachment(name="two.png", mime="image/png", path="two.png", source=a.uid),
+                      Attachment(name="three.png", mime="image/png", path="three.png", source=b.uid)]
+    tab = FiguresTab(Document(net), lambda: n)
+    texts = [tab.list.item(i).text() for i in range(3)]
+    assert [t.split("\n")[1] for t in texts] == ["three.png", "two.png", "one.pdf"]
+    assert texts[0].split("\n")[0] == b.label()

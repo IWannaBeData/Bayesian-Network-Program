@@ -1038,8 +1038,8 @@ class SourcesTab(QWidget):
         self.build()
 
     def small_pictures(self) -> bool:
-        """Closed cards show their pictures too, unless there are so many that the page would be slow to open."""
-        return self.total() <= 40
+        """Closed cards show their pictures too. (Long lists open in parts and a picture is read when it is seen.)"""
+        return True
 
     # ---- where things live
     def holder(self, key=None):
@@ -1702,13 +1702,17 @@ class FiguresTab(QWidget):
         blank = QPixmap(112, 112)
         blank.fill(QColor(T.PANEL))
         blank = QIcon(blank)
-        for a in h.attachments:
-            it = QListWidgetItem(blank, a.caption or a.name)
+        named = {s.uid: s for s in h.sources}
+        used = {s.uid for s in h.sources if s.used}
+        # what can be looked at comes first, and among that the pictures of the study in use
+        for a in sorted(h.attachments, key=lambda a: (not a.is_image, a.source not in used)):
+            whose = named[a.source].label() + "\n" if a.source in named else ""
+            it = QListWidgetItem(blank, whose + (a.caption or a.name))
             self.waiting[a.uid] = (it, a)
             it.setData(Qt.ItemDataRole.UserRole, a.uid)
             tip = a.name + ("\n" + a.caption if a.caption else "")
             tip += "\nLinked file: " + a.path if a.path and not a.blob else ""
-            src = h.source_by_uid(a.source) if a.source else None
+            src = named.get(a.source)
             if src is not None:
                 tip += "\nBelongs to the source: " + src.label()
             it.setToolTip(tip)
