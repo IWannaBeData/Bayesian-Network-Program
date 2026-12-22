@@ -537,13 +537,6 @@ def test_workbooks_open_drop_and_merge(gui, tmp_path, monkeypatch):
     assert "road_works" in net.nodes and net.arcs[("road_works", "heavy_traffic")].used is False
     assert [s.value for s in net.arcs[("heavy_traffic", "late_delivery")].sources][-1] == "2.9"
     assert net.query("late_delivery", {"heavy_traffic": "yes"})["yes"] == pytest.approx(before)
-    # the example workbook command writes a workbook and its folder
-    ex = str(tmp_path / "Example network workbook.xlsx")
-    monkeypatch.setattr(QFileDialog, "getSaveFileName", staticmethod(lambda *a, **k: (ex, "")))
-    QTimer.singleShot(400, closer)
-    w.excel_example()
-    pump(app, 10, 50)
-    assert os.path.exists(ex) and os.path.isdir(str(tmp_path / "Example network workbook files"))
     assert not errors, errors[0] if errors else ""
     for x in (w, w2, w3):
         x.doc.dirty = False

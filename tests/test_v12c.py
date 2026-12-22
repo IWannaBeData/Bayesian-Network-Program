@@ -230,21 +230,22 @@ def test_the_message_banner_lies_over_the_canvas_and_does_not_move_it(gui):
     close(w)
 
 
-def test_examples_are_in_the_help_menu_and_not_on_the_start_card(gui):
+def test_no_start_card_and_no_examples_in_the_menus(gui, monkeypatch):
     app = gui
-    from dwm.gui.outline import Welcome
-    from PySide6.QtWidgets import QLabel, QListWidget
+    from dwm.gui import guide_text, outline
     w = window(app)
-    card = Welcome(w, [(k, t, d) for k, t, d, _f in examples.EXAMPLES], [])
-    assert not card.findChildren(QListWidget)
-    assert not any("Examples" in lab.text() for lab in card.findChildren(QLabel))
-    menus = {a.text().replace("&", ""): a.menu() for a in w.menuBar().actions()}
-    help_titles = [a.text() for a in menus["Help"].actions()]
-    assert "Examples" in help_titles
-    assert "Examples" not in [a.text() for a in menus["File"].actions()]
-    ex = next(a.menu() for a in menus["Help"].actions() if a.text() == "Examples")
-    assert len(ex.actions()) == len(examples.EXAMPLES)
-    card.deleteLater()
+    assert not hasattr(outline, "Welcome") and not hasattr(w, "show_welcome")
+    names = [label for label, _a in w.commands()]
+
+    def all_of(menu):
+        for a in menu.actions():
+            yield a.text()
+            if a.menu():
+                yield from all_of(a.menu())
+    names += [x for a in w.menuBar().actions() for x in all_of(a.menu())]
+    assert not [x for x in names if "xample" in x or "Welcome" in x]
+    assert any("recent" in x.lower() for x in names) and any(x.startswith("Open") for x in names)
+    assert not [t[0] for t in guide_text.TOPICS if len(t) != 5 or "Late delivery example" in t[4]]
     close(w)
 
 

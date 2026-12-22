@@ -18,8 +18,6 @@ from PySide6.QtCore import QSettings, QTimer                                   #
 from PySide6.QtTest import QTest                                               # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog               # noqa: E402
 
-DEMOS = ["delivery", "asia", "sample", "noisy", "effects", "test", "decision", "backward", "do", "strength", "path", "voi",
-         "sensitivity", "impact", "bands", "sources", "arrowinfo", "regression"]
 
 
 @pytest.fixture(scope="module")
@@ -69,23 +67,6 @@ def test_window_and_evidence(gui):
     pump(app, 20, 100)
     w.doc.dirty = False
     w.close()
-    assert not errors, errors[0]
-
-
-@pytest.mark.parametrize("key", DEMOS)
-def test_guide_demo(gui, key):
-    app, errors = gui
-    from dwm import examples
-    from dwm.gui import mainwindow as MW
-    w0 = MW.MainWindow(examples.asia())
-    w0.show()
-    pump(app, 20, 50)
-    w = MW.run_demo(key, w0)
-    pump(app, 30, 400)
-    for x in {w0, w} - {None}:
-        x.doc.dirty = False
-        x.close()
-    pump(app)
     assert not errors, errors[0]
 
 
@@ -278,4 +259,3 @@ def test_every_guide_page_has_a_worked_example():
     lists_only = {"shortcuts"}                       # a plain list of keys, nothing to work through
     missing = [t[0] for t in guide_text.TOPICS if "<b>Example.</b>" not in t[4] and t[0] not in lists_only]
     assert not missing, missing
-    assert all(t[5] in DEMOS for t in guide_text.TOPICS if t[5])

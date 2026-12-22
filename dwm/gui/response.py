@@ -5,15 +5,16 @@ import math
 
 from PySide6.QtCore import QTimer, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QPainterPath, QPen
-from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QGridLayout, QLabel, QRadioButton, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QGridLayout, QHBoxLayout, QLabel, QPushButton,
+                               QRadioButton, QVBoxLayout, QWidget)
 
 from ..core import analysis as A
 from ..core import definitions as D
+from ..core import onepaper
 from ..core.model import CHANCE, DEF_EXPR, ModelError
 from . import theme as T
 from .charts import ChartWidget, _ticks, num, pct, points, tick_pct
-from .widgets import HelpButton, NumberEdit, beep, fmt, heading, hint, reading, row
+from .widgets import HelpButton, NumberEdit, beep, button, fmt, heading, hint, reading, row
 
 
 class ResponseChart(ChartWidget):
@@ -250,8 +251,15 @@ class RegressionDialog(QDialog):
         net = doc.net
         n = net.nodes[nid]
         self.setWindowTitle(f"Regression for {n.name}")
-        self.setMinimumWidth(620)
-        lay = QVBoxLayout(self)
+        self.graph = None
+        self.taken = None       # (equation, basis) of a line fitted through the points, while it stands unchanged
+        self.sides = QHBoxLayout(self)
+        self.sides.setSpacing(10)
+        form = QWidget()
+        form.setMinimumWidth(598)
+        self.sides.addWidget(form)
+        lay = QVBoxLayout(form)
+        lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(9)
         vals = n.state_values()
         # a yes/no node starts with the straight-line form (each parent adds to the chance); logistic is the other choice
@@ -396,12 +404,18 @@ class RegressionDialog(QDialog):
         lay.addWidget(self.preview)
         self.says = hint("")
         lay.addWidget(self.says)
+        lay.addStretch(1)
+        self.graph_button = button("Show graph", self._toggle_graph,
+                                   tip="The equation as a curve while you type, with your own data points and error bars beside it")
+        self.graph_button.setVisible(bool(n.parents))
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         self.ok_button = bb.button(QDialogButtonBox.StandardButton.Ok)
         self.ok_button.setText("Use this equation")
         bb.accepted.connect(self._accept)
         bb.rejected.connect(self.reject)
-        lay.addWidget(bb)
+        end = row(self.graph_button, None, spacing=8)
+        end.layout().addWidget(bb)
+        lay.addWidget(end)
         for _pid, _st, e in self.terms:
             e.textChanged.connect(lambda _t: self._update())
         for e in (self.intercept, self.sd, self.base):
@@ -411,6 +425,53 @@ class RegressionDialog(QDialog):
             self.form_linear.toggled.connect(self._switch_form)
             self._show_form()
         self._update()
+        if n.parents and self.doc.net.settings.get("regression_graph", True) is not False:
+            self._toggle_graph()
+
+    # ---- the graph beside the form
+    def _toggle_graph(self):
+        on = self.graph is None or self.graph.isHidden()
+        if on and self.graph is None:
+            from .reggraph import RegressionGraph
+            self.graph = RegressionGraph(self.doc, self.nid, self)
+            self.graph.taken.connect(self._take_line)
+            self.finished.connect(self.graph._closed)
+            for b in self.graph.findChildren(QPushButton):
+                b.setAutoDefault(False)
+            self.sides.addWidget(self.graph, 1)
+        self.graph.setVisible(on)
+        self.graph_button.setText("Hide graph" if on else "Show graph")
+        self.doc.net.settings["regression_graph"] = on
+        self._draw()
+        self.layout().activate()
+        size, least = self.sizeHint(), self.minimumSizeHint()
+        room = self.screen().availableSize()
+        if on:
+            self.resize(max(least.width(), min(1120, room.width() - 40)), max(least.height(), min(700, room.height() - 60)))
+        else:
+            self.setMinimumWidth(620)
+            self.resize(620, size.height())
+
+    def _draw(self):
+        spec = self.spec()
+        if self.graph is not None and not self.graph.isHidden() and spec is not None:
+            self.graph.show_equation(D.regression_formula(spec))
+
+    def _take_line(self, spec: dict, sd: float, made: bool):
+        """The line fitted through the points becomes the equation in the form."""
+        if self.form_linear is not None:
+            self.as_b.setChecked(True)
+            (self.form_logistic if spec["kind"] == "logistic" else self.form_linear).setChecked(True)
+        for pid, st, e in self.terms:
+            e.set_value(next((t["coef"] for t in spec["terms"] if t["parent"] == pid and st is None), 0.0), 6)
+        self.intercept.set_value(spec["intercept"], 6)
+        if self.sd is not None and sd > 0:
+            self.sd.set_value(sd, 4)
+        if self.kind == "logistic":
+            self._intercept_typed()
+        self._update()
+        now = self.spec()
+        self.taken = (D.regression_formula(now), "guess" if made else "worked out") if now else None
 
     # ---- linear or logistic (yes/no nodes)
     def _show_form(self):
@@ -429,7 +490,8 @@ class RegressionDialog(QDialog):
 
     def _fit(self):
         """Grow to what the form now shown needs (the logistic form has two more rows)."""
-        need = self.sizeHint().height()
+        shown = self.graph is not None and not self.graph.isHidden()
+        need = (self.minimumSizeHint() if shown else self.sizeHint()).height()
         if self.height() < need:
             self.resize(self.width(), need)
 
@@ -541,6 +603,7 @@ class RegressionDialog(QDialog):
             self.says.setText("A number is missing or not above zero.")
             return
         self.preview.setText(D.regression_formula(spec))
+        self._draw()
         n = self.doc.net.nodes[self.nid]
         if self.kind == "logistic":
             p0 = 1 / (1 + math.exp(-spec["intercept"]))
@@ -563,7 +626,11 @@ class RegressionDialog(QDialog):
             if changed_type:
                 net.set_def_type(self.nid, DEF_EXPR)
             n.expression = D.regression_formula(spec)
+            if self.taken and self.taken[0] == n.expression:
+                onepaper.drop(net, ("node", self.nid), basis=self.taken[1])
             net.touch_params(n)
+            if self.graph is not None:
+                n.graph_data = self.graph.points()
         except ModelError as e:
             self.doc.message.emit(str(e))
             return

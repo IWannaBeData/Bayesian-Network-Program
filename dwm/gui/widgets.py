@@ -18,7 +18,6 @@ class _Bus(QObject):
     """Application-wide signals, so any widget can open the guide or post a status line."""
     guide = Signal(str)          # topic id
     status = Signal(str)
-    demo = Signal(str)           # "show me" example id
     goto = Signal(object)        # ("node", id) | ("arc", parent, child) | ("sub", id) | ("net",): show that thing
 
 

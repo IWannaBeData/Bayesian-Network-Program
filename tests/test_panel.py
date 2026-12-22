@@ -251,3 +251,85 @@ def test_a_maybe_line_changes_nothing_and_becomes_an_arrow_when_asked(gui, monke
     assert not a.maybe and a.used and w.doc.net.nodes[a.key[1]].parents == [a.key[0]]
     close(w)
     assert not errors, errors[0]
+
+
+def measured():
+    from dwm.core.model import State
+    net = Network("blood")
+    net.add_node("h", "Level")
+    net.nodes["h"].states = [State("low"), State("mid"), State("high")]
+    for s, (lo, hi) in zip(net.nodes["h"].states, ((5, 9), (9, 13), (13, 17))):
+        s.lo, s.hi = lo, hi
+    net.set_table("h", [0.2, 0.5, 0.3])
+    net.add_node("t", "Outcome")
+    net.add_arc("h", "t")
+    return net
+
+
+POINTS = "6\t80%\t70%\t88%\n9\t45%\t35%\t55%\n12\t15%\t9%\t23%\n15\t4%\t2%\t9%"
+
+
+def test_the_regression_form_draws_what_is_typed_and_takes_a_fitted_line(gui):
+    app, errors = gui
+    from dwm.gui.document import Document
+    from dwm.gui.response import RegressionDialog
+    doc = Document(measured())
+    before = doc.net.to_dict()
+    r = RegressionDialog(doc, "t")
+    r.show()
+    pump(app)
+    assert r.graph.isVisible()
+    r.form_logistic.setChecked(True)
+    r.intercept.setText("4")
+    r.terms[0][2].setText("-0.5")
+    pump(app)
+    xs, ys = r.graph.chart.curve
+    assert ys[0] == pytest.approx(1 / (1 + 2.718281828459045 ** -(4 - 0.5 * xs[0])), abs=1e-9)
+    r.graph._pasted(POINTS)
+    r.graph._option("line", "s")
+    pump(app)
+    fit = r.graph.fit
+    assert fit["ok"] and r.graph.use.isEnabled()
+    r.graph.draft.undo()                                         # back to before the line was chosen: the equation stays
+    r.graph._option("line", "s")
+    pump(app)
+    r.graph.use.click()
+    pump(app)
+    assert r.kind == "logistic" and r.spec()["terms"][0]["coef"] == pytest.approx(fit["b"], rel=1e-5)
+    assert r.spec()["intercept"] == pytest.approx(fit["a"], rel=1e-5)
+    assert doc.net.to_dict() == {**before, "settings": doc.net.to_dict()["settings"]}          # nothing changed so far
+    r._accept()
+    n = doc.net.nodes["t"]
+    assert n.expression.startswith("logistic(") and n.basis == "worked out" and len(n.graph_data["h"]["points"]) == 4
+    doc.undo()
+    assert doc.net.nodes["t"].def_type == "table" and not doc.net.nodes["t"].graph_data
+    assert not errors, errors[0]
+
+
+def test_the_regression_form_can_be_left_without_a_trace_and_without_a_graph(gui):
+    app, errors = gui
+    from dwm.gui.document import Document
+    from dwm.gui.response import RegressionDialog
+    doc = Document(measured())
+    r = RegressionDialog(doc, "t")
+    r.show()
+    pump(app)
+    r.graph._pasted(POINTS)
+    r.graph_button.click()
+    pump(app)
+    assert r.graph.isHidden() and r.graph_button.text() == "Show graph"
+    r.graph.reject()                                             # Escape in the graph leaves the whole form
+    pump(app)
+    assert not r.isVisible() and not doc.net.nodes["t"].graph_data and doc.net.nodes["t"].def_type == "table"
+    r = RegressionDialog(doc, "t")
+    r.show()
+    pump(app)
+    assert r.graph is None                                       # hidden stays hidden
+    r.graph_button.click()
+    pump(app)
+    assert r.graph.isVisible()
+    r.reject()
+    doc.net.add_node("solo", "Solo")
+    r = RegressionDialog(doc, "solo")                            # no parents: nothing to draw
+    assert r.graph is None and r.graph_button.isHidden()
+    assert not errors, errors[0]

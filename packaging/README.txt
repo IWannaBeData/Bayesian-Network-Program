@@ -25,8 +25,7 @@ folder. Windows Smart App Control refuses small unsigned .exe files, and this wa
 
 Learning it
 -----------
-Press F1 in the program for the Guide. Every feature has a short page with an example, and most pages have a
-"Show me" button that opens a small example network set up to show the idea. Every panel also has a small "?"
+Press F1 in the program for the Guide. Every feature has a short page with an example. Every panel also has a small "?"
 that opens the matching page.
 
 

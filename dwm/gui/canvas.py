@@ -1970,72 +1970,10 @@ class CanvasView(QGraphicsView):
             p.restore()
 
     def _paint_start(self, p, vr):
-        """The empty canvas shows the three moves of this program instead of describing them."""
-        k = min(1.0, (vr.width() - 20) / 660)
-        if k < 0.35:
-            return
-        p.translate(vr.center().x(), vr.center().y())
-        p.scale(k, k)
-        (fn, _a), (fs, _b), *_ = _fonts()
-        both = Qt.AlignmentFlag.AlignCenter
-
-        def box(x, y, w=108.0, name="", bar=None, color=T.BAR, line=T.BORDER_STRONG, fill=T.PANEL):
-            r = QRectF(x - w / 2, y - 24, w, 48)
-            p.setPen(QPen(T.qc(line), 1.4))
-            p.setBrush(T.qc(fill))
-            p.drawRoundedRect(r, 8, 8)
-            p.setFont(fn)
-            p.setPen(T.qc(T.TEXT))
-            p.drawText(QRectF(r.left() + 10, r.top() + 5, w - 20, 18), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, name)
-            if bar is not None:
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(T.qc(T.TRACK))
-                p.drawRoundedRect(QRectF(r.left() + 10, r.bottom() - 17, w - 20, 7), 2, 2)
-                p.setBrush(T.qc(color))
-                p.drawRoundedRect(QRectF(r.left() + 10, r.bottom() - 17, (w - 20) * bar, 7), 2, 2)
-            return r
-
-        def hand(x, y):
-            p.setPen(QPen(T.qc(T.PANEL), 1.4))
-            p.setBrush(T.qc(T.TEXT))
-            p.drawPolygon(QPolygonF([QPointF(x + dx, y + dy) for dx, dy in ((0, 0), (0, 17), (4.2, 13), (7, 19.5), (10, 18), (7.2, 11.8), (12.5, 11.8))]))
-
-        def arrow(x1, x2, y, pen=Qt.PenStyle.SolidLine):
-            p.setPen(QPen(T.qc(T.ACCENT), 2, pen, Qt.PenCapStyle.RoundCap))
-            p.drawLine(QPointF(x1, y), QPointF(x2 - 8, y))
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(T.qc(T.ACCENT))
-            p.drawPolygon(QPolygonF([QPointF(x2, y), QPointF(x2 - 9, y - 4.5), QPointF(x2 - 9, y + 4.5)]))
-
-        # 1: a double click makes a node
-        for rad, alpha in ((17, 40), (10, 90)):
-            p.setPen(QPen(T.qc(T.ACCENT, alpha), 2))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawEllipse(QPointF(-220, 2), rad, rad)
-        hand(-220, 2)
-        # 2: drag from the edge of one to another
-        a_ = box(-54, 0, 74, "Rain", 0.3)
-        b_ = box(54, 0, 74, "Late", 0.5)
-        arrow(a_.right() + 2, b_.left() - 1, 0)
-        p.setPen(QPen(T.qc(T.PANEL), 1.4))
-        p.setBrush(T.qc(T.ACCENT))
-        p.drawEllipse(QPointF(a_.right(), 0), 4.5, 4.5)
-        # 3: click what you know, the rest follows
-        c_ = box(182, 0, 74, "Rain", 1.0, T.EVIDENCE, T.EVIDENCE, T.EVIDENCE_SOFT)
-        d_ = box(288, 0, 74, "Late", 0.78)
-        arrow(c_.right() + 2, d_.left() - 1, 0)
-        r = QRectF(d_.right() - 36, d_.top() - 8, 30, 16)
-        p.setPen(QPen(T.mix(T.UP, T.UP_SOFT, 0.35), 1))
-        p.setBrush(T.qc(T.UP_SOFT))
-        p.drawRoundedRect(r, 8, 8)
-        p.setPen(T.qc(T.UP))
-        p.setFont(_fonts()[3][0])
-        p.drawText(r, both, "▲")
-        hand(178, 14)
-        p.setFont(T.font(10))
-        p.setPen(T.qc(T.TEXT_2))
-        for x, text in zip((-220, 0, 235), self.hint.split("\n")):
-            p.drawText(QRectF(x - 100, 44, 200, 22), both, text)
+        """An empty canvas says in one quiet line how to begin."""
+        p.setFont(T.font(10.5))
+        p.setPen(T.qc(T.TEXT_3))
+        p.drawText(vr, Qt.AlignmentFlag.AlignCenter, self.hint)
 
     # ---- drag and drop
     def dragEnterEvent(self, ev):

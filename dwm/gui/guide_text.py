@@ -1,7 +1,7 @@
 """The built-in guide: one short page per idea, each with a worked example.
 
 Every "?" button in the app opens one of these pages. Pages are plain data so they are easy to
-edit: (id, group, title, one-line summary, body, demo id or "", demo button text)."""
+edit: (id, group, title, one-line summary, body)."""
 from __future__ import annotations
 
 
@@ -37,13 +37,11 @@ TOPICS = [
      "probabilities into its table on the right (0.28 and 28% both work).</li>"
      "<li><b>Ask a question:</b> click a node, then click one of its states to say “this is the case”. Every other node "
      "updates immediately. The buttons on the right do the same; <b>Unknown</b> takes it back.</li></ol>"
-     + ex("Open the Late delivery example (made-up numbers). Click <i>Heavy traffic</i>, then its <i>yes</i>: the chance of a late "
+     + ex("In a made-up network about parcels, click <i>Heavy traffic</i>, then its <i>yes</i>: the chance of a late "
           "delivery rises from 6.9% to 12.2%. Now also set <i>Customer complaint</i> to <i>yes</i>: it rises to 49.2%, because "
           "a complaint is a sign that the delivery was late.")
      + here("Everything can be undone with Ctrl+Z. Every panel has a small “?” that opens the matching page of this guide. "
-            "The examples are under <b>Help → Examples</b>. "
-            "A whole network can also come from an Excel workbook: see <i>Excel workbooks</i> under Files and code."),
-     "delivery", "Open the Late delivery example"),
+            "A whole network can also come from an Excel workbook: see <i>Excel workbooks</i> under Files and code.")),
 
     ("words", "Start here", "The words used here",
      "Node, state, arrow, table, evidence, prior, posterior.",
@@ -58,11 +56,10 @@ TOPICS = [
      "<tr><td><b>Posterior</b></td><td>The chance after taking the evidence into account. This is what the bars on each node show.</td></tr>"
      "<tr><td><b>Target</b></td><td>A node you care most about: the thing you are trying to work out.</td></tr>"
      "</table>"
-     + ex("In the Late delivery example, <i>Heavy traffic</i> and <i>Late delivery</i> are <b>nodes</b>, each with the <b>states</b> <i>yes</i> and "
+     + ex("In a made-up network about parcels, <i>Heavy traffic</i> and <i>Late delivery</i> are <b>nodes</b>, each with the <b>states</b> <i>yes</i> and "
           "<i>no</i>. The <b>arrow</b> from Heavy traffic to Late delivery makes Heavy traffic a parent. The <b>table</b> of Heavy traffic has one "
           "column for each combination of its own two parents, bad weather and rush hour. Before anything is known, the <b>prior</b> of a "
-          "late delivery is 6.9%. Click Heavy traffic and then <i>yes</i> (<b>evidence</b>) and the <b>posterior</b> of a late delivery becomes 12.2%."),
-     "delivery", "Open the Late delivery example"),
+          "late delivery is 6.9%. Click Heavy traffic and then <i>yes</i> (<b>evidence</b>) and the <b>posterior</b> of a late delivery becomes 12.2%.")),
 
     # ------------------------------------------------------------------ building
     ("node", "Building a network", "Nodes and states",
@@ -78,7 +75,7 @@ TOPICS = [
             "(for example <i>no</i>). The independent-causes and risk-factor editors rely on that. Each node also has a short "
             "<b>identifier</b> (like <code>late_delivery</code>) used in equations, in the console and in exported code.")
      + "<p>There are three kinds of node. A <b>chance</b> node is uncertain (almost everything). A <b>decision</b> node is a choice "
-       "you control. A <b>utility</b> node scores outcomes so decisions can be compared.</p>", "", ""),
+       "you control. A <b>utility</b> node scores outcomes so decisions can be compared.</p>"),
 
     ("arrow", "Building a network", "Arrows",
      "An arrow says the parent directly changes the chance of the child.",
@@ -94,7 +91,7 @@ TOPICS = [
             "lead back to A. When a relationship is reported in both directions, keep one as a normal arrow and add the other as a "
             "<b>reference-only</b> arrow.")
      + note("Each extra parent multiplies the size of the child’s table. A node with six yes/no parents has 64 columns. "
-            "The independent-causes, risk-factor and equation definitions avoid that."), "", ""),
+            "The independent-causes, risk-factor and equation definitions avoid that.")),
 
     ("arrownumbers", "Building a network", "An arrow's two numbers",
      "How common is it without the parent, and what does the parent change?",
@@ -107,7 +104,7 @@ TOPICS = [
           "The form draws two bars: 30.0% for Rain: yes, 10.0% for Rain: no.")
      + here("The form opens when an arrow is drawn, or later with <b>Type a number…</b> on the arrow's page. <b>Not now</b> skips it, and the "
             "tick box at the bottom stops it from opening by itself. With a second arrow into the same node, a ratio is added "
-            "on top of the first one. For anything more detailed use the node's own table."), "", ""),
+            "on top of the first one. For anything more detailed use the node's own table.")),
 
     ("reference", "Building a network", "Reference-only arrows",
      "An arrow that holds sources and notes but takes no part in the calculation.",
@@ -116,14 +113,13 @@ TOPICS = [
      "another node, or because you have not decided yet.</p>"
      "<p>A reference-only arrow is drawn dashed. It can hold everything a normal arrow holds (studies, figures, the reported "
      "measure, notes), and it may point in any direction, even against another arrow.</p>"
-     + ex("In the Late delivery example the model has <i>Rush hour → Heavy traffic → Late delivery</i>. Two studies also report "
+     + ex("In a made-up network about parcels the model has <i>Rush hour → Heavy traffic → Late delivery</i>. Two studies also report "
           "rush hour against late delivery directly. The dashed arrow <i>Rush hour → Late delivery</i> keeps those two studies on "
           "the map without counting rush hour twice. (On the canvas it leaves the box <i>Road conditions</i>, because Rush hour is "
           "inside that section.)")
      + here("Right-click an arrow and choose <b>Use in calculation</b> to switch it on or off, or tick the box in the Inspector. "
             "A table of reported associations opened as a workbook, and the Evidence Library, create reference-only arrows, "
-            "so nothing changes your results until you decide."),
-     "delivery", "Open the Late delivery example"),
+            "so nothing changes your results until you decide.")),
 
     ("twoway", "Building a network", "When two things affect each other",
      "A network cannot have a loop. Four ways to say what you mean instead.",
@@ -136,13 +132,12 @@ TOPICS = [
      "to each.</li>"
      "<li><b>Time steps.</b> A now affects B later, and B now affects A later. The app adds a next-step copy and switches "
      "time steps on (see <a href=\"guide:time\">Time steps</a>).</li></ul>"
-     + ex("In the Late delivery example <i>Late delivery</i> leads to <i>Customer complaint</i>. Drag an arrow from Customer "
+     + ex("In a made-up network about parcels <i>Late delivery</i> leads to <i>Customer complaint</i>. Drag an arrow from Customer "
           "complaint back to Late delivery: the dialog opens. Choosing <b>reference-only</b> draws a dashed arrow that holds "
           "its own studies; the chance of a late delivery stays 6.9%. Choosing <b>time steps</b> adds "
           "<i>Late delivery (next step)</i> with arrows from Late delivery and from Customer complaint: complaints now can "
           "change lateness one step later.")
-     + here("Just draw the arrow. The dialog appears only when the new arrow would close a loop. Nothing is added if you cancel."),
-     "", ""),
+     + here("Just draw the arrow. The dialog appears only when the new arrow would close a loop. Nothing is added if you cancel.")),
 
     ("manyparents", "Building a network", "A node with many parents",
      "A table doubles with every parent. From six parents on, the app offers a shorter way.",
@@ -162,8 +157,7 @@ TOPICS = [
      + here("The question comes once, when the sixth arrow is drawn into a table node. You can switch at any time under "
             "<b>Defined by</b> in the Inspector.")
      + note("Both short forms assume each parent acts in its own right. If two parents only matter together, keep a table for "
-            "those two in a node of their own and feed that node in."),
-     "", ""),
+            "those two in a node of their own and feed that node in.")),
 
     ("time", "Building a network", "Time steps",
      "Things that change: draw “now and later” once, and the app repeats it for as many steps as you want.",
@@ -188,30 +182,29 @@ TOPICS = [
             "step as its own node. Exports to other programs are written out the same way, so they work out the same numbers; "
             "findings are not part of an export and are entered in the other program.")
      + note("The tables are yours: changing the step length does not rewrite them. Use the rate helper in the dialog to work out "
-            "the numbers for the new length. The size grows with the number of steps (nodes that change × steps)."),
-     "", ""),
+            "the numbers for the new length. The size grows with the number of steps (nodes that change × steps).")),
 
     ("submodels", "Building a network", "Sections (submodels)",
      "Group nodes into sections so a large web stays readable.",
      "<p>A section is a folder for nodes (other programs call it a submodel). On the canvas it shows as one box; double-click it to go inside. Arrows that cross "
      "its border are drawn to the box, with a count when several are bundled.</p>"
-     + ex("The Late delivery example keeps <i>Bad weather</i> and <i>Rush hour</i> in a section "
+     + ex("A made-up network about parcels keeps <i>Bad weather</i> and <i>Rush hour</i> in a section "
           "<i>Road conditions</i>, and the driver and the vehicle in <i>Driver and vehicle</i>. The top level shows two boxes, "
           "the six remaining nodes, and the arrows between them. Double-click <i>Road conditions</i> to see its two nodes.")
      + here("Select nodes, then <b>Network → Group into section</b> (Ctrl+G). The trail above the canvas shows where you are; "
             "click <i>Home</i> to go back up. The Outline on the left lists everything in every section, and search (Ctrl+K) "
-            "jumps to any node wherever it lives. Sections can sit inside sections."), "delivery", "Open the Late delivery example"),
+            "jumps to any node wherever it lives. Sections can sit inside sections.")),
 
     ("layout", "Building a network", "Tidy layout",
      "Arrange nodes automatically, parents to the left of children.",
      "<p><b>Network → Tidy layout</b> places nodes in layers so arrows mostly point downward and cross as little as possible. "
      "With nodes selected it only rearranges those.</p>"
-     + ex("Open the Late delivery example and drag a few boxes out of place. Choose <b>Network → Tidy layout</b> (Ctrl+L): "
-          "the section <i>Road conditions</i>, which nothing points into, goes to the top, <i>Refund requested</i> goes to the "
-          "bottom, and every arrow points downward. Sections are placed along with the nodes. Ctrl+Z puts the boxes back where "
+     + ex("Drag a few boxes of a network about parcels out of place. Choose <b>Network → Tidy layout</b> (Ctrl+L): "
+          "the section <i>Road conditions</i>, which nothing points into, goes to the left, <i>Refund requested</i> goes to the "
+          "right, and every arrow points to the right. Sections are placed along with the nodes. Ctrl+Z puts the boxes back where "
           "you had them.")
      + here("Drag the empty background to move around (Shift-drag draws a box that selects several nodes). Scroll to zoom. Press F to fit everything in view. Turn on "
-            "<b>View → Snap to grid</b> to keep things aligned as you drag."), "delivery", "Open the Late delivery example"),
+            "<b>View → Snap to grid</b> to keep things aligned as you drag.")),
 
     ("arrange", "Building a network", "Lining up and spacing boxes",
      "Put selected boxes in a straight line, or make the gaps between them equal.",
@@ -224,7 +217,7 @@ TOPICS = [
           "<b>Line up in a row</b>, then <b>Space evenly across</b>: they now form one straight, evenly spaced row.")
      + here("Select two or more boxes (drag a rectangle around them, or hold Shift and click each), then use "
             "<b>Network → Arrange</b> or right-click one of them and choose <b>Arrange</b>. Sections can be lined up the same way. "
-            "Ctrl+Z puts everything back."), "", ""),
+            "Ctrl+Z puts everything back.")),
 
     # ------------------------------------------------------------------ ways to fill in a node
     ("table", "Ways to fill in a node", "Probability table",
@@ -241,8 +234,7 @@ TOPICS = [
             "Right-click selected cells for more: <b>Spread evenly</b> makes every state equally likely (the honest starting point when "
             "you know nothing yet), and <b>Random numbers</b> fills them with arbitrary probabilities, which is only useful for "
             "trying out a structure before the real numbers are in.")
-     + note("A node with no parents has a single column. That is its <b>prior</b>: how common each state is before anything is known."),
-     "", ""),
+     + note("A node with no parents has a single column. That is its <b>prior</b>: how common each state is before anything is known.")),
 
     ("noisy", "Ways to fill in a node", "Independent causes (noisy-OR)",
      "Give one number per cause instead of a number for every combination.",
@@ -255,7 +247,7 @@ TOPICS = [
           "Three numbers replace a four-column table; with ten causes, eleven numbers replace 1,024 columns.")
      + here("In the Inspector choose <b>Independent causes</b>. You can switch back to a table at any time; the table is then "
             "filled with the combined numbers. Each number can carry a 95% interval: type the low and the high end in the two small "
-            "fields beside it."), "noisy", "Show me"),
+            "fields beside it.")),
 
     ("effects", "Ways to fill in a node", "Risk factors (odds ratios or relative risks)",
      "Enter a baseline risk and the reported ratio for each risk factor.",
@@ -269,8 +261,7 @@ TOPICS = [
           "back to a probability: 10.6%.")
      + here("Choose <b>Risk factors</b> in the Inspector. The ratio stays stored exactly as you typed it, next to its source, "
             "and it is never converted to something else behind your back. The implied full table is shown underneath for checking.")
-     + note("Multiplying ratios assumes the factors do not interact. If a study reports an interaction, use a table or an equation for that node."),
-     "effects", "Show me"),
+     + note("Multiplying ratios assumes the factors do not interact. If a study reports an interaction, use a table or an equation for that node.")),
 
     ("formula", "Ways to fill in a node", "Equation (formula)",
      "Work out the node’s probability from its parents with one equation.",
@@ -287,7 +278,7 @@ TOPICS = [
      + here("Choose <b>Equation</b> in the Inspector. <b>Build a regression…</b> writes the equation for you from coefficients or "
             "odds ratios (see <i>A regression in one node</i>). The list under the editor shows every function with an example; click one "
             "to insert it. The resulting table is previewed live, mistakes are explained under the box, and the chart "
-            "<i>How a parent changes this node</i> draws what the equation does."), "regression", "Show me an equation node"),
+            "<i>How a parent changes this node</i> draws what the equation does.")),
 
     ("regression", "Ways to fill in a node", "A regression in one node",
      "Type the coefficients of a regression and one node does the work of a huge table.",
@@ -303,7 +294,7 @@ TOPICS = [
      + ex("Linear, made-up numbers: <code>clip(0.05 + 0.30*late_delivery + 0.001*distance)</code>. The chance of a complaint "
           "starts at 5%, being late adds 30 points and each kilometre adds 0.1 point: 5.5% for an on-time 5 km trip, 35.5% when "
           "late, 47.5% for a late 125 km trip. <code>clip</code> only keeps the sum between 0% and 100%.")
-     + ex("In the Late delivery example, <i>Customer complaint</i> is "
+     + ex("In a made-up network about parcels, <i>Customer complaint</i> is "
           "<code>logistic(-3.5 + 2.4*late_delivery + 0.012*distance)</code>. Being late adds 2.4 to the log-odds (an odds ratio of "
           "about 11); each kilometre adds 0.012. On a short trip (5 km) the chance of a complaint is 3.1% on time and 26.1% when "
           "late; on a long trip (125 km) it is 11.9% and 59.9%. Two parents with 2 and 3 states are covered, and so would be a "
@@ -312,10 +303,10 @@ TOPICS = [
             "yes/no or numeric parent, one per level for a parent with named levels. For a yes/no node pick <b>Linear</b> or "
             "<b>Logistic</b> at the top. In the logistic form you can switch between <b>coefficients</b> and <b>odds ratios</b> and "
             "type the intercept or the baseline chance it stands for. The dialog shows the equation it "
-            "will write, and it can read an equation it wrote before, so you can come back and change one number.")
+            "will write, and it can read an equation it wrote before, so you can come back and change one number. The graph beside "
+            "the form moves as you type; your own data points go in the table below it, and <b>Use my line</b> fills the form in.")
      + note("A numeric parent needs numbers on its states (Inspector, States: a value or a range for each). Without them a parent "
-            "only counts as 1 or 0."),
-     "regression", "Show me"),
+            "only counts as 1 or 0.")),
 
     ("measure", "Ways to fill in a node", "Fill in from a reported measure",
      "Turn sensitivity and specificity, an OR, an RR or counts into table numbers.",
@@ -330,7 +321,7 @@ TOPICS = [
      "</table>"
      + ex("A test with sensitivity 90% and specificity 95%: the column “present” becomes 90% positive, 10% negative; "
           "the column “absent” becomes 5% positive, 95% negative.")
-     + here("In a table node click <b>From a reported measure</b> above the table."), "test", "Show me a test node"),
+     + here("In a table node click <b>From a reported measure</b> above the table.")),
 
     ("testnode", "Ways to fill in a node", "A test of a node (measurement error)",
      "Tests, sensors, inspections and records are sometimes wrong. Model the result separately from the truth.",
@@ -349,8 +340,7 @@ TOPICS = [
             "before you add it. The first state of the node counts as “present”. The two numbers are stored as sources "
             "on the test node, ready for you to add the study they come from.")
      + note("Entering a finding directly on a node says you are certain of it. If the finding is a test result, enter it "
-            "on a test node instead. For a one-off doubt without adding a node, use <b>Uncertain evidence</b>."),
-     "test", "Show me a test node"),
+            "on a test node instead. For a one-off doubt without adding a node, use <b>Uncertain evidence</b>.")),
 
     ("ordered", "Ways to fill in a node", "Ordered and numeric states",
      "Tell the app that states form a scale, or stand for numbers.",
@@ -358,9 +348,8 @@ TOPICS = [
      "which lets arrows be colored by whether they raise or lower the child.</p>"
      "<p>You can also give each state a number or a range (for example 10 to 50). Equations then use the parent as a number, "
      "and <code>normal(mean, sd)</code> spreads probability over the ranges of the node itself.</p>"
-     + ex("In the Late delivery example <i>Distance</i> has the ranges 0–10, 10–50 and 50–200 km, and <i>Customer complaint</i> "
-          "uses it in <code>logistic(-3.5 + 2.4*late_delivery + 0.012*distance)</code>: the three states count as 5, 30 and 125."),
-     "regression", "Show me"),
+     + ex("In a made-up network about parcels <i>Distance</i> has the ranges 0–10, 10–50 and 50–200 km, and <i>Customer complaint</i> "
+          "uses it in <code>logistic(-3.5 + 2.4*late_delivery + 0.012*distance)</code>: the three states count as 5, 30 and 125.")),
 
     ("decision", "Ways to fill in a node", "Decisions and utilities",
      "Compare options by their expected outcome.",
@@ -371,7 +360,7 @@ TOPICS = [
           "and waiting scores −30, so repairing is better. After a negative inspection the chance is 4.5%: waiting scores −4.5 and is better.")
      + here("Add a decision node and a utility node from the toolbar, draw arrows into the utility node from the decision and from the "
             "outcomes that matter, and fill in the utility table. The best option is marked on the decision node, and it changes "
-            "as you enter evidence."), "decision", "Show me"),
+            "as you enter evidence.")),
 
     # ------------------------------------------------------------------ asking questions
     ("evidence", "Asking questions", "Observing: forward and backward",
@@ -380,14 +369,13 @@ TOPICS = [
      "other node.</p>"
      "<p><b>Forward</b> (prediction): you know a cause and ask about its effects. <b>Backward</b> (explanation): you know an effect and ask "
      "about its causes. Both happen at once, and they combine: findings in different parts of the web all bear on each node.</p>"
-     + ex("Late delivery example. Forward: set <i>Heavy traffic = yes</i>; <i>Late delivery</i> rises from 6.9% to 12.2%. Backward: clear "
+     + ex("A made-up network about parcels. Forward: set <i>Heavy traffic = yes</i>; <i>Late delivery</i> rises from 6.9% to 12.2%. Backward: clear "
           "that and set <i>Late delivery = yes</i>; <i>Heavy traffic</i> rises from 32.4% to 57.1%, because heavy traffic makes "
           "lateness more likely. Inside <i>Driver and vehicle</i>, <i>Vehicle breakdown</i> rises from 2% to 11.8% for the same reason.")
      + here("Click a node to select it, then click one of its states, on the node itself or on the right. (A first click only "
             "selects, so moving a node never sets it; a double-click on a state does both at once.) Observed nodes get an amber outline. "
             "Click the state again, or <b>Unknown</b>, to take it back; <b>Clear</b> on the toolbar takes back everything. "
-            "When nothing moves, a line above the canvas says why, with a button that fixes it. The thin gray tick on each bar shows where the value was before any evidence."),
-     "backward", "Show me backward reasoning"),
+            "When nothing moves, a line above the canvas says why, with a button that fixes it. The thin gray tick on each bar shows where the value was before any evidence.")),
 
     ("notknown", "Asking questions", "Not known, guesses and gaps",
      "A number nobody gave is shown as not known. It never becomes 50/50.",
@@ -403,7 +391,7 @@ TOPICS = [
           "often traffic is heavy. <i>Heavy traffic</i> shows <i>not known</i>; <i>Late delivery</i> shows 5% and <i>Assumes: no Heavy traffic</i>. "
           "Set <i>Heavy traffic = yes</i> and it shows 13.6%: odds of 5% are 0.0526, times 3 is 0.158, and 0.158 / 1.158 = 13.6%. No rate of heavy traffic was needed for either.")
      + here("Click a node that is not known: the page on the right says which number is missing, offers <b>Enter its number</b>, and, when it can be "
-            "told, between which two chances the answer must lie. If the states really are equally likely, like a coin, click <b>50/50 is right</b>."), "", ""),
+            "told, between which two chances the answer must lie. If the states really are equally likely, like a coin, click <b>50/50 is right</b>.")),
 
     ("values", "Asking questions", "Typing an exact value",
      "Type a number such as 42.5 and see the chance and odds that follow.",
@@ -416,7 +404,7 @@ TOPICS = [
      + here("Click the node and type under <b>What do you know about it?</b>, or press Ctrl+K and type the name and the number, such as "
             "<i>mileage 90</i>. A value outside the range the study covered is accepted with a warning, because the equation was never tested there. "
             "Empty the box to take the value back.")
-     + note("The unit and the studied range come from the Excel columns <i>Unit</i> and <i>Studied range</i>."), "", ""),
+     + note("The unit and the studied range come from the Excel columns <i>Unit</i> and <i>Studied range</i>.")),
 
     ("soft", "Asking questions", "Uncertain evidence",
      "For findings you are not sure about.",
@@ -426,7 +414,7 @@ TOPICS = [
      "likely if the state is the first than if it is the second.</p>"
      + ex("Someone says the roads looked busy, but is not sure. Enter 80 for <i>yes</i> and 20 for <i>no</i> on <i>Heavy traffic</i>. "
           "Late delivery moves up to 9.6%, less than the 12.2% a definite “yes” gives.")
-     + here("Right-click a node and choose <b>Uncertain evidence…</b>, or use the Evidence section of the Inspector."), "", ""),
+     + here("Right-click a node and choose <b>Uncertain evidence…</b>, or use the Evidence section of the Inspector.")),
 
     ("do", "Asking questions", "Setting a value (intervention)",
      "“What if we make this happen?” is not the same as “what if we see it?”.",
@@ -438,30 +426,28 @@ TOPICS = [
      + here("Right-click a node and choose <b>Set by intervention</b>. The node gets a violet outline. Nodes downstream change; "
             "its parents do not.") + note("Interventions only mean something if the arrows really are causal. Each arrow has a mark "
             "for that (<a href=\"guide:confounding\">Confounding</a>); the answer lists the arrows "
-            "on the way that are not marked clean."),
-     "do", "Show me the difference"),
+            "on the way that are not marked clean.")),
 
     ("target", "Asking questions", "Targets and the watch list",
      "Mark the nodes you care about so they are always in view.",
      "<p>A <b>target</b> is a node you are trying to work out. Targets appear in the Watch panel with large bars, "
      "and analysis tools such as <i>What to ask next</i> and <i>Sensitivity</i> use the target you pick.</p>"
      "<p>You can also <b>watch</b> any other node to keep its result in the panel without making it a target.</p>"
-     + ex("In the Late delivery example <i>Late delivery</i> is a target, so the Watch panel shows it with large bars: 6.9%. "
+     + ex("In a made-up network about parcels <i>Late delivery</i> is a target, so the Watch panel shows it with large bars: 6.9%. "
           "Select <i>Customer complaint</i> and press W to keep an eye on it too (6.8%). Set <i>Heavy traffic</i> to <i>yes</i>: without "
           "leaving the panel you see late delivery rise to 12.2% and complaints to 8.3%.")
-     + here("Select a node and press T (target) or W (watch), or use the right-click menu. Targets carry a small bullseye."),
-     "delivery", "Open the Late delivery example"),
+     + here("Select a node and press T (target) or W (watch), or use the right-click menu. Targets carry a small bullseye.")),
 
     ("mpe", "Asking questions", "Most likely explanation",
      "The single most probable complete picture given what you know.",
      "<p>The bars show each node’s chance on its own. The most likely explanation instead finds the one combination of states, "
      "across all nodes at once, that best fits the evidence.</p>"
-     + ex("Enter <i>Late delivery = yes</i> in the Late delivery example. On its own, <i>Heavy traffic</i> is then more likely yes "
+     + ex("Enter <i>Late delivery = yes</i> in a made-up network about parcels. On its own, <i>Heavy traffic</i> is then more likely yes "
           "than no (57.1%). Yet the single most likely complete picture has heavy traffic <i>no</i>, on a day without bad weather "
           "or rush hour: the “yes” cases are spread over several combinations of weather and rush hour, and no one of them beats "
           "the quiet day. Each node’s own most likely state does not always give the same combination.")
      + here("<b>Analyze → Most likely explanation</b>. The result lists each node’s state in that picture, and how probable the whole "
-            "picture is."), "", ""),
+            "picture is.")),
 
     ("scenarios", "Asking questions", "Scenarios",
      "Save a set of findings under a name and compare several side by side.",
@@ -471,7 +457,7 @@ TOPICS = [
           "late delivery at 15.5% in A and 10.1% in B.")
      + here("Open the <b>Scenarios</b> panel, set some evidence, click <b>Save current</b>. Double-click a scenario to load it. "
             "Tick two or more to compare them. <b>Expected…</b> turns a scenario into a "
-            "<a href=\"guide:testcases\">test case</a>."), "", ""),
+            "<a href=\"guide:testcases\">test case</a>.")),
 
     ("testcases", "Asking questions", "Test cases: scenarios with expected answers",
      "Write down what a scenario should give, and let the app tell you when a change breaks it.",
@@ -482,12 +468,11 @@ TOPICS = [
      "the model changes, so a ✓ always belongs to the model you are looking at.</p>"
      "<p>Use them two ways: put in answers you know from elsewhere (a published figure, a hand calculation) to check the model, "
      "or freeze today's answers once you trust them so a later edit cannot change them unnoticed.</p>"
-     + ex("In the Late delivery example save the scenario <i>Heavy traffic = yes</i> and expect <i>Late delivery = yes</i> "
+     + ex("In a made-up network about parcels save the scenario <i>Heavy traffic = yes</i> and expect <i>Late delivery = yes</i> "
           "at 12.2% ± 0.5 points (type 0.5 in the allowance box: anything from 11.7% to 12.7% passes). The test passes. Now change the odds ratio of heavy traffic from 3.2 to 4: the model gives 14.7%, "
           "the test fails by +2.5 points, and the list shows ✗ next to the scenario.")
      + here("<b>Scenarios</b> panel: select a scenario, click <b>Expected…</b>, add rows or <b>Fill in from the model as it is "
-            "now</b>. <b>Run all tests</b> is at the top of the panel. Expected answers travel with the file and the Excel workbook."),
-     "", ""),
+            "now</b>. <b>Run all tests</b> is at the top of the panel. Expected answers travel with the file and the Excel workbook.")),
 
     # ------------------------------------------------------------------ embedding information
     ("sources", "Embedding information", "Sources: where the information comes from",
@@ -504,7 +489,7 @@ TOPICS = [
      "<p>Sources are information. They do not change the calculation until you click <b>Use this number</b> on one "
      "(see <a href=\"guide:usenumber\">Use this number</a>). <b>Used in the model</b> then marks where your numbers came from. "
      "Several studies in one place are listed in the order you choose (see <a href=\"guide:ranking\">Rank studies</a>).</p>"
-     + ex("In the Late delivery example, click <i>Late delivery</i> and open <b>Sources</b>. It lists 1 study on the node and, by "
+     + ex("In a made-up network about parcels, click <i>Late delivery</i> and open <b>Sources</b>. It lists 1 study on the node and, by "
           "arrow, 3 on <i>Heavy traffic → Late delivery</i>, 1 on <i>Experienced driver → Late delivery</i> and 2 on the dashed "
           "<i>Rush hour → Late delivery</i>. The entry “depot records 2024” is filed in three places (two nodes and the arrow "
           "between them), and its card says so. Every entry in this example is invented.")
@@ -513,8 +498,7 @@ TOPICS = [
             "how much it counts, how the study was done, quote and notes, pictures and files), and so is each source in the list, so a long list stays "
             "short until you open an entry. <b>Picture or file</b> adds a picture or document to a study you pick, or as a new "
             "source. Drop a file on a source card to attach it to that study. A small badge on the node shows how many sources it has. Sources travel with the file and go out to Excel with "
-            "everything else."),
-     "sources", "Show me"),
+            "everything else.")),
 
     ("onepaper", "Embedding information", "One number, one paper",
      "A node says how common it is. An arrow says how much it changes the next node. Each number comes from one paper, or from a guess.",
@@ -529,8 +513,7 @@ TOPICS = [
      "<p>When a node gets its number from an equation, its arrows have no numbers of their own.</p>"
      + ex("Made-up numbers. A paper says that 20% of all buses are late. <i>Rain → Late bus</i> has an odds ratio of 3, and it rains 30% of the "
           "time. The chance on a dry day is then 14.3%, so that dry and rainy days together come to 20%.")
-     + here("Select a node or an arrow. <b>Another way</b>, on a node without a paper, has the full table, causes one by one, and equations."),
-     "", ""),
+     + here("Select a node or an arrow. <b>Another way</b>, on a node without a paper, has the full table, causes one by one, and equations.")),
 
     ("maybe", "Building a network", "Maybe connected",
      "A pale band between two nodes: they may have something to do with each other, and nobody has checked it yet.",
@@ -542,7 +525,7 @@ TOPICS = [
      + ex("<i>Heavy rain</i> and <i>Roadworks</i> both have an arrow to <i>Late bus</i>. If roadworks stop when it rains, the two are not "
           "separate causes. A pale band between them says: look this up before trusting the sum.")
      + here("Select two nodes and choose <b>Edit &gt; Mark as maybe connected</b>. <b>View &gt; Maybe-connected lines</b> hides or shows "
-            "them all."), "", ""),
+            "them all.")),
 
     ("usenumber", "Embedding information", "Use this number",
      "Put the odds ratio, relative risk or prevalence of a study into the calculation.",
@@ -560,7 +543,7 @@ TOPICS = [
             "When the only number you have is how common B is in <i>everybody</i>, pick <b>% of population</b>: the chance without A is "
             "worked out so that the whole still comes to your number.")
      + note("A hazard ratio is worked with as a relative risk, which is close when the outcome is not common. The study keeps its "
-            "number exactly as reported."), "", ""),
+            "number exactly as reported.")),
 
     ("ranking", "Embedding information", "Rank studies",
      "You decide which facts about a paper put it first when several disagree.",
@@ -581,7 +564,7 @@ TOPICS = [
             "source form, or come in through the Excel columns Journal impact factor, Number of citations, Publication year, Article "
             "type, Corrections/retractions and My rank.")
      + note("Ranking only sorts. It never changes a number in the model and never averages studies. The study you pick with "
-            "<a href=\"guide:usenumber\">Use this number</a> is the one that counts."), "", ""),
+            "<a href=\"guide:usenumber\">Use this number</a> is the one that counts.")),
 
     ("arrowinfo", "Embedding information", "What an arrow holds",
      "Each arrow keeps the information about its own pair of nodes.",
@@ -596,14 +579,13 @@ TOPICS = [
      "the model, so they are never mistaken for a reported number).</li></ul>"
      "<p>The other tabs of an arrow hold its sources, figures, notes and look. The label on the canvas shows the measure of "
      "the study used for the model and how many studies the arrow holds.</p>"
-     + ex("In the Late delivery example click the arrow <i>Heavy traffic → Late delivery</i>. It reads “raises the chance of” and "
+     + ex("In a made-up network about parcels click the arrow <i>Heavy traffic → Late delivery</i>. It reads “raises the chance of” and "
           "holds 3 invented studies: OR 3.2 (2.1 to 4.9), which the model uses, OR 2.6 (1.8 to 3.7) and RR 1.9 (1.4 to 2.6), the two "
           "odds ratios on one chart and the relative risk on another. Below, the model’s own numbers: late delivery is 12.2% with "
           "heavy traffic and 4.4% without. The canvas label reads “OR 3.2 · 3 studies”.")
      + here("Click an arrow, or point at it for a summary. <b>Add a study</b> on the Relationship page files a new source on this "
             "arrow; <b>Type a number…</b> gives the arrow its two numbers, and <b>Use this number</b> on a study takes them from there. A reference-only "
-            "arrow has the same page, without the part about the model."),
-     "arrowinfo", "Show me"),
+            "arrow has the same page, without the part about the model.")),
 
     ("setting", "Embedding information", "How a study was done: setting and adjustment",
      "Where a number comes from decides what it can be used for.",
@@ -623,8 +605,7 @@ TOPICS = [
             "that adjusted for different things, multiplying them can count one effect twice. The Checks list on the network page "
             "warns when the “Adjusted for” entries of such studies differ. Prefer ratios from one study that adjusted for all the "
             "parents. Example: new drivers mostly work nights. A ratio of 2.0 for new drivers that ignores night work, times a "
-            "ratio of 1.8 for night work that ignores experience, gives 3.6, more than the two together really do."),
-     "", ""),
+            "ratio of 1.8 for night work that ignores experience, gives 3.6, more than the two together really do.")),
 
     ("confounding", "Embedding information", "Could something else explain this link?",
      "A three-way mark on each arrow. It stays silent until you ask a what-if question.",
@@ -639,13 +620,12 @@ TOPICS = [
      "at both ends, which puts the other explanation into the model itself.</li></ul>"
      "<p>The mark never changes a number and raises no warning. Only when a node is <b>set by intervention</b>, the answer of "
      "each node downstream lists in one line the arrows on the way that are not marked clean.</p>"
-     + ex("In the Late delivery example set <i>Heavy traffic</i> by intervention and watch <i>Customer complaint</i>. Two "
+     + ex("In a made-up network about parcels set <i>Heavy traffic</i> by intervention and watch <i>Customer complaint</i>. Two "
           "arrows lie on the way: Heavy traffic → Late delivery and Late delivery → Customer complaint. With both not set, "
           "the Watch card adds: “This intervention answer reads 2 arrows on the way as cause and effect: 2 not set”. Mark the "
           "first as <b>Clean</b> and the line names only the second.")
      + here("Select an arrow; the mark is under <b>More &gt; In words</b>. It has a column in the Excel workbook "
-            "(“Could something else explain it”: <i>no: clean</i> or <i>maybe</i>)."),
-     "", ""),
+            "(“Could something else explain it”: <i>no: clean</i> or <i>maybe</i>).")),
 
     ("figures", "Embedding information", "Pictures and files",
      "Keep the figure, table or document a number came from inside the node, the arrow or the study itself.",
@@ -660,13 +640,12 @@ TOPICS = [
      "network file bigger, but the PDFs have to stay where they are. If you moved them, click <b>Open PDF</b>, then <b>Find it…</b>, "
      "and pick one: the others in that folder are found with it.</p>"
      + ex("Take a screenshot of the chart a ratio was read from, open the study in the <b>Papers</b> tab, and press Ctrl+V. "
-          "The picture is stored with that study; add a caption such as “Figure 3, adjusted model”. In the Late delivery example "
+          "The picture is stored with that study; add a caption such as “Figure 3, adjusted model”. In a made-up network about parcels "
           "the study used on <i>Heavy traffic → Late delivery</i> carries one made-up chart.")
      + here("In the <b>Papers</b> tab: <b>Attach</b> on a card, drop files on a card, paste with Ctrl+V, or use "
             "<b>Pictures and files</b> in the source form. In the <b>Figures</b> tab: paste, drag files in, or click "
             "<b>Add file</b>. You can also drop a file straight onto a node on the canvas. Double-click a thumbnail to view it "
-            "full size; right-click to save it out again."),
-     "arrowinfo", "Show me a study with a picture"),
+            "full size; right-click to save it out again.")),
 
     ("report", "Embedding information", "Printable report",
      "One page per node with its numbers, where they come from, and its figures.",
@@ -680,8 +659,7 @@ TOPICS = [
      + here("Right-click a node and choose <b>Report…</b>, or <b>File → Export → Report…</b>. With several nodes or a section "
             "selected the report covers those; with nothing selected it covers the whole network. If findings are entered, the "
             "report says which, and shows the probabilities before and after them.")
-     + note("The report shows numbers as they are stored. Reported measures appear exactly as you entered them."),
-     "", ""),
+     + note("The report shows numbers as they are stored. Reported measures appear exactly as you entered them.")),
 
     ("notes", "Embedding information", "Notes, tags, status and your own fields",
      "Free-form information that travels with each node and arrow.",
@@ -692,11 +670,10 @@ TOPICS = [
      "<li><b>Evidence grade</b>: your own rating of how good the evidence is.</li>"
      "<li><b>Code</b>: a code from any classification you use, such as a part number, a category code or an ICD-10 code.</li>"
      "<li><b>Your own fields</b>: any name and value, for example <i>Owner = Dispatch</i>.</li></ul>"
-     + ex("In the Late delivery example the node <i>Late delivery</i> carries the tag <i>outcome</i>, the status <i>needs review</i> and "
+     + ex("In a made-up network about parcels the node <i>Late delivery</i> carries the tag <i>outcome</i>, the status <i>needs review</i> and "
           "two fields of its own, <i>Owner = Dispatch</i> and <i>Reviewed = not yet</i>. None of it changes the calculation. "
           "Press Ctrl+K and type <i>dispatch</i> to find every node and arrow that mentions it.")
-     + here("All of this is in the <b>Notes</b> tab of the Inspector. Search (Ctrl+K) looks inside every one of these fields."),
-     "", ""),
+     + here("All of this is in the <b>Notes</b> tab of the Inspector. Search (Ctrl+K) looks inside every one of these fields.")),
 
     ("evlib", "Embedding information", "Evidence Library import",
      "Bring rows of a findings spreadsheet in as sources and draft arrows.",
@@ -715,21 +692,21 @@ TOPICS = [
           "To use it in the calculation, switch the arrow on and define Late delivery with <i>Risk factors</i>.")
      + here("<b>Data → Evidence Library…</b> Open the spreadsheet saved as .xlsx or .csv. You can also drop such a workbook on "
             "the window: a small one becomes a web at once, and a large one (more than 400 conditions) opens as a table to choose from. Reported measures are stored exactly as they appear in the sheet; nothing is "
-            "converted. When the sheet has ICD-10 code columns, new nodes can be sorted into sections by chapter."), "", ""),
+            "converted. When the sheet has ICD-10 code columns, new nodes can be sorted into sections by chapter.")),
 
     ("nodelib", "Embedding information", "Saved nodes",
      "Keep nodes you reuse, with their numbers and sources, and drop them into any network.",
      "<p>Save a node, or a group of connected nodes, to your personal library. A saved node keeps its states, definition, sources, "
      "figures and notes.</p>"
      + ex("Save a carefully sourced <i>Late delivery</i> node once. In a new network, drag it from the Saved nodes list onto the canvas.")
-     + here("Right-click a selection and choose <b>Save to library</b>. The <b>Saved nodes</b> tab is next to the Outline."), "", ""),
+     + here("Right-click a selection and choose <b>Save to library</b>. The <b>Saved nodes</b> tab is next to the Outline.")),
 
     # ------------------------------------------------------------------ seeing
     ("display", "Seeing what is going on", "Bars, pies and names",
      "Choose how much each node shows.",
      "<p><b>Bars</b> show every state with its probability. <b>Pies</b> show the same as a ring. <b>Names</b> shows only the title, "
      "tinted by the probability of the first state, which is best for large webs.</p>"
-     + ex("In the Late delivery example, <i>Heavy traffic</i> as <b>Bars</b> shows two bars, yes 32.4% and no 67.6%. As <b>Pies</b> it "
+     + ex("In a made-up network about parcels, <i>Heavy traffic</i> as <b>Bars</b> shows two bars, yes 32.4% and no 67.6%. As <b>Pies</b> it "
           "shows a ring split the same way. As <b>Names only</b> it is a small box with just the title, tinted lightly; "
           "set <i>Late delivery</i> to <i>yes</i> and the tint deepens as heavy traffic rises to 57.1%.")
      + here("Switch for the whole network under <b>View → Show nodes as</b>, or for one node in the Inspector under "
@@ -738,7 +715,7 @@ TOPICS = [
             "rose, graphite), the color of the canvas, and how many decimals a percentage gets (0 to 5; with 2, "
             "<i>Heavy traffic</i> reads 32.40%). They are kept for this computer, not in the file. In the Inspector, "
             "<b>States</b>, <b>Parents</b> and <b>Before and after</b> are one line each until you click them, and stay open "
-            "once you do."), "delivery", "Open the Late delivery example"),
+            "once you do.")),
 
     ("signs", "Seeing what is going on", "The signs on the canvas",
      "What changed, what is not known, and what relies on what.",
@@ -754,20 +731,19 @@ TOPICS = [
      + ex("Made-up numbers. <i>Rain → Late bus → Missed class</i>. Click <i>Late bus</i>: the arrow from Rain turns dark, the one to Missed "
           "class light. Say it rains, and Late bus goes from 14% to 30%: it shows ▲ 16.")
      + here("The key at the bottom left lists the signs in use; click it to fold it away. Movement can be switched off with "
-            "<b>View → Look → Motion</b>; the marks stay."), "", ""),
+            "<b>View → Look → Motion</b>; the marks stay.")),
 
     ("strength", "Seeing what is going on", "Arrow strength",
      "Make arrows thicker where the influence is stronger.",
      "<p>With arrow strength on, each arrow’s thickness shows how much the parent can move the child, measured from the child’s "
      "own numbers: the average distance between the child’s probabilities under different states of that parent. Color shows direction: "
      "green raises the child’s first state, red lowers it, gray is mixed.</p>"
-     + ex("In the Late delivery example, <i>Damaged parcel → Refund requested</i> is the thickest arrow (a refund is 71% likely "
+     + ex("In a made-up network about parcels, <i>Damaged parcel → Refund requested</i> is the thickest arrow (a refund is 71% likely "
           "with a damaged parcel against 4% without). <i>Distance → Customer complaint</i> is thinner: distance moves complaints "
           "only between 5% and 15%. Inside the line from <i>Driver and vehicle</i>, the arrow from <i>Experienced driver</i> is red, "
           "because an experienced driver lowers the chance of being late.")
      + here("Toggle <b>View → Arrow strength</b>. Arrows also show a label, by default the reported measure of the study "
-            "used for the model (for example “OR 3.2”) and the number of studies; you can type your own in the Inspector."),
-     "strength", "Show me"),
+            "used for the model (for example “OR 3.2”) and the number of studies; you can type your own in the Inspector.")),
 
     ("response", "Seeing what is going on", "How a parent changes a node",
      "A chart of what different values of X do to Y.",
@@ -776,12 +752,11 @@ TOPICS = [
      "value) at each value of that parent, with the other parents averaged at their usual mix. For an equation with a numeric "
      "parent the chart also draws the smooth curve of the equation itself.</p>"
      "<p>It works for every way of filling in a node, so you can read a table, a set of odds ratios and a regression the same way.</p>"
-     + ex("In the Late delivery example select <i>Customer complaint</i>. With <i>Distance</i> picked, the chance of a complaint is "
+     + ex("In a made-up network about parcels select <i>Customer complaint</i>. With <i>Distance</i> picked, the chance of a complaint is "
           "4.7% for short trips, 6.1% for medium and about 15% for long ones. With <i>Late delivery</i> picked it is 33.3% when late "
           "against 4.8% when on time: lateness matters far more than distance.")
      + here("Select a node and look below its definition on the <b>Numbers</b> tab. The sentence under the chart says the same in "
-            "words. To see what a parent does in one exact situation, enter that situation as evidence on the canvas."),
-     "regression", "Show me"),
+            "words. To see what a parent does in one exact situation, enter that situation as evidence on the canvas.")),
 
     ("graph", "Seeing what is going on", "A graph with your own data points",
      "See an equation as a curve and put data points with error bars next to it.",
@@ -800,8 +775,7 @@ TOPICS = [
             "one step to undo, and only possible when the node has one parent. <b>Fill in from the equation</b> gives you "
             "points to play with; they are open circles, because nobody measured them.")
      + note("Low and High can be a 95% interval or one standard error each way; say which under the table. A standard deviation is "
-            "neither: it tells how far single cases spread, not how certain their average is."),
-     "regression", "Show me an equation node"),
+            "neither: it tells how far single cases spread, not how certain their average is.")),
 
     ("heat", "Seeing what is going on", "Heat maps",
      "Tint nodes by probability, by change, by what they tell about the target, by review status, or by tag.",
@@ -814,22 +788,21 @@ TOPICS = [
      "<li><b>Status</b>: draft, needs review, verified.</li>"
      "<li><b>First tag</b>: each node takes the color of its first tag, so categories such as <i>cause</i> or <i>outcome</i> "
      "show as colored groups.</li></ul>"
-     + ex("In the Late delivery example with <i>Late delivery</i> as the target, <i>Customer complaint</i> is the darkest: knowing it "
+     + ex("In a made-up network about parcels with <i>Late delivery</i> as the target, <i>Customer complaint</i> is the darkest: knowing it "
           "would remove about 10% of the uncertainty. <i>Heavy traffic</i> and <i>Vehicle breakdown</i> are paler (about 4% each), and "
           "<i>Distance</i> and <i>Damaged parcel</i> stay white, because they say nothing about lateness.")
-     + here("<b>View → Color nodes by</b>. A color you set by hand on a node (Look tab) always wins over a heat map."), "", ""),
+     + here("<b>View → Color nodes by</b>. A color you set by hand on a node (Look tab) always wins over a heat map.")),
 
     ("path", "Seeing what is going on", "Why are these two connected?",
      "Trace how information flows between two nodes.",
      "<p>Two nodes influence each other only if there is an open route between them. Evidence can <b>block</b> a route (once you know "
      "the middle node, the ends stop telling you about each other) or <b>open</b> one (two independent causes of the same finding become "
      "linked once that finding is known; this is called explaining away).</p>"
-     + ex("In the Late delivery example, <i>Late delivery</i> and <i>Distance</i> are unrelated. Once you observe a customer "
+     + ex("In a made-up network about parcels, <i>Late delivery</i> and <i>Distance</i> are unrelated. Once you observe a customer "
           "complaint they become linked: the complaint puts late delivery at 34.2%, but learning that the trip was long explains "
           "part of the complaint, and late delivery drops back to 27.2%.")
      + here("Select two nodes and choose <b>Analyze → Show connection</b>. The open route is highlighted and the rest of the web dims. "
-            "If there is none, the app says the two are independent given the current evidence. Press Esc to clear."),
-     "path", "Show me explaining away"),
+            "If there is none, the app says the two are independent given the current evidence. Press Esc to clear.")),
 
     ("find", "Seeing what is going on", "Search and commands",
      "One box finds nodes, enters findings, and runs every command.",
@@ -838,16 +811,16 @@ TOPICS = [
      "sources, and commands by name.</p>"
      + ex("Type “traffic yes” and press Enter: <i>Heavy traffic</i> is set to yes and you are taken to it. Type “traffic yes, rush hour no” to set two. Type “traffic” to jump to <i>Heavy traffic</i>. Type a first author’s name to find every node and arrow citing that study. "
           "Type “export” to see every export command.")
-     + here("Enter jumps to the first result, wherever it lives, and opens its section if needed."), "", ""),
+     + here("Enter jumps to the first result, wherever it lives, and opens its section if needed.")),
 
     ("focus", "Seeing what is going on", "Focus on a neighborhood",
      "Dim everything except a node and what it touches.",
      "<p>In a large web it helps to look at one node with only its direct surroundings: its parents, its children, and the other parents "
      "of its children (together called its Markov blanket: once these are known, nothing else in the web tells you more about the node).</p>"
-     + ex("In the Late delivery example, focus on <i>Late delivery</i>. Five nodes stay bright with it: <i>Heavy traffic</i>, "
+     + ex("In a made-up network about parcels, focus on <i>Late delivery</i>. Five nodes stay bright with it: <i>Heavy traffic</i>, "
           "<i>Vehicle breakdown</i> and <i>Experienced driver</i> (its parents), <i>Customer complaint</i> (its child) and "
           "<i>Distance</i> (the other parent of Customer complaint). The other four nodes are dimmed.")
-     + here("Right-click a node and choose <b>Focus on neighborhood</b>. Press Esc to return."), "delivery", "Open the Late delivery example"),
+     + here("Right-click a node and choose <b>Focus on neighborhood</b>. Press Esc to return.")),
 
     ("unverified", "Seeing what is going on", "Show what is not verified",
      "Dim the nodes you have signed off, so the unfinished ones stand out.",
@@ -857,8 +830,7 @@ TOPICS = [
      + ex("A web has 240 nodes, 180 of them verified. With this view on, the 60 that are still drafts or marked “needs review” are "
           "the only ones at full strength, and the message says how many there are.")
      + here("<b>View → Highlight what is not verified</b>. Press Esc to return. <b>View → Color nodes by → Review status</b> shows "
-            "the three statuses in color instead, and the Network page of the Inspector (click empty canvas) lists things to check."),
-     "", ""),
+            "the three statuses in color instead, and the Network page of the Inspector (click empty canvas) lists things to check.")),
 
     # ------------------------------------------------------------------ analysis
     ("voi", "Analysis", "What to ask next",
@@ -871,7 +843,7 @@ TOPICS = [
           "would move to 34.2% or 5.0%. <i>Vehicle breakdown</i> could move it furthest (to 40.9%) but is rarely yes, so it ranks "
           "lower. <i>Distance</i> ranks last: it tells you nothing about lateness.")
      + here("Open the <b>What to ask next</b> panel and pick a target. Click a row to select that node; click a state in the row to "
-            "enter the answer."), "voi", "Show me"),
+            "enter the answer.")),
 
     ("sensitivity", "Analysis", "Sensitivity analysis",
      "Which numbers in the model matter most for your answer?",
@@ -882,8 +854,7 @@ TOPICS = [
      + ex("Target: late delivery given heavy traffic, 12.2%. The longest bar is the odds ratio for heavy traffic: at 2.1, the low "
           "end of its interval, the answer is 8.6%; at 4.9, the high end, it is 17.3%. The odds ratio for a vehicle breakdown "
           "barely registers here (12.0% to 12.4%), because breakdowns are rare.")
-     + here("Open the <b>Sensitivity</b> panel, pick a target and state, and click <b>Run</b>. Click a bar to jump to that number in its node."),
-     "sensitivity", "Show me"),
+     + here("Open the <b>Sensitivity</b> panel, pick a target and state, and click <b>Run</b>. Click a bar to jump to that number in its node.")),
 
     ("goal", "Analysis", "Goal seek",
      "What would a number have to be for the answer to reach a given value?",
@@ -892,7 +863,7 @@ TOPICS = [
      + ex("“What would make late delivery 15% instead of 12.2% in heavy traffic?” One answer: vehicle breakdowns on 7.7% of trips "
           "instead of 2%.")
      + here("In the <b>Sensitivity</b> panel, type a goal and click <b>Find</b>. Useful for checking whether a disputed number could "
-            "change a conclusion."), "", ""),
+            "change a conclusion.")),
 
     ("impact", "Analysis", "Evidence impact",
      "How much did each finding move the target?",
@@ -902,7 +873,7 @@ TOPICS = [
      "times more likely that finding is when the target state is true than when it is false: above 1 supports it, below 1 counts against it.</p>"
      + ex("Heavy traffic and a customer complaint entered, target late delivery at 49.2%. Without the complaint it would be 12.2%; "
           "without the heavy traffic it would be 34.2%. The complaint carries most of the weight (likelihood ratio 7.0 against 1.9).")
-     + here("Open the <b>Evidence impact</b> panel."), "impact", "Show me"),
+     + here("Open the <b>Evidence impact</b> panel.")),
 
     ("conflict", "Analysis", "Conflicting evidence",
      "A warning when findings do not fit together.",
@@ -911,7 +882,7 @@ TOPICS = [
      "or the model is missing something.</p>"
      + ex("Heavy traffic on a day with no bad weather and outside rush hour gives a high conflict score: the model says that "
           "combination is rare (10%).")
-     + here("Shown at the bottom of the <b>Evidence impact</b> panel, and as a warning in the status bar when it is high."), "", ""),
+     + here("Shown at the bottom of the <b>Evidence impact</b> panel, and as a warning in the status bar when it is high.")),
 
     ("bands", "Analysis", "Error in the numbers (95% intervals)",
      "Give numbers an interval and see how uncertain the answers are.",
@@ -923,12 +894,12 @@ TOPICS = [
      "<code>90% (95% CI 80%-95%)</code>, <code>0.9 ± 0.05</code>, and <code>45/50</code> (counts give their own interval). "
      "In the independent-causes and risk-factor editors each number has two small fields for the low and the high end. "
      "The value must lie inside its interval; if it does not, the entry is refused and the cell says why.</p>"
-     + ex("In the Late delivery example the baseline chance is 5% (4% to 6%) and the odds ratio for heavy traffic is 3.2 "
+     + ex("In a made-up network about parcels the baseline chance is 5% (4% to 6%) and the odds ratio for heavy traffic is 3.2 "
           "(2.1 to 4.9). With heavy traffic entered, late delivery reads 12.2% with a band from about 8% to about 19%.")
      + here("They are on from the start; <b>View → Error bars</b> hides them. They appear as a thin line on each bar and in the Watch panel. "
             "To remove an interval, type the value alone, or clear the two small fields.")
      + note("This shows uncertainty in the numbers, which is different from the chance of a state. A 12% chance with a narrow band "
-            "is a confident statement about an uncertain event."), "bands", "Show me"),
+            "is a confident statement about an uncertain event.")),
 
     ("method", "Analysis", "Exact and approximate answers",
      "How the app calculates, what it does when a web is too dense, and how it stays inside your memory.",
@@ -944,14 +915,13 @@ TOPICS = [
      "<p><b>Large networks</b> are calculated in the background: you keep working while a progress bar runs, earlier answers "
      "stay visible until new ones are ready, and finished answers are saved with the file so it opens with them. "
      "<b>Calculate: targets only</b> skips everything the targets and findings do not depend on.</p>"
-     + ex("The Late delivery example has 10 nodes and its largest cluster holds 4 of them (Late delivery and its three parents), "
+     + ex("A network about parcels has 10 nodes and its largest cluster holds 4 of them (Late delivery and its three parents), "
           "which takes 16 numbers, so the status bar says <i>Exact</i>. A web of several thousand nodes built from chains and small "
           "groups stays exact as well. But 30 yes/no nodes that all influence one another would form one cluster of about a billion "
           "numbers (2 multiplied by itself 30 times), roughly 8 GB. If that is more than the memory you allow, the app samples "
           "instead and marks those answers with ≈.")
      + here("The status bar shows which method is in use. <b>Network → Calculation settings</b> sets the memory limit, how many "
-            "samples are drawn, whether everything or only the targets are calculated, and how very small chances are written."),
-     "", ""),
+            "samples are drawn, whether everything or only the targets are calculated, and how very small chances are written.")),
 
     ("precise", "Analysis", "Rare events and precise answers",
      "Very small chances, how well a sampled answer is known, and running until it is known well enough.",
@@ -986,8 +956,7 @@ TOPICS = [
             "marking the node you care about as a target gives a better answer for a rare event. One case stays rough and the "
             "± says so: a rare result that needs <i>two</i> rare parents at once, when those two tend to go together. The app "
             "then shows a wide ± that more samples will not shrink; an exact answer (targets only, or a less tangled "
-            "network) is the way to a sharp number there."),
-     "", ""),
+            "network) is the way to a sharp number there.")),
 
     # ------------------------------------------------------------------ data
     ("update", "Working with data", "Updating from new population data",
@@ -1007,8 +976,7 @@ TOPICS = [
             "before and after: the typical probability they gave to each recorded value. It always rises a little, because the "
             "tables are being fitted to these very cases; for a fair check use <b>Data → Test against cases</b> with a file the "
             "network has not seen.")
-     + note("Only table nodes are updated. Nodes defined by independent causes, risk factors or equations are left alone and listed as skipped."),
-     "", ""),
+     + note("Only table nodes are updated. Nodes defined by independent causes, risk factors or equations are left alone and listed as skipped.")),
 
     ("test", "Working with data", "Testing the model against cases",
      "Hide the answer in each case, predict it, and see how often the model is right.",
@@ -1021,20 +989,20 @@ TOPICS = [
      + ex("Say a file holds 200 deliveries with the true outcome in one column (made-up numbers). The app predicts each outcome "
           "from the other columns. If the most likely state is right for 170 of them, accuracy is 85%. If the model said “about 30%” "
           "for 50 of the deliveries and 14 of those were late (28%), that point sits close to the diagonal: well calibrated. "
-          "To try it without data of your own, open the Late delivery example, use <b>Data → Generate cases…</b> to make a file, and test "
+          "To try it without data of your own, use <b>Data → Generate cases…</b> to make a file, and test "
           "against that file.")
-     + here("<b>Data → Test against cases…</b>"), "", ""),
+     + here("<b>Data → Test against cases…</b>")),
 
     ("batch", "Working with data", "Scoring many cases and generating cases",
      "Run a whole file through the model, or simulate cases from it.",
      "<p><b>Score a file</b>: for each row of a spreadsheet, enter its values as evidence and write out the probabilities of the nodes you choose.</p>"
      "<p><b>Generate cases</b>: draw simulated cases from the model, for teaching, for testing other software, or to see what population "
      "the model implies.</p>"
-     + ex("With the Late delivery example open, score a file whose columns are <code>heavy_traffic</code> and <code>complaint</code>, one "
+     + ex("In a made-up network about parcels, score a file whose columns are <code>heavy_traffic</code> and <code>complaint</code>, one "
           "delivery per row, and choose <i>Late delivery</i> as the node to write out. A row with heavy_traffic = yes and complaint = yes gets "
           "<code>P(late_delivery=yes)</code> = 0.492 in a new column. A row with only complaint = yes gets 0.342; an empty cell simply "
           "means “not known”.")
-     + here("Both are in the <b>Data</b> menu: <b>Score a file of cases…</b> and <b>Generate cases…</b>"), "", ""),
+     + here("Both are in the <b>Data</b> menu: <b>Score a file of cases…</b> and <b>Generate cases…</b>")),
 
     # ------------------------------------------------------------------ files and code
     ("excel", "Files and code", "Excel workbooks",
@@ -1058,7 +1026,7 @@ TOPICS = [
      "a yes/no node and each row an arrow. Add the columns Citation, Measure, Value, 95% low and 95% high and each row is also a "
      "study on its arrow; repeat a pair on several rows to give one arrow several studies. Columns are found by their "
      "header, in any order, and a column the program does not know (say <i>Reviewer</i>) becomes a field of your own.</p>"
-     + ex("<b>File → Excel example workbook…</b> saves the Late delivery example as a workbook: 10 rows on Nodes, 10 on "
+     + ex("<b>File → Export → Excel workbook</b> writes a made-up network about parcels as a workbook: 10 rows on Nodes, 10 on "
           "Connections, 8 studies on Sources, and a folder with its one picture. Change the odds ratio for heavy traffic on the "
           "<i>Model numbers</i> sheet from 3.2 to 4, save, and drop the workbook on the window: the network opens with late "
           "delivery in heavy traffic at 14.7% where it was 12.2%.")
@@ -1069,8 +1037,7 @@ TOPICS = [
      + "<p><b>Adding a workbook to a network you already have.</b> <b>File → Merge another network into this one…</b> takes a "
      "workbook too: its new nodes, arrows and studies are added to the open network, and nodes you already have keep their numbers.</p>"
      + note("An opened workbook is a new, unsaved network: save it as a .dwm file to keep working on it. A workbook whose rows are "
-            "cases (one row per case, one column per node) is not a network; use it from the <b>Data</b> menu."),
-     "", ""),
+            "cases (one row per case, one column per node) is not a network; use it from the <b>Data</b> menu.")),
 
     ("formats", "Files and code", "Saving and moving to other programs",
      "Your work is never locked in.",
@@ -1087,7 +1054,7 @@ TOPICS = [
      "<tr><td><b>UAI</b>, <b>GraphML</b>, <b>DOT</b></td><td>for solvers and graph drawing tools</td></tr>"
      "<tr><td><b>Spreadsheets</b></td><td>nodes, arrows, tables and all sources as CSV files</td></tr>"
      "<tr><td><b>Picture</b></td><td>PNG, SVG or PDF of the canvas</td></tr></table>"
-     + ex("Open the Late delivery example and choose <b>File → Export → GeNIe / SMILE (.xdsl)</b>, saving it as <code>delivery.xdsl</code>. "
+     + ex("In a network about parcels choose <b>File → Export → GeNIe / SMILE (.xdsl)</b>, saving it as <code>delivery.xdsl</code>. "
           "That file opens in GeNIe. Open it again here (<b>File → Import…</b>) and the same ten nodes come back; observing "
           "<i>Late delivery = yes</i> still gives Heavy traffic 57.1%, exactly as before the trip.")
      + here("<b>File → Export</b>. Apart from the Excel workbook, other formats cannot hold citations and figures, so the app writes "
@@ -1095,8 +1062,7 @@ TOPICS = [
             "while the companion is still beside it (the numbers always come from the imported file). "
             "Independent-causes, risk-factor and equation nodes are exported as their full tables, and a network with time steps "
             "is written out with every step as its own node, so every program works out the same numbers "
-            "(enter your findings there; an export holds the network, not the findings)."),
-     "", ""),
+            "(enter your findings there; an export holds the network, not the findings).")),
 
     ("merge", "Files and code", "Merging networks and taking a part out",
      "Bring another file into this one, or save a selection as a network of its own.",
@@ -1118,7 +1084,7 @@ TOPICS = [
      "A copy opens in a new window, to save or export in any format. Parents that were not selected cannot come along, so "
      "the copied tables are averaged over them, and the message names them.</p>"
      + note("Matching is by identifier, not by name. Two nodes named “Traffic” with different identifiers stay separate; "
-            "rename the identifier in one file first (the small <i>id</i> field under the node’s name in the Inspector) if they should become one."), "", ""),
+            "rename the identifier in one file first (the small <i>id</i> field under the node’s name in the Inspector) if they should become one.")),
 
     ("code", "Files and code", "Using node names in code",
      "Every node can be called by its identifier, in the console and in exported scripts.",
@@ -1131,8 +1097,7 @@ TOPICS = [
           "<code>net.what_to_ask_next(\"late_delivery\", top=3)</code>")
      + here("The same package works outside the app: <code>import dwm; net = dwm.load(\"my.dwm\")</code>, and "
             "<code>dwm.load(\"my.xlsx\")</code> reads a workbook. "
-            "The exported Python script needs no package at all: it contains the tables and a small <code>query()</code> function."),
-     "", ""),
+            "The exported Python script needs no package at all: it contains the tables and a small <code>query()</code> function.")),
 
     ("shortcuts", "Files and code", "Keyboard and mouse",
      "The handful of shortcuts worth knowing.",
@@ -1154,7 +1119,7 @@ TOPICS = [
      "<tr><td><b>Drop a file on the window</b></td><td>A network or workbook opens; any other file is attached to the node or arrow it lands on</td></tr>"
      "<tr><td><b>Delete</b></td><td>Delete the selection</td></tr>"
      "<tr><td><b>Esc</b></td><td>Clear highlight, return to the select tool</td></tr>"
-     "<tr><td><b>F1</b></td><td>This guide</td></tr></table>", "", ""),
+     "<tr><td><b>F1</b></td><td>This guide</td></tr></table>"),
 ]
 
 BY_ID = {t[0]: t for t in TOPICS}

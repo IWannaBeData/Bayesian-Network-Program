@@ -76,7 +76,7 @@ class GuidePanel(QWidget):
         hits = 0
         for g in GROUPS:
             rows = []
-            for tid, group, title, summ, body, _demo, _lab in TOPICS:
+            for tid, group, title, summ, body in TOPICS:
                 if group != g:
                     continue
                 if q and not all(w in (title + " " + summ + " " + _strip(body)).lower() for w in q.split()):
@@ -95,15 +95,12 @@ class GuidePanel(QWidget):
         if t is None:
             self.show_index()
             return
-        tid, group, title, summ, body, demo, demo_label = t
+        tid, group, title, summ, body = t
         self.current = tid
         idx = [x[0] for x in TOPICS].index(tid)
         nxt = TOPICS[idx + 1] if idx + 1 < len(TOPICS) else None
         parts = [f"<p class='crumb'><a href='index:'>Guide</a> &nbsp;›&nbsp; {html.escape(group)}</p>",
                  f"<h2>{html.escape(title)}</h2>", f"<p class='sum'>{html.escape(summ)}</p>", body]
-        if demo:
-            parts.append(f"<p><a href='demo:{demo}'><b>▶ {html.escape(demo_label or 'Show me')}</b></a>"
-                         "<span class='sum'> &nbsp;opens an example in a new window, your work is not touched</span></p>")
         if nxt:
             parts.append(f"<p class='crumb' style='margin-top:18px'>Next: <a href='topic:{nxt[0]}'>{html.escape(nxt[2])}</a></p>")
         page = "".join(parts)
@@ -119,5 +116,3 @@ class GuidePanel(QWidget):
         elif s.startswith("index:"):
             self.search.clear()
             self.show_index()
-        elif s.startswith("demo:"):
-            bus.demo.emit(s[5:])

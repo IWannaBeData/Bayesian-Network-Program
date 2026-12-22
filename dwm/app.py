@@ -208,13 +208,9 @@ def main(argv=None, splash=None) -> int:
             pass
 
     def start():
-        opened = False
         for p in files:
-            if first.open_path(p):
-                opened = True
-        _w, recovered = _recover_autosaves(first)
-        if not opened and not recovered and "--no-welcome" not in argv:
-            first.show_welcome()
+            first.open_path(p)
+        _recover_autosaves(first)
 
     QTimer.singleShot(0, start)
     if can_associate():

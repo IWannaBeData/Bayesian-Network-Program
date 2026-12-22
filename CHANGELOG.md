@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.2 (22 December 2026)
+
+- Build a regression has a graph: the curve moves while the numbers are typed. Data points with error bars can be typed,
+  pasted or dragged beside it, a line is fitted through them, and "Use my line" fills in the coefficients. Nothing in the
+  network changes before "Use this equation". "Hide graph" is remembered.
+- The program opens on an empty canvas. The start card, the example networks, the example workbook and the "Show me" links
+  are gone. Recent files are under File > Open recent.
+
 ## 1.5.1 (22 December 2026)
 
 - A quantity cut into just two ranges, with an equation: the equation's number is now the quantity itself and falls in one

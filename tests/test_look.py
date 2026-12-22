@@ -34,7 +34,7 @@ def win(gui):
     w.resize(1400, 900)
     w.show()
     w.dock_bottom.hide()        # another test may have left it open, and that is remembered
-    w.open_example("asia")
+    w.open_network(examples.asia())
     QTest.qWait(80)
     errors = []
     old = sys.excepthook
@@ -103,7 +103,7 @@ def test_nothing_changed_means_no_marks(win):
     win.doc.commit("Move", "layout")
     marks = dict(win.scene.changes.by_node)
     assert marks                                            # still what the last finding did
-    win.open_example("asia")
+    win.open_network(examples.asia())
     QTest.qWait(50)
     from dwm.gui import mainwindow as MW
     assert not MW.WINDOWS[-1].scene.changes.by_node

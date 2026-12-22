@@ -38,7 +38,7 @@ SCRIPT = textwrap.dedent("""
         QApplication.quit()
 
     QTimer.singleShot(300, go)
-    rc = A.main(["osbayn", "--no-welcome"])
+    rc = A.main(["osbayn"])
     print("clipboard after quitting:", QApplication.clipboard().text())
     sys.exit(rc)
 """)

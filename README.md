@@ -39,8 +39,7 @@ else: in a spreadsheet, a folder of PDFs, or someone's memory. This program keep
   become.
 - **Nothing is locked in.** The native file is a zip archive with readable JSON inside. A whole network, sources
   included, can go out as an Excel workbook and come back.
-- **It explains itself.** A built-in Guide has a page for every feature, each with a worked example, and many pages have
-  a "Show me" button that opens a small network set up to show the idea.
+- **It explains itself.** A built-in Guide has a page for every feature, each with a worked example.
 
 ## Features
 
@@ -131,8 +130,7 @@ else: in a spreadsheet, a folder of PDFs, or someone's memory. This program keep
 
 ### Files and code
 
-- **Excel workbooks** in and out, with everything in them (see below), and a template under
-  File > Excel example workbook.
+- **Excel workbooks** in and out, with everything in them (see below).
 - Open and save GeNIe, Hugin, BIF, XMLBIF and Netica files; export UAI, GraphML and DOT; export the canvas as PNG, SVG
   or PDF.
 - **Export to code**: a standalone Python script that needs only NumPy and answers queries by itself, a pgmpy script,
@@ -185,8 +183,8 @@ python -m venv .venv
 
 ### First steps
 
-1. Choose **Tour** on the start screen, or press **F1** for the Guide.
-2. Open **Help > Examples > Late delivery**. It is a made-up example with everything in it: sections, an equation node,
+1. Press **F1** for the Guide.
+2. Open `examples/Late delivery (made-up numbers).dwm` from this repository. It is a made-up example with everything in it: sections, an equation node,
    risk factors with intervals, independent causes, and arrows that hold several studies.
 3. Click *Late delivery*, then click **yes** on it. *Heavy traffic* rises from 32.4% to 57.1%: the network reasons backward from what
    you observed.

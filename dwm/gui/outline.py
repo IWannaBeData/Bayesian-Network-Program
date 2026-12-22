@@ -1,5 +1,5 @@
 """Side panels and overlays of the main window: the outline tree, the saved-node library,
-the minimap, the search / command palette and the welcome screen."""
+the minimap and the search / command palette."""
 from __future__ import annotations
 
 import json
@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDial
 
 from ..core import find as FD
 from ..core.model import CHANCE, DECISION, UTILITY
-from .. import APP_NAME, FULL_NAME
 from . import theme as T
 from .signs import LOW
 from .document import CLIP_MIME, app_data_dir
@@ -758,65 +757,3 @@ class CommandPalette(QDialog):
             self.main.enter_submodel(data)
         elif kind == "cmd":
             data.trigger()
-
-
-# ------------------------------------------------------------------ welcome
-
-class Welcome(QDialog):
-    """Shown at start: new, open, the tour and recent files. Examples are in the Help menu."""
-
-    def __init__(self, main, examples, recent):
-        super().__init__(main)
-        self.setWindowTitle(APP_NAME)
-        self.choice = None
-        self.setMinimumWidth(680)
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(26, 24, 26, 22)
-        lay.setSpacing(30)
-        left = QVBoxLayout()
-        left.setSpacing(8)
-        logo = QLabel()
-        logo.setPixmap(T.app_icon().pixmap(48, 48))
-        left.addWidget(logo)
-        t = QLabel(APP_NAME)
-        t.setStyleSheet("font-size: 16pt; font-weight: 600;")
-        left.addWidget(t)
-        full = QLabel(FULL_NAME)
-        full.setProperty("role", "hint")
-        left.addWidget(full)
-        left.addSpacing(10)
-        b1 = button("New network", lambda: self._pick(("new", None)), primary=True)
-        b2 = button("Open a file…", lambda: self._pick(("open", None)))
-        b3 = button("Tour", lambda: self._pick(("tour", None)))
-        for b in (b1, b2, b3):
-            b.setMinimumHeight(32)
-            left.addWidget(b)
-        left.addStretch(1)
-        lay.addLayout(left)
-        right = QVBoxLayout()
-        right.setSpacing(6)
-        if recent:
-            h = QLabel("Recent")
-            h.setProperty("role", "section")
-            right.addWidget(h)
-            rl = QListWidget()
-            rl.setItemDelegate(TwoLineDelegate(rl))
-            rl.setMouseTracking(True)
-            rl.setCursor(Qt.CursorShape.PointingHandCursor)
-            rl.setMaximumHeight(min(4, len(recent)) * 46 + 8)
-            for p in recent[:8]:
-                it = QListWidgetItem(T.icon("open", T.TEXT_2, 15), os.path.basename(p) + "\n" + os.path.dirname(p))
-                it.setToolTip(p)
-                it.setData(ID_ROLE, p)
-                rl.addItem(it)
-            rl.itemClicked.connect(lambda it: self._pick(("file", it.data(ID_ROLE))))
-            right.addWidget(rl)
-        if recent:
-            right.addStretch(1)
-            lay.addLayout(right, 1)
-        else:
-            self.setMinimumWidth(360)
-
-    def _pick(self, choice):
-        self.choice = choice
-        self.accept()

@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QDialog
                                QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressBar, QSizePolicy,
                                QDoubleSpinBox, QSpinBox, QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, FULL_NAME, __version__, examples
+from .. import APP_NAME, FULL_NAME, __version__
 from .. import io as IO
 from ..core import analysis as A
 from ..core import flow as F
@@ -39,7 +39,7 @@ from .timeview import TimeDialog, add_later_copy, toggle_changes
 from ..core import timesteps as TS
 from .inspector import Inspector, soft_evidence_dialog
 from .trace import note, watch_keys
-from .outline import CommandPalette, LibraryPanel, MiniMap, OutlinePanel, Welcome
+from .outline import CommandPalette, LibraryPanel, MiniMap, OutlinePanel
 from .knowledge import GapsPanel
 from .panels import AskNextPanel, ConsolePanel, ImpactPanel, ScenariosPanel, SensitivityPanel, WatchPanel
 from .charts import pct, set_decimals, set_small_style
@@ -67,8 +67,7 @@ def current_main():
     seen = 0
     while w is not None and seen < 12:
         if w in WINDOWS:
-            return w
-        w = w.parentWidget().window() if w.parentWidget() is not None else None
+                w = w.parentWidget().window() if w.parentWidget() is not None else None
         seen += 1
     return WINDOWS[0] if WINDOWS else None
 
@@ -338,7 +337,7 @@ class MainWindow(QMainWindow):
         # canvas
         self.scene = CanvasScene(self.doc)
         self.view = CanvasView(self.scene)
-        self.view.hint = "Double-click to add\nDrag to connect\nDouble-click what you know"
+        self.view.hint = "Double-click to add a node"
         self.crumb = Breadcrumb(self)
         central = QWidget()
         cl = QVBoxLayout(central)
@@ -450,7 +449,6 @@ class MainWindow(QMainWindow):
         self.inspector.open_submodel.connect(self.enter_submodel)
         self.inspector.command.connect(self._inspector_command)
         bus.guide.connect(self._guide_from_bus)
-        bus.demo.connect(self._demo_from_bus)
         bus.goto.connect(self._goto_from_bus)
 
         self._restore_layout()
@@ -729,9 +727,6 @@ class MainWindow(QMainWindow):
         imp = m.addAction("Import…", self.open_dialog)
         imp.setToolTip("Excel workbook (.xlsx), GeNIe (.xdsl), Hugin (.net), BIF, XMLBIF, Netica (.dne)")
         self._commands.append(("Import from Excel or another program", imp))
-        xa = m.addAction("Excel example workbook…", self.excel_example)
-        xa.setToolTip("Save a filled-in workbook that shows how to lay out a network in Excel")
-        self._commands.append(("Excel example workbook (template)", xa))
         m.addAction(self.a_merge)
         exp = m.addMenu("Export")
         exp.setToolTipsVisible(True)
@@ -818,14 +813,7 @@ class MainWindow(QMainWindow):
 
         m = mb.addMenu("&Help")
         m.addActions([self.a_guide, self.a_tour, self.a_keys])
-        ex = m.addMenu("Examples")
-        ex.setToolTipsVisible(True)
-        for key, title, text, _fn in examples.EXAMPLES:
-            a = ex.addAction(title, lambda k=key: self.open_example(k))
-            a.setToolTip(text)
-            self._commands.append((f"Example: {title}", a))
         m.addSeparator()
-        m.addAction("Welcome screen", self.show_welcome)
         from ..app import can_associate
         if can_associate():
             a = m.addAction("Put a shortcut on the desktop", self.make_shortcut)
@@ -1454,10 +1442,6 @@ class MainWindow(QMainWindow):
             dlg.show()
             return
         self.show_guide(topic)
-
-    def _demo_from_bus(self, key):
-        if current_main() is self:
-            run_demo(key, self)
 
     def reset_panels(self):
         for dock, area in ((self.dock_left, Qt.DockWidgetArea.LeftDockWidgetArea), (self.dock_insp, Qt.DockWidgetArea.RightDockWidgetArea),
@@ -2609,7 +2593,7 @@ class MainWindow(QMainWindow):
         if net is None:
             info(self, "No network in this table", f"{name} is a table, but there is no network in it.",
                  "A workbook becomes a network when it has a sheet named Nodes (one row per node), or a sheet with the "
-                 "two columns From and To (one row per arrow). File > Excel example workbook saves one you can look at.\n\n"
+                 "two columns From and To (one row per arrow). File > Export > Excel workbook writes the network you have open as one, to see how it is laid out.\n\n"
                  "If its rows are cases, one row per person or event, use it from the Data menu instead: "
                  "Update from new data, Test against cases, or Score a file of cases.")
             return None
@@ -2665,30 +2649,6 @@ class MainWindow(QMainWindow):
                     "arrows you want in the model.")
         net.import_report = report
         return net
-
-    def excel_example(self):
-        """Save the example workbook that shows how a network is laid out in Excel."""
-        st = settings()
-        folder = start_folder("export_dir")
-        path, _ = QFileDialog.getSaveFileName(self, "Save the Excel example workbook",
-                                              os.path.join(folder, "Example network workbook.xlsx"), "Excel workbook (*.xlsx)")
-        if not path:
-            return
-        if not path.lower().endswith(".xlsx"):
-            path += ".xlsx"
-        try:
-            XL.save(examples.late_delivery(), path, title="Example workbook: Late delivery (made-up numbers)")
-        except Exception as e:      # noqa: BLE001
-            info(self, "Could not save", "The example workbook could not be written.", str(e))
-            return
-        st.setValue("export_dir", os.path.dirname(path))
-        info(self, "Example workbook saved", f"Saved {os.path.basename(path)} and the folder with its one picture.",
-             "Open it in Excel to see how a network is laid out: its first sheet explains every sheet. It is the example "
-             "Help > Examples > Late delivery, so you can compare the two.\n\nTo bring a workbook in, drop it on this "
-             "window or use File > Open.")
-
-    def open_example(self, key: str):
-        return self.open_network(examples.by_key(key))
 
     def _add_recent(self, path):
         st = settings()
@@ -2864,7 +2824,7 @@ class MainWindow(QMainWindow):
         self._save_layout()
         self._clear_autosave()
         self._autosave.stop()
-        for sig, slot in ((bus.guide, self._guide_from_bus), (bus.demo, self._demo_from_bus),
+        for sig, slot in ((bus.guide, self._guide_from_bus),
                           (self.scene.selectionChanged, self._selection_changed)):
             try:
                 sig.disconnect(slot)
@@ -2884,23 +2844,6 @@ class MainWindow(QMainWindow):
             self._evlib.use(lib)
         self._evlib.show()
         self._evlib.raise_()
-
-    def show_welcome(self):
-        rec = [p for p in recent_files() if os.path.exists(p)]
-        dlg = Welcome(self, [(k, t, d) for k, t, d, _f in examples.EXAMPLES], rec)
-        run_dialog(dlg)
-        c = dlg.choice
-        if c is None:
-            return
-        if c[0] == "open":
-            self.open_dialog()
-        elif c[0] == "file":
-            self.open_path(c[1])
-        elif c[0] == "example":
-            self.open_example(c[1])
-        elif c[0] == "tour":
-            w = self.open_example("delivery")
-            w.show_guide("start")
 
     def associate_files(self):
         from ..app import associate_dwm
@@ -2956,80 +2899,3 @@ class MainWindow(QMainWindow):
              "Runs entirely on this computer. Files are ordinary zip archives with readable JSON inside, and can be exported "
              "to Excel, GeNIe, Hugin, BIF, Netica, Python and R.\n\nOpen source under the MIT License: "
              "github.com/IWannaBeData/Bayesian-Network-Program\n\nBuilt with Python, Qt (PySide6) and NumPy.")
-
-
-# ---------------------------------------------------------------------- guided examples ("Show me")
-
-DELIVERY_DEMOS = ("delivery", "backward", "do", "strength", "path", "voi", "sensitivity", "impact", "bands", "sources",
-                  "arrowinfo", "regression")
-
-
-def run_demo(key: str, origin: MainWindow):
-    """Open an example in its own window and set it up to show one idea."""
-    if key in DELIVERY_DEMOS:
-        net = examples.late_delivery()
-    elif key in ("asia", "sample", "noisy", "effects", "test", "decision"):
-        net = examples.by_key(key)
-    else:
-        return
-    w = origin.open_network(net)
-    d = w.doc
-
-    def later(fn, ms=250):
-        # the window may be closed before the step is due
-        QTimer.singleShot(ms, lambda: None if w._closing or w not in WINDOWS else fn())
-    if key == "delivery":
-        later(lambda: w.say("Made-up example. Double-click a state to say what you know."))
-    elif key == "backward":
-        d.set_evidence("late_delivery", "hard", "yes")
-        later(lambda: (w.go_to_node("heavy_traffic"),
-                       w.say("You set Late delivery (amber). Causes and effects both move: Heavy traffic 32% → 57%, Customer complaint 7% → 33%.")))
-    elif key == "do":
-        d.set_evidence("late_delivery", "do", "yes")
-        later(lambda: (w.go_to_node("heavy_traffic"),
-                       w.say("Late delivery set from outside (violet). Its causes stay put: Heavy traffic is still 32%.")))
-    elif key == "strength":
-        net.settings["show_strength"] = True
-        d.commit("Show strength", "look")
-        w._sync_toggles()
-        later(lambda: w.say("Thick arrow = strong link. Green raises, red lowers."))
-    elif key == "path":
-        d.set_evidence("complaint", "hard", "yes")
-
-        def go():
-            w.scene.clearSelection()
-            for nid in ("late_delivery", "distance"):
-                it = w.scene.node_item(nid)
-                if it is not None:
-                    it.setSelected(True)
-            w.show_connection()
-        later(go)
-    elif key == "voi":
-        later(lambda: (w.show_panel(w.asknext), w.say("Best question on top: Customer complaint tells you most about Late delivery.")))
-    elif key == "sensitivity":
-        d.set_evidence("heavy_traffic", "hard", "yes")
-        later(lambda: (w.show_panel(w.sens), w.sens.run()))
-    elif key == "impact":
-        d.set_evidence("heavy_traffic", "hard", "yes")
-        d.set_evidence("complaint", "hard", "yes")
-        later(lambda: w.show_panel(w.impact))
-    elif key == "bands":
-        d.set_evidence("heavy_traffic", "hard", "yes")
-        w.a_bands.setChecked(True)
-        later(lambda: (w.go_to_node("late_delivery"), w.show_panel(w.watch),
-                       w.say("Late delivery is 12%, somewhere from about 8% to 19%.")), 500)
-    elif key == "sources":
-        later(lambda: (w.go_to_node("late_delivery"), w.inspector.show_tab("Sources"),
-                       w.say("Studies of the node, then of each arrow. All invented.")))
-    elif key == "arrowinfo":
-        later(lambda: (w.go_to_arc(("heavy_traffic", "late_delivery")), w.inspector.show_tab("Relationship"),
-                       w.say("The arrow holds its own studies. All invented.")))
-    elif key == "regression":
-        later(lambda: (w.go_to_node("complaint"), w.inspector.show_tab("Numbers"),
-                       w.say("One equation: Late delivery and Distance set Customer complaint.")))
-    elif key in ("noisy", "effects", "test", "decision"):
-        focus = {"noisy": "alarm", "effects": "failure", "test": "test", "decision": "outcome"}[key]
-        later(lambda: (w.go_to_node(focus), w.inspector.show_tab("Numbers")))
-    elif key == "sample":
-        later(lambda: w.say("Made-up web. Double-click a section to open it."))
-    return w
