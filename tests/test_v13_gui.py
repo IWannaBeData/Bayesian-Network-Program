@@ -500,3 +500,30 @@ def test_the_name_of_a_new_state_opens_where_the_state_is(gui):
     assert want is None or want == (b, 1)
     StatesEditor._type_name_of = None
     close(w, errors)
+
+
+def test_drawing_a_new_tag_changes_nothing_that_undo_does_not_know(gui):
+    import json
+    app, errors = gui
+    w = window(app)
+    doc = w.doc
+    a, b = doc.net.add_node(name="A"), doc.net.add_node(name="B")
+    a.tags = ["first", "second"]
+    doc.commit("Tags", "info")
+    pump(app, 20, 50)
+
+    def held():
+        return doc.snapshot_dict(doc._undo[-1][1]) == json.loads(json.dumps(doc.net.to_dict()))
+    assert held() and list(doc.net.tag_colors) == ["first", "second"] and len(set(doc.net.tag_colors.values())) == 2
+    before = dict(doc.net.tag_colors)
+    b.tags = ["third"]                          # not recorded yet: drawing it must not write anything
+    shown = doc.net.tag_color("third")
+    w.scene.update()
+    pump(app, 20, 50)
+    assert doc.net.tag_colors == before
+    doc.commit("Tag", "info")
+    assert held() and doc.net.tag_colors["third"] == shown
+    doc.undo()
+    pump(app, 20, 50)
+    assert held() and doc.net.tag_colors == before
+    close(w, errors)

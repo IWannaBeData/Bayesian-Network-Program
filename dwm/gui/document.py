@@ -203,6 +203,7 @@ class Document(QObject):
 
     def _snapshot(self, full: bool = True) -> tuple:
         net = self.net
+        net.color_tags()                    # part of the step that brought the tag, not of whatever draws it first
         quick = (not full) and self.heavy()
         hint_nodes, hint_arcs = (), ()
         if quick and self.hints is not None:
