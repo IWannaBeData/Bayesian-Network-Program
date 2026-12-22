@@ -2,10 +2,12 @@
 import math
 
 import numpy as np
+import numpy as np
 import pytest
 
 from dwm.core import agree as AG
 from dwm.core import analysis as A
+from dwm.core import definitions as D
 from dwm.core import find as FD
 from dwm.core import gaps as G
 from dwm.core.model import DEF_EFFECTS, DEF_EXPR, ModelError, Network, Source
@@ -407,3 +409,73 @@ def test_the_study_in_use_stands_on_top_with_its_reason(gui):
     arc.sources[60].used, arc.sources[0].used = False, True
     tab.build()
     assert cards() == [s.uid for s in arc.sources[:30]]                 # already first: the plain list
+
+
+def _ranges(net, nid, ends, **kw):
+    n = net.add_node(nid, states=[f"{a} to {b}" for a, b in zip(ends, ends[1:])], **kw)
+    for s, a, b in zip(n.states, ends, ends[1:]):
+        s.lo, s.hi = float(a), float(b)
+    return n
+
+
+def _measure_net(expression):
+    net = Network("Measure")
+    x = _ranges(net, "x", [50, 90, 100, 126, 160, 220, 400])
+    z = _ranges(net, "z", [0, 2, 10])
+    y = _ranges(net, "y", [3, 5, 6, 6.5, 8, 10, 16])
+    net.add_arc(x.id, y.id)
+    net.add_arc(z.id, y.id)
+    y.def_type, y.expression = "expression", expression
+    return net
+
+
+@pytest.mark.parametrize("expression", ["3 + 0.025*x + 0.1*z", "normal(3 + 0.025*x + 0.1*z, 0.7)",
+                                        "iff(x > 100, 3 + 0.025*x + 0.1*z, 3 + 0.025*x + 0.1*z)"])
+def test_the_graph_of_a_numeric_equation_shows_its_own_value_not_the_middle_of_a_range(expression):
+    net = _measure_net(expression)
+    w = {"z": np.array([0.25, 0.75])}                           # z averages 0.25 * 1 + 0.75 * 6 = 4.75
+    r = A.response(net, "y", "x", weights=w)
+    for x, got in zip(r["x_values"], r["expected"]):
+        assert got == pytest.approx(3 + 0.025 * x + 0.475, abs=1e-12)
+    if "iff" not in expression:
+        assert set(r["x_values"]) <= set(r["curve"]["x"])
+        for x, got in zip(r["curve"]["x"], r["curve"]["y"]):
+            assert got == pytest.approx(3 + 0.025 * x + 0.475, abs=1e-12)
+    typed = A.response(net, "y", "x", weights={"z": np.array([0.0, 1.0])}, numbers={"z": 2.5})
+    assert typed["expected"][0] == pytest.approx(3 + 0.025 * 70 + 0.25, abs=1e-12)      # 2.5 as typed, not 6
+
+
+def test_the_line_passes_through_the_dots_with_many_other_parents():
+    net = Network("Many")
+    x = _ranges(net, "x", [0, 10, 30, 80])
+    others = [_ranges(net, f"p{k}", [0, 1, 2, 3, 4]) for k in range(4)]
+    y = net.add_node("y", states=["yes", "no"])
+    for n in [x] + others:
+        net.add_arc(n.id, y.id)
+    y.def_type, y.expression = "expression", "logistic(-8 + 0.05*x + p0 + 0.8*p1 + 0.6*p2 + 0.4*p3)"
+    r = A.response(net, "y", "x")
+    for v, got in zip(r["x_values"], r["dist"][:, 0]):
+        assert r["curve"]["y"][r["curve"]["x"].index(v)] == pytest.approx(got, abs=1e-12)
+
+
+def test_an_equation_for_two_states_is_a_chance_not_a_measurement():
+    net = _measure_net("0.4")
+    n = _ranges(net, "two", [0, 5, 9])
+    n.def_type, n.expression = "expression", "0.4"
+    assert D.expression_number(net, n, {}) is None
+    assert net.query("two", {})["0 to 5"] == pytest.approx(0.4)
+
+
+def test_names_under_the_graph_never_touch(gui):
+    from PySide6.QtCore import QRectF
+    from PySide6.QtGui import QFontMetricsF
+    from dwm.gui import theme as T
+    from dwm.gui.response import ResponseChart
+    c, fm, plot = ResponseChart(), QFontMetricsF(T.font(8.5)), QRectF(44, 4, 300, 150)
+    for ends in ([50, 90, 100, 126, 160, 220, 400], [400, 220, 160, 126, 100, 90, 50], [0.1, 1, 3, 10, 30, 100, 1000], [1, 0, -1]):
+        c.x_names = [f"{a} to {b}" for a, b in zip(ends, ends[1:])]
+        mids = [(a + b) / 2 for a, b in zip(ends, ends[1:])]
+        lo, hi = min(mids), max(mids)
+        placed = c._labels(fm, [plot.left() + 8 + (m - lo) / (hi - lo) * 284 for m in mids], plot)
+        spans = sorted((x - w / 2, x + w / 2) for x, w, _i in placed)
+        assert len(spans) >= 2 and all(a[1] < b[0] for a, b in zip(spans, spans[1:]))

@@ -64,6 +64,9 @@ Fixed
 - Fields show small numbers with three figures: 0.00537, no longer 0.0054.
 - A right-click on a node while its name, or another one, was being typed could fail.
 - Resizing the window no longer closes the name box.
+- "How a parent changes this node" showed the middle of the range an equation's answer falls in (13 for 11.1). It now shows
+  the equation's own value, and it uses the exact values that were entered for the other parents.
+- With many other parents the line in that graph could run beside its dots.
 
 ## 1.3.0 (22 December 2026)
 
