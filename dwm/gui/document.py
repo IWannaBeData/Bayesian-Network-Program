@@ -741,8 +741,9 @@ class Document(QObject):
 
     def add_arc(self, parent: str, child: str, used: bool = True) -> Arc | None:
         try:
-            if (parent, child) in self.net.arcs:
-                return self.net.arcs[(parent, child)]
+            a = self.net.link_between(parent, child)
+            if a is not None and not a.maybe:
+                return a
             a = self.net.add_arc(parent, child, used)
         except ModelError as e:
             self.message.emit(str(e))
@@ -1014,6 +1015,7 @@ class Document(QObject):
                     for k in ("strengths", "ci", "factors", "ref"):
                         if k in d:
                             d[k] = {mapping.get(p, p): v for p, v in d[k].items()}
+            n.graph_data = {mapping.get(p, p): v for p, v in n.graph_data.items()}
             if n.expression:
                 n.expression = rename_names(n.expression, mapping)
             net.nodes[n.id] = n
@@ -1055,7 +1057,7 @@ class Document(QObject):
             if src.get("used", True):
                 continue
             np_, nc = mapping.get(p, p), mapping.get(c)
-            if nc and np_ in net.nodes and (np_, nc) not in net.arcs:
+            if nc and np_ in net.nodes and (np_, nc) not in net.arcs and net.link_between(np_, nc) is None:
                 net.arcs[(np_, nc)] = Arc.from_dict({**src, "parent": np_, "child": nc})
         # a pasted family must not close a loop
         try:

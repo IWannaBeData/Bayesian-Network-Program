@@ -35,6 +35,7 @@ SETTINGS = ["", "General population", "Whole-population statistic", "Community s
             "Selected or referred cases",
             "Registry", "Trial", "Other"]      # where the people (or things) in a study came from
 CONFOUNDING = ["", "none", "possible"]                 # the arrow button: could something else explain this link?
+MAYBE_FOUND = ["", "connected", "not connected"]        # what looking into a tentative link gave; "" = still to check
 EVIDENCE_TYPES = ["", "Disease", "Complication", "Comorbidity", "Symptom", "Sign", "Test or biomarker", "Demographic",
                   "Risk factor", "Behavior", "Treatment", "Genetic", "Prognosis", "Outcome", "Base rate", "Not sorted"]
 MEASURES = ["", "Prevalence", "Incidence", "OR", "RR", "HR", "Sensitivity", "Specificity",
@@ -144,13 +145,14 @@ class Source:
     evidence_type: str = ""     # what it is evidence of (see EVIDENCE_TYPES); free text is kept
     compare_group: str = ""     # studies with the same text measure the same thing and can be compared
     why: str = ""           # why this study is the one in use
+    equation: str = ""      # the equation the paper gives, when that is what it gives instead of one number
     custom: dict = field(default_factory=dict)    # fields of your own
 
     FIELDS = ["uid", "citation", "paper_id", "doi", "pmid", "url", "year", "study_type", "measure",
               "value", "ci_low", "ci_high", "p_value", "adjustment", "comparator", "population", "n",
               "followup", "setting", "location", "quote", "long_quote", "notes", "used", "row_id", "figures", "journal",
               "impact_factor", "citations", "corrections", "correction_note", "rank", "impact_estimate",
-              "evidence_type", "compare_group", "why", "custom"]
+              "evidence_type", "compare_group", "why", "equation", "custom"]
 
     def to_dict(self):
         d = {}
@@ -429,6 +431,7 @@ class Node(Info):
         self.reference = ""         # the state that counts as the case while nobody knows and nobody has set it
         self.given_even: list = []  # in a table that is only partly known: the rows that are truly even, as parent states
         self.studied_range = ""     # the numbers the study covered, for example "7.2 to 16.8"
+        self.graph_data: dict = {}  # data points drawn beside this node's curve, by parent (see fitdata.py); never in the math
         self.target = False
         self.submodel = ""          # id of containing submodel ("" = top level)
         self.time = ""              # "" one value for the whole run; "each" a value at every time step
@@ -547,7 +550,7 @@ class Node(Info):
             d["expression"] = self.expression
         if self.param_sources:
             d["param_sources"] = dict(self.param_sources)
-        for k in ("ordered", "icd10", "unit", "studied_range", "given_even", "reference", "target", "submodel", "time", "later_of", "w", "color", "display", "watch"):
+        for k in ("ordered", "icd10", "unit", "studied_range", "given_even", "graph_data", "reference", "target", "submodel", "time", "later_of", "w", "color", "display", "watch"):
             v = getattr(self, k)
             if v:
                 d[k] = v
@@ -565,9 +568,9 @@ class Node(Info):
         n.effects = copy.deepcopy(d.get("effects"))
         n.expression = d.get("expression", "")
         n.param_sources = dict(d.get("param_sources", {}))
-        for k in ("ordered", "icd10", "unit", "studied_range", "given_even", "reference", "target", "submodel", "time", "later_of", "w", "color", "display", "watch"):
+        for k in ("ordered", "icd10", "unit", "studied_range", "given_even", "graph_data", "reference", "target", "submodel", "time", "later_of", "w", "color", "display", "watch"):
             if k in d:
-                setattr(n, k, d[k])
+                setattr(n, k, copy.deepcopy(d[k]) if k == "graph_data" else d[k])
         n.x = float(d.get("x", 0))
         n.y = float(d.get("y", 0))
         n._info_from_dict(d)
@@ -576,7 +579,9 @@ class Node(Info):
 
 class Arc(Info):
     """A link from parent to child. `used=False` records a relationship for reference only:
-    it is drawn, holds sources, but takes no part in the calculation (so it may point 'backwards')."""
+    it is drawn, holds sources, but takes no part in the calculation (so it may point 'backwards').
+    `maybe=True` is less than that: a tentative link between two nodes that somebody thinks overlap, with no direction.
+    It is never used in the calculation; using the arrow (Network.set_arc_used) makes it an ordinary one."""
 
     def __init__(self, parent: str, child: str, used: bool = True):
         self._init_info()
@@ -589,6 +594,8 @@ class Arc(Info):
         self.label = ""      # "" = automatic (from first used source)
         self.relation = ""   # how the parent relates to the child, in words ("causes", "is a sign of", ...)
         self.confounding = ""   # could something else explain this link? "" not set, "none" clean, "possible" maybe
+        self.maybe = False      # a tentative link: "these two may be connected"
+        self.found = ""         # what looking into a tentative link gave (see MAYBE_FOUND); "" = still to check
 
     @property
     def key(self):
@@ -617,7 +624,7 @@ class Arc(Info):
         d = {"parent": self.parent, "child": self.child}
         if not self.used:
             d["used"] = False
-        for k in ("width", "color", "style", "label", "relation", "confounding"):
+        for k in ("width", "color", "style", "label", "relation", "confounding", "maybe", "found"):
             if getattr(self, k):
                 d[k] = getattr(self, k)
         return self._info_to_dict(d)
@@ -628,9 +635,12 @@ class Arc(Info):
     @classmethod
     def from_dict(cls, d):
         a = cls(d["parent"], d["child"], d.get("used", True))
-        for k in ("width", "color", "style", "label", "relation", "confounding"):
+        for k in ("width", "color", "style", "label", "relation", "confounding", "maybe", "found"):
             if k in d:
                 setattr(a, k, d[k])
+        a.maybe = bool(a.maybe) and not a.used
+        if a.found not in MAYBE_FOUND:
+            a.found = ""
         if a.confounding not in CONFOUNDING:
             a.confounding = ""
         a._info_from_dict(d)
@@ -943,6 +953,8 @@ class Network(Info):
         n.id = new
         from .definitions import rename_names
         for m in self.nodes.values():
+            if old in m.graph_data:             # (also while the arrow is gone: the points return with it)
+                m.graph_data = {(new if k == old else k): v for k, v in m.graph_data.items()}
             if old in m.parents:
                 m.parents = [new if p == old else p for p in m.parents]
                 for said in m.given_even:
@@ -985,6 +997,17 @@ class Network(Info):
     def add_arc(self, parent: str, child: str, used: bool = True) -> Arc:
         if parent not in self.nodes or child not in self.nodes:
             raise ModelError("Both ends of an arc must be existing nodes")
+        a = self.link_between(parent, child)
+        if a is not None and a.maybe:           # an arrow is more than a tentative link: it takes its place
+            if used and self.would_cycle(parent, child):
+                raise ModelError("That arrow would create a loop. Add it as a reference-only arrow instead.")
+            del self.arcs[a.key]
+            a.parent, a.child, a.maybe, a.found = parent, child, False, ""
+            self.arcs[a.key] = a
+            if used:
+                self.set_arc_used(parent, child, True)
+            self.touch_structure()
+            return a
         if (parent, child) in self.arcs:
             return self.arcs[(parent, child)]
         if parent == child:
@@ -1004,6 +1027,21 @@ class Network(Info):
         self.touch_structure(keep_children=True)
         return a
 
+    def link_between(self, a: str, b: str) -> "Arc | None":
+        """The arrow a -> b, or the tentative link between the two, whichever way round it was drawn."""
+        arc, back = self.arcs.get((a, b)), self.arcs.get((b, a))
+        return arc if arc is not None else back if back is not None and back.maybe else None
+
+    def add_maybe(self, a: str, b: str, why: str = "") -> Arc:
+        """A tentative link: the two may be connected. It has no direction and never takes part in the calculation."""
+        for key in ((a, b), (b, a)):
+            if key in self.arcs:
+                raise ModelError(f"{self.nodes[a].name} and {self.nodes[b].name} are already connected"
+                                 + (" by a tentative link." if self.arcs[key].maybe else " by an arrow."))
+        arc = self.add_arc(a, b, used=False)
+        arc.maybe, arc.description = True, why
+        return arc
+
     def remove_arc(self, parent: str, child: str):
         a = self.arcs.pop((parent, child), None)
         if a is not None and a.used and child in self.nodes:
@@ -1018,7 +1056,7 @@ class Network(Info):
         if used:
             if self.would_cycle(parent, child):
                 raise ModelError("Using this arrow in the calculation would create a loop")
-            a.used = True
+            a.used, a.maybe, a.found = True, False, ""
             self._attach_parent(c, self.nodes[parent])
         else:
             a.used = False
@@ -1946,7 +1984,8 @@ class Network(Info):
                 if (p, n.id) not in net.arcs:
                     net.arcs[(p, n.id)] = Arc(p, n.id, True)
                 else:
-                    net.arcs[(p, n.id)].used = True
+                    a = net.arcs[(p, n.id)]
+                    a.used, a.maybe = True, False
         for a in net.arcs.values():
             if a.used and a.parent not in net.nodes[a.child].parents:
                 a.used = False

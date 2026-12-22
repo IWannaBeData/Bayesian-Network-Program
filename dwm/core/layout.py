@@ -71,7 +71,7 @@ def make_room(net: Network) -> bool:
     near: dict[str, float] = {}
     for a in net.arcs.values():
         p, c = net.nodes[a.parent], net.nodes[a.child]
-        if p.submodel == c.submodel:
+        if p.submodel == c.submodel and not a.maybe:
             far = abs(p.x - c.x)
             if far >= WIDE + 8 and far < near.get(p.submodel, COLUMN):
                 near[p.submodel] = far
@@ -133,7 +133,7 @@ def _with_reference(net: Network, members, parents: dict) -> dict:
     plain = not any(i.startswith("@") for i in members)
     extra: dict[str, list] = {i: [] for i in members}
     for a in net.arcs.values():
-        if a.used:
+        if a.used or a.maybe:
             continue
         p, c = (a.parent, a.child) if plain else (net.top_container(a.parent, view), net.top_container(a.child, view))
         if p in mset and c in mset and p != c and p not in parents[c] and p not in extra[c]:

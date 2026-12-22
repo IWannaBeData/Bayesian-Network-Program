@@ -148,6 +148,7 @@ def read_companion(net: Network, path: str) -> str:
                 continue                # an arrow in the calculation comes from the imported file only
             try:
                 mine = net.add_arc(a.parent, a.child, used=False)
+                mine.maybe, mine.found = a.maybe, a.found
             except ModelError:
                 continue
         _take_info(mine, a, ("relation", "label", "color", "style", "width", "confounding"))
@@ -234,6 +235,6 @@ def _has_embedded(net: Network) -> bool:
     holders = [net] + list(net.nodes.values()) + list(net.arcs.values())
     if any(h.sources or h.attachments or h.custom or h.notes for h in holders):
         return True
-    if any(a.confounding for a in net.arcs.values()) or any(c.expect for c in net.cases):
+    if any(a.confounding or a.maybe for a in net.arcs.values()) or any(c.expect for c in net.cases):
         return True
     return bool(net.settings.get("time")) or any(n.time or n.later_of for n in net.nodes.values())

@@ -94,6 +94,7 @@ SOURCE_FIELDS = [
     ("evidence_type", "Evidence type", 16, ("type of evidence",)),
     ("compare_group", "Compare group", 24, ()),
     ("why", "Why this one", 30, ()),
+    ("equation", "Equation from the paper", 40, ("paper equation", "reported equation")),
     ("measure", "Measure", 13, ("measure type",)),
     ("value", "Value", 10, ("reported value",)),
     ("ci_low", "95% low", 9, ("95% ci low", "ci low", "lower", "low")),
@@ -181,6 +182,24 @@ FILE_COLS = [
     ("shown", "Shown as", 24, ("name", "title")),
     ("embed", "Copy into the network", 12, ("embed", "embedded", "copy")),
 ]
+MAYBE_COLS = [
+    ("a", "Node A", 28, ("a", "first", "first node", "from")),
+    ("b", "Node B", 28, ("b", "second", "second node", "to")),
+    ("why", "Why", 50, ("reason", "description")),
+    ("found", "Status", 16, ("result", "found")),
+    ("notes", "Notes", 40, ()),
+]
+POINT_COLS = [
+    ("node", "Node", 26, ()),
+    ("parent", "Parent", 26, ("from",)),
+    ("x", "X", 10, ()),
+    ("y", "Y", 10, ()),
+    ("lo", "Low", 10, ("95% low", "lower")),
+    ("hi", "High", 10, ("95% high", "upper")),
+    ("bars", "Bars are", 16, ("error bars", "bars")),
+    ("from", "From equation", 12, ("from the equation",)),
+    ("line", "Line", 10, ()),
+]
 SHEET_NAMES = {
     "nodes": ("nodes", "node", "variables"),
     "connections": ("connections", "connection", "arrows", "arcs", "edges", "links", "relationships", "associations"),
@@ -188,6 +207,8 @@ SHEET_NAMES = {
     "probabilities": ("probabilities", "probability", "tables", "cpt", "cpts"),
     "model": ("model numbers", "model", "effects", "ratios"),
     "files": ("files", "figures", "attachments", "pictures"),
+    "maybe": ("maybe connected", "maybe", "tentative links", "possible links"),
+    "points": ("graph points", "data points"),
     "network": ("network", "about"),
     "program": ("program data",),
 }
@@ -454,7 +475,7 @@ def _source_row(s: Source, files: str = "", pdf: str = "") -> dict:
     return {"citation": s.citation, "paper_id": s.paper_id, "doi": s.doi, "pmid": s.pmid, "url": s.url, "year": s.year,
             "journal": s.journal, "impact_factor": s.impact_factor, "citations": s.citations, "corrections": s.corrections,
             "correction_note": s.correction_note, "rank": s.rank,
-            "impact_estimate": s.impact_estimate, "evidence_type": s.evidence_type, "compare_group": s.compare_group, "why": s.why, **{("custom", k): v for k, v in s.custom.items()},
+            "impact_estimate": s.impact_estimate, "evidence_type": s.evidence_type, "compare_group": s.compare_group, "why": s.why, "equation": s.equation, **{("custom", k): v for k, v in s.custom.items()},
             "study_type": s.study_type, "measure": s.measure, "value": s.value, "ci_low": s.ci_low, "ci_high": s.ci_high,
             "p_value": s.p_value, "adjustment": s.adjustment, "comparator": s.comparator, "population": s.population,
             "n": s.n, "followup": s.followup, "setting": s.setting, "location": s.location, "quote": s.quote, "long_quote": s.long_quote,
@@ -571,9 +592,21 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
         node_rows.append(d)
 
     # ---- connections
-    arc_custom = sorted({k for a in net.arcs.values() for k in a.custom})
+    arc_custom = sorted({k for a in net.arcs.values() if not a.maybe for k in a.custom})
     conn_rows = []
+    maybe_rows = [{"a": nref(a.parent), "b": nref(a.child), "why": a.description, "found": a.found or "to check", "notes": a.notes}
+                  for a in net.arcs.values() if a.maybe]
+    point_rows = []
+    for n in net.nodes.values():
+        for pid, g in n.graph_data.items():
+            if pid in net.nodes and isinstance(g, dict):
+                for q in g.get("points") or []:
+                    point_rows.append({"node": nref(n), "parent": nref(pid), **{k: _n(q.get(k)) for k in ("x", "y", "lo", "hi")},
+                                       "bars": "standard error" if g.get("bars") == "se" else "95% interval",
+                                       "from": "yes" if q.get("from") == "equation" else "", "line": g.get("line") or ""})
     for a in net.arcs.values():
+        if a.maybe:
+            continue
         d = {"from": nref(a.parent), "to": nref(a.child), "used": "yes" if a.used else "no",
              **_standing_row(a, net), "relation": a.relation, "confounding": CONFOUNDING_WORDS.get(a.confounding, ""),
              "description": a.description, "label": a.label, "notes": a.notes,
@@ -722,6 +755,9 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
         _sheet("Model numbers", MODEL_COLS, model_rows, (),
                (), {"what": ["baseline chance", "background chance", "odds ratio", "relative risk", "chance alone"]}),
         _sheet("Files", FILE_COLS, file_rows, (), ("caption",)),
+        *([_sheet("Maybe connected", MAYBE_COLS, maybe_rows, (), ("why", "notes"), {"found": ["to check", "connected", "not connected"]})]
+          if maybe_rows else []),
+        *([_sheet("Graph points", POINT_COLS, point_rows, (), (), {"bars": ["95% interval", "standard error"]})] if point_rows else []),
         {"name": "Program data", "rows": prog_rows, "widths": [14, 100]},
     ]
     TB.write_xlsx(path, sheets)
@@ -1040,6 +1076,52 @@ def load(path: str) -> Network:
             if t.get(row, "q_ratio") or t.get(row, "q_alone"):
                 quick.append((c.id, p.id, t.get(row, "q_kind"), t.get(row, "q_ratio"), t.get(row, "q_lo"), t.get(row, "q_hi"), t.get(row, "q_alone")))
 
+    # ---- tentative links: no direction, never in the calculation
+    if "maybe" in found:
+        t = _Table(*found["maybe"], MAYBE_COLS)
+        if not (t.has("a") and t.has("b")):
+            rep.note("The sheet Maybe connected needs two columns, Node A and Node B, so it was skipped.", "maybe-columns")
+        else:
+            for row in t.rows:
+                a_name, b_name = t.get(row, "a"), t.get(row, "b")
+                if not a_name and not b_name:
+                    continue
+                p, c = find_node(a_name, False) if a_name else None, find_node(b_name, False) if b_name else None
+                if p is None or c is None or p is c:
+                    rep.note(f"Maybe connected: “{a_name}” and “{b_name}” are not two nodes of this workbook, so the row was skipped.", "maybe-node")
+                    continue
+                if (p.id, c.id) in net.arcs or (c.id, p.id) in net.arcs:
+                    rep.note(f"Maybe connected: {p.name} and {c.name} are already connected, so the row was skipped.", "maybe-arrow")
+                    continue
+                try:
+                    arc = net.add_maybe(p.id, c.id, t.get(row, "why"))
+                except ModelError as e:
+                    rep.note(f"Maybe connected: {e}", "maybe-refused")
+                    continue
+                said = _norm(t.get(row, "found"))
+                arc.found = "connected" if said in ("connected", "yes") else "not connected" if said in ("not connected", "no") else ""
+                arc.notes = t.get(row, "notes")
+                rep.add("tentative links")
+
+    if "points" in found:
+        t = _Table(*found["points"], POINT_COLS)
+        got: dict[str, dict] = {}
+        for row in t.rows:
+            n, p = find_node(t.get(row, "node"), False), find_node(t.get(row, "parent"), False)
+            if n is None or p is None:
+                if any(str(x).strip() for x in row):
+                    rep.note("Graph points: a row names a node that is not in the workbook and was skipped.", "points-node")
+                continue
+            q = {k: _num(t.get(row, k)) for k in ("x", "y", "lo", "hi")}
+            if _yes(t.get(row, "from")):
+                q["from"] = "equation"
+            g = got.setdefault(n.id, {}).setdefault(p.id, {"points": [], "bars": "se" if _norm(t.get(row, "bars")).startswith(
+                ("se", "standard")) else "95", "line": t.get(row, "line") or "straight"})
+            g["points"].append(q)
+            rep.add("graph points")
+        for nid, g in got.items():
+            net.nodes[nid].graph_data = g
+
     # ---- how each node is defined
     model_rows = []
     if "model" in found:
@@ -1141,7 +1223,7 @@ def load(path: str) -> Network:
             if a_name and b_name:
                 p, c = find_node(a_name), find_node(b_name)
                 if p.id != c.id:
-                    holder = net.arcs.get((p.id, c.id))
+                    holder = net.link_between(p.id, c.id)
                     if holder is None:
                         holder = _add_arc(net, p, c, False, rep)
                         if holder is not None:
@@ -1183,7 +1265,7 @@ def load(path: str) -> Network:
             holder = net
             if a_name and b_name:
                 p, c = find_node(a_name, False), find_node(b_name, False)
-                holder = net.arcs.get((p.id, c.id)) if p is not None and c is not None else None
+                holder = net.link_between(p.id, c.id) if p is not None and c is not None else None
             elif n_name:
                 holder = find_node(n_name, False)
             elif t.get(row, "about_section"):
@@ -1212,7 +1294,7 @@ def load(path: str) -> Network:
             try:
                 msgs = D.validate(net, n)
                 if msgs and n.def_type == DEF_EXPR:         # written with the parents' names instead of their IDs?
-                    was, n.expression = n.expression, _names_to_ids(net, n)
+                    was, n.expression = n.expression, D.names_to_ids(net, n, n.expression)
                     n.invalidate()
                     if n.expression != was:
                         again = D.validate(net, n)
@@ -1260,14 +1342,6 @@ def load(path: str) -> Network:
         rep.note("These sheets were not used: " + ", ".join(rest) + ".")
     net.import_report = rep
     return net
-
-
-def _names_to_ids(net, n) -> str:
-    """The equation with the names of the node's parents replaced by their identifiers."""
-    text = n.expression
-    for p in sorted((net.nodes[i] for i in n.parents), key=lambda p: -len(p.name)):
-        text = re.sub(rf"(?<!\w){re.escape(p.name)}(?!\w)", p.id, text, flags=re.I)
-    return text
 
 
 def _tell_unknown(net, listed: bool, baseline: set, has_rows: set, model_rows: list, rep: Report):

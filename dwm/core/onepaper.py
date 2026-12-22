@@ -1,0 +1,274 @@
+"""One number, one paper.
+
+A node says how common it is; an arrow says how much one node changes the next. Each of the two takes its number from
+one selected study, or from a person's guess. While a study is selected, what it gives (a share, a ratio, an equation)
+is the only thing there is to see and nothing else can be typed in its place. Dropping the study opens the choices
+again: the number stays, but from then on it counts as a guess."""
+from __future__ import annotations
+
+import math
+
+from . import definitions as D
+from . import flow as F
+from . import gaps as G
+from . import linknumbers as K
+from .model import CHANCE, DEF_EFFECTS, DEF_EXPR, ModelError, Network, Source
+from .ranking import is_retracted, ranked
+
+EQUATION = "equation"
+
+
+def holder(net: Network, where):
+    """The node or arrow of ("node", id) or ("arc", parent, child); None when it is gone."""
+    return net.nodes.get(where[1]) if where[0] == "node" else net.arcs.get(tuple(where[1:]))
+
+
+def selected(net: Network, where) -> list[Source]:
+    """The studies the number comes from: one, or two for a test (one gives the sensitivity, one the specificity)."""
+    h = holder(net, where)
+    if h is None:
+        return []
+    used = [s for s in h.sources if s.used]
+    first = h.source_by_uid(h.basis_from) if h.basis_from else None
+    if len(used) > 1:
+        kinds = {}
+        for s in ([first] if first in used else []) + used:
+            kinds.setdefault(K.kind_of(s.measure), s)
+        pair = [kinds[k] for k in ("sensitivity", "specificity") if k in kinds]
+        if len(pair) == 2:
+            return pair
+    if first is not None and (first in used or not used):
+        return [first]
+    return used[:1]
+
+
+def by_equation(net: Network, nid: str) -> bool:
+    """Do the numbers of this node come from the equation of a selected study? Its arrows then take no numbers of
+    their own: the equation says it all."""
+    n = net.nodes.get(nid)
+    return n is not None and n.kind == CHANCE and n.def_type == DEF_EXPR and bool(selected(net, ("node", nid)))
+
+
+def fits(net: Network, where, source: Source) -> bool:
+    """Can this study give the number here, as things stand?"""
+    h = holder(net, where)
+    if h is None:
+        return False
+    if where[0] == "node":
+        if h.kind != CHANCE:
+            return False
+        if source.equation.strip():
+            return bool(h.parents)
+        return (source.number()[0] is not None and K.kind_of(source.measure) == "chance" and h.n == 2
+                and h.def_type != DEF_EXPR and (not h.parents or h.def_type == DEF_EFFECTS
+                                                or not any(F.matters(net, h.id, p) for p in h.parents)))
+    if h.maybe or by_equation(net, where[2]) or source.number()[0] is None:
+        return False
+    kind = K.kind_of(source.measure)
+    if kind in ("odds", "risk"):
+        return not K.why_not(net, where[1], where[2])
+    p, c = net.nodes[where[1]], net.nodes[where[2]]
+    return kind in ("sensitivity", "specificity") and p.n == 2 and c.n == 2 and c.kind == CHANCE and c.parents in ([], [p.id])
+
+
+def choices(net: Network, where) -> list[Source]:
+    """The studies to pick from, the best ranked first. A retracted paper is not offered."""
+    h = holder(net, where)
+    return [s for s in ranked(h.sources, net) if fits(net, where, s) and not is_retracted(s)] if h is not None else []
+
+
+def drop(net: Network, where, basis: str = G.GUESS) -> bool:
+    """Take no study as the source any more. The number itself stays as it is, now as a guess (or as `basis` says)."""
+    h = holder(net, where)
+    if h is None:
+        return False
+    before = (h.basis, h.basis_from, [s.uid for s in h.sources if s.used])
+    if where[0] == "node" and h.kind == CHANCE and h.def_type == DEF_EXPR and h.expression:
+        for s in selected(net, where)[:1]:
+            if not s.equation and s.number()[0] is None or not s.equation and K.kind_of(s.measure) != "chance":
+                s.equation = h.expression           # so that selecting the study again brings its equation back
+    for s in h.sources:
+        if s.used:
+            s.used = False
+    h.basis, h.basis_from = basis, ""
+    if where[0] == "node":
+        h.basis_note = ""
+        net.touch_params(h)
+    else:
+        net.touch_structure()
+    return before != (h.basis, h.basis_from, [])
+
+
+def pick(net: Network, where, source: Source) -> list[str]:
+    """Select a study: its number (or equation) goes into the calculation and every other study here is let go.
+    -> sentences about anything that was adjusted. Raises ModelError, with nothing changed, when it does not fit."""
+    if where[0] == "node" and source.equation.strip():
+        return _pick_equation(net, where, source)
+    if where[0] == "node":
+        v, lo, hi = _shares(source)
+        if v is None or K.kind_of(source.measure) != "chance":
+            raise ModelError(f"“{source.label()}” gives no share of a population, so it has no place on a node.")
+        said = set_share(net, where[1], v, lo, hi)
+        h = holder(net, where)
+        for s in h.sources:
+            s.used = s is source
+        h.basis, h.basis_from, h.basis_note = G.REPORTED, source.uid, source.population
+        return said
+    if by_equation(net, where[2]):
+        c = net.nodes[where[2]]
+        raise ModelError(f"{c.name} is worked out by the equation of a study. Deselect that study on {c.name} first.")
+    return K.use_study(net, where, source)
+
+
+def _shares(source: Source):
+    v, lo, hi = source.number()
+    if v is not None and (any("%" in str(t) for t in (source.value, source.ci_low, source.measure)) or v > 1):
+        v, lo, hi = (None if x is None else x / 100.0 for x in (v, lo, hi))
+    return v, lo, hi
+
+
+def _pick_equation(net: Network, where, source: Source) -> list[str]:
+    n = net.nodes[where[1]]
+    if not n.parents:
+        raise ModelError(f"An equation needs arrows into {n.name}: one from each node it uses.")
+    old = selected(net, where)
+    keep = {k: getattr(n, k) for k in ("def_type", "expression", "table", "table_lo", "table_hi", "noisy", "effects", "param_sources")}
+    try:
+        if n.def_type != DEF_EXPR:
+            net.set_def_type(n.id, DEF_EXPR)
+        elif old and old[0] is not source and not old[0].equation:
+            old[0].equation = n.expression
+        n.expression = D.names_to_ids(net, n, source.equation.strip())
+        net.touch_structure()
+        n.invalidate()
+        D.compile_expression(n.expression)
+        D.full_cpt(net, n)
+    except Exception as e:      # noqa: BLE001 - said to the person
+        for k, v in keep.items():
+            setattr(n, k, v)
+        net.touch_structure()
+        n.invalidate()
+        raise ModelError(f"The equation of “{source.label()}” cannot be used here: {e}") from e
+    for s in n.sources:
+        s.used = s is source
+    n.basis, n.basis_from, n.basis_note = G.REPORTED, source.uid, source.population
+    return []
+
+
+# ------------------------------------------------------------------ how common a node is, causes included
+
+def set_share(net: Network, nid: str, value: float, lo=None, hi=None) -> list[str]:
+    """Set how common a node is in the whole population. For a node with risk factors the chance without any of them
+    is worked out, so that the network, with nothing entered, shows exactly this share."""
+    n = net.nodes[nid]
+    if not any(F.matters(net, nid, p) for p in n.parents):
+        K.set_chance(net, nid, value, lo, hi)
+        return []
+    if n.kind != CHANCE or n.n != 2:
+        raise ModelError(f"{n.name} needs exactly two states for this. Type the number in its table instead.")
+    if n.def_type != DEF_EFFECTS:
+        raise ModelError(f"{n.name} has numbers that depend on its parents, so a single share has no place in it.")
+    if not 0 < value < 1:
+        raise ModelError(f"{n.name} has causes that change it, so its share must lie between 0% and 100%.")
+    ok = lo is not None and hi is not None and 0 < lo <= value <= hi < 1 and lo < hi
+    if K.outcome(net, nid) == 1:
+        value, lo, hi = 1.0 - value, (1.0 - hi if ok else None), (1.0 - lo if ok else None)
+    base = _base_for(net, n, value)
+    ends = [_base_for(net, n, lo), _base_for(net, n, hi)] if ok else None
+    n.effects["baseline"] = [base, D.leftover(base)]
+    n.effects.pop("baseline_ci", None)
+    if ends and ends[0] <= base <= ends[1] and ends[0] < ends[1]:
+        n.effects["baseline_ci"] = ends
+    n.basis = n.basis_from = n.basis_note = ""
+    net.touch_params(n)
+    p = base if K.outcome(net, nid) == 0 else 1.0 - base
+    return [f"Without any of its causes {n.name} is now {p * 100:.3g}%, worked out so that everybody together comes to the share."]
+
+
+def _base_for(net: Network, n, share: float) -> float:
+    """The first state's chance without any cause that gives `share` in everybody. The node is left as it was."""
+    ev = G.assumed(net, {})
+    missing = {i for i in G.sources_of(net)[0] if i != n.id and i not in ev}
+    if missing and n.id in G.reach(net, missing, ev):
+        names = sorted(net.nodes[i].name for i in missing if n.id in G.reach(net, [i], ev))
+        raise ModelError(f"How common {' and '.join(names[:2])} {'is' if len(names) == 1 else 'are'} is not known, so the share of "
+                         f"{n.name} in everybody cannot be split. Give {'that' if len(names) == 1 else 'those'} first.")
+    was = n.effects.get("baseline")
+
+    def logit(p):
+        return math.log(p) - math.log1p(-p)
+
+    def miss(t):
+        b = 1.0 / (1.0 + math.exp(-t))
+        n.effects["baseline"] = [b, D.leftover(b)]
+        net.touch_params(n)
+        got = float(net.engine().infer(ev, targets={n.id})[n.id][0])
+        return logit(min(max(got, 1e-300), 1 - 1e-16)) - goal
+    goal = logit(share)
+    try:
+        a, b = goal - 1.0, goal + 1.0           # a bracket, then the Illinois form of false position
+        fa, fb = miss(a), miss(b)
+        while fa > 0 and a > -700:
+            a, fa = a - 2 * (b - a), None
+            fa = miss(a)
+        while fb < 0 and b < 30:
+            b, fb = b + 2 * (b - a), None
+            fb = miss(b)
+        if fa > 0 or fb < 0:
+            raise ModelError(f"No starting chance of {n.name} gives this share with the numbers on its arrows.")
+        side = 0
+        for _ in range(100):
+            t = (a * fb - b * fa) / (fb - fa) if fb != fa else (a + b) / 2
+            ft = miss(t)
+            if abs(ft) < 1e-14 or b - a < 1e-14 * max(1.0, abs(t)):
+                break
+            if ft > 0:
+                b, fb = t, ft
+                fa = fa / 2 if side == 1 else fa
+                side = 1
+            else:
+                a, fa = t, ft
+                fb = fb / 2 if side == -1 else fb
+                side = -1
+        return 1.0 / (1.0 + math.exp(-t))
+    finally:
+        n.effects["baseline"] = was
+        net.touch_params(n)
+
+
+# ------------------------------------------------------------------ what an arrow does, as the calculation has it
+
+def effect_of(net: Network, parent: str, child: str) -> list[dict]:
+    """The ratios the calculation uses on an arrow, about the outcome being there:
+    [{"level": state of the parent, "kind": "odds" | "risk", "v", "lo", "hi"}]. Empty when the child has no ratios."""
+    p, c = net.nodes[parent], net.nodes[child]
+    if c.kind != CHANCE or c.def_type != DEF_EFFECTS or c.n != 2 or not c.effects or parent not in c.parents:
+        return []
+    fs = (c.effects.get("factors") or {}).get(parent) or {}
+    ref = D.effects_ref_index(net, c, parent)
+    scale = c.effects.get("scale", "odds")
+    turn = K.outcome(net, child) == 1
+    if turn and scale == "risk":
+        return []                               # a relative risk of the "no" state has no one-number counterpart
+    out = []
+    for i, s in enumerate(p.states):
+        f = fs.get(s.name)
+        if i == ref or not isinstance(f, dict) or f.get("v") is None:
+            continue
+        v, lo, hi = (None if f.get(k) is None else float(D.np.atleast_1d(f[k])[0]) for k in ("v", "lo", "hi"))
+        if turn and v:
+            v, lo, hi = 1 / v, (1 / hi if hi else None), (1 / lo if lo else None)
+        out.append({"level": s.name, "kind": scale, "v": v, "lo": lo, "hi": hi})
+    return out
+
+
+def differs(net: Network, where) -> str:
+    """When the calculation holds another number than the selected study reports: what it uses, else ""."""
+    got = selected(net, where)
+    if where[0] != "arc" or len(got) != 1 or K.kind_of(got[0].measure) not in ("odds", "risk"):
+        return ""
+    v = got[0].number()[0]
+    now = effect_of(net, where[1], where[2])
+    if v is None or not now or any(e["kind"] == K.kind_of(got[0].measure) and abs(e["v"] - v) <= 0.005 * abs(v) for e in now):
+        return ""
+    return ", ".join(f"{'OR' if e['kind'] == 'odds' else 'RR'} {e['v']:.3g}" for e in now)

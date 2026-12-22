@@ -90,12 +90,14 @@ def why_still(net: Network, source: str, target: str, evidence: dict | None = No
         return out
     paths = _paths(net, source, target)
     if not paths:
-        ref = [k for k in ((source, target), (target, source)) if k in net.arcs and not net.arcs[k].used]
+        ref = [k for k in ((source, target), (target, source)) if k in net.arcs and not net.arcs[k].used and not net.arcs[k].maybe]
         if ref:
             out["text"] = f"The arrow between {a} and {b} is for reference only, so it is not used in the calculation."
             out["arrow"] = ref[0]
         else:
-            out["text"] = f"No arrows connect {a} and {b}."
+            link = net.link_between(source, target)
+            out["text"] = (f"{a} and {b} are only marked as maybe connected, which never changes a number." if link is not None
+                           else f"No arrows connect {a} and {b}.")
         return out
     down = net.descendants(source)
     done = net.ancestors([i for i in ev if i in net.nodes]) | set(ev)

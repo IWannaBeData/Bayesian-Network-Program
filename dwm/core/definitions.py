@@ -693,6 +693,19 @@ def rename_names(text: str, mapping: dict) -> str:
     return re.sub(_STRING + rf"|\b(?:{names})\b", lambda m: mapping.get(m.group(0), m.group(0)), text)
 
 
+def names_to_ids(net, n, text: str) -> str:
+    """An equation with the names of the node's parents replaced by their identifiers."""
+    for p in sorted((net.nodes[i] for i in n.parents), key=lambda p: -len(p.name)):
+        text = re.sub(rf"(?<!\w){re.escape(p.name)}(?!\w)", p.id, text, flags=re.I)
+    return text
+
+
+def ids_to_names(net, text: str) -> str:
+    """An equation as people read it: names in place of identifiers. For the eye only."""
+    names = {i: n.name for i, n in net.nodes.items() if i in text}
+    return rename_names(text, {i: name for i, name in names.items()})
+
+
 def _state_words(text: str, parent: str | None):
     """The quoted state names in a formula: those compared with `parent`, or (None) those that name a state of
     the node itself. -> (text as parsed, [ast constant])"""

@@ -1034,11 +1034,11 @@ class NetworkPage(QWidget):
 
         review = [n for n in net.nodes.values() if n.status == "needs review"]
         group(review, lambda n: f"{n.name}: needs review", "to review", T.WARN)
-        connected = {a.parent for a in net.arcs.values()} | {a.child for a in net.arcs.values()}
+        connected = {i for a in net.arcs.values() if not a.maybe for i in a.key}
         lonely = [n for n in net.nodes.values() if n.id not in connected]
         if len(net.nodes) > 1:
             group(lonely, lambda n: f"{n.name}: not connected", "not connected", T.WARN)
-        backed = {a.child for a in net.arcs.values() if a.sources}
+        backed = {a.child for a in net.arcs.values() if a.sources and not a.maybe}
         nosrc = [n for n in net.nodes.values() if n.kind == CHANCE and not n.sources and n.id not in backed]
         if nosrc and len(nosrc) < len(net.nodes):
             group(nosrc, lambda n: f"{n.name}: no source", "without a source", T.TEXT_3)

@@ -370,6 +370,7 @@ KINDS = {       # in the order they matter
     "guess": "Guess",
     "link": "Link without a number",
     "note": "Noted as missing",
+    "maybe": "Maybe connected",
     "apart": "Not connected",
     "study": "Number without a study",
 }
@@ -409,7 +410,7 @@ def gaps(net: Network, evidence: dict | None = None, count: bool = True) -> list
     def blocks(nid):
         return len(reach(net, [nid], evidence) - {nid}) if counting else None
     typed = {n.id for n in flagged if is_input(net, n)}
-    linked = {i for key in net.arcs for i in key}       # an arrow that is not used yet has its own line
+    linked = {i for key, a in net.arcs.items() if not a.maybe for i in key}       # an arrow that is not used yet has its own line
     for n in net.nodes.values():
         where = ("node", n.id)
         if n.id in typed:
@@ -432,6 +433,13 @@ def gaps(net: Network, evidence: dict | None = None, count: bool = True) -> list
     for (p, c), a in net.arcs.items():
         name = f"{net.nodes[p].name} → {net.nodes[c].name}"
         where = ("arc", p, c)
+        if a.maybe:
+            if not a.found:
+                k = len(a.sources)
+                out.append({"kind": "maybe", "where": where, "name": f"{net.nodes[p].name} – {net.nodes[c].name}", "blocks": None,
+                            "text": " ".join(x for x in (a.description or "These two may overlap.",
+                                                         f"{k} stud{'ies' if k != 1 else 'y'} on it." if k else "") if x)})
+            continue
         if a.used and a.basis == GUESS:
             out.append({"kind": "guess", "where": where, "name": name, "text": "Its number is a guess. Find a study to replace it.",
                         "blocks": blocks(c)})
