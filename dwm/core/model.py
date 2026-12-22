@@ -537,6 +537,7 @@ class Node(Info):
                 for f in p.values():
                     if f.get("lo") is not None:
                         return True
+            return any(isinstance(r, dict) and r.get("lo") is not None for r in self.effects.get("rules") or [])
         return False
 
     def to_dict(self):
@@ -573,6 +574,9 @@ class Node(Info):
         n.table_hi = _arr(d.get("table_hi"))
         n.noisy = copy.deepcopy(d.get("noisy"))
         n.effects = copy.deepcopy(d.get("effects"))
+        if n.effects and "rules" in n.effects:
+            from .rules import tidy
+            tidy(n.effects)
         n.expression = d.get("expression", "")
         n.param_sources = dict(d.get("param_sources", {}))
         for k in ("ordered", "icd10", "unit", "studied_range", "given_even", "graph_data", "reference", "target", "submodel", "time", "later_of", "w", "color", "display", "watch"):
@@ -965,6 +969,7 @@ class Network(Info):
         n = self.nodes[old]
         self.nodes = {(new if k == old else k): v for k, v in self.nodes.items()}
         n.id = new
+        from . import rules
         from .definitions import rename_names
         for m in self.nodes.values():
             if old in m.graph_data:             # (also while the arrow is gone: the points return with it)
@@ -979,6 +984,7 @@ class Network(Info):
                         for key in ("strengths", "ci", "factors", "ref"):
                             if key in d and old in d[key]:
                                 d[key][new] = d[key].pop(old)
+                rules.rename_node(m.effects, {old: new})
                 if m.expression:
                     m.expression = rename_names(m.expression, {old: new})
                 m.invalidate()
@@ -1136,6 +1142,8 @@ class Network(Info):
                 for key in ("strengths", "ci", "factors", "ref"):
                     if key in d:
                         d[key].pop(pid, None)
+        from . import rules
+        rules.drop_node(c.effects, pid)
         c.param_sources = {}                # they pointed at cells that are averaged together now
         c.invalidate()
 
@@ -1505,7 +1513,7 @@ class Network(Info):
                 if not isinstance(f, dict):
                     f = by_state[st] = {"v": f}
                 out.append(f)
-        return out
+        return out + [r for r in n.effects.get("rules") or [] if isinstance(r, dict) and r.get("v") is not None]
 
     @staticmethod
     def _strengths(n: Node):
@@ -1583,6 +1591,8 @@ class Network(Info):
                     d[key][pid].pop(state, None)
         if not c.effects:
             return
+        from . import rules
+        rules.drop_state(c.effects, pid, state)
         d = c.effects
         fs = d.setdefault("factors", {}).setdefault(pid, {})
         if d.get("ref", {}).get(pid) != state:
@@ -1614,6 +1624,11 @@ class Network(Info):
                 continue
             g = g if isinstance(g, dict) else {"v": g}
             fs[st] = {"v": [float(a) / b for a, b in zip(self._per_state(g["v"], k), r)]}
+        for g in d.get("rules") or []:
+            if pid in (g.get("of") or []) and not g.get("times"):       # it was a ratio against the state that went
+                g["v"] = [float(a) / b for a, b in zip(self._per_state(g["v"], k), r)]
+                g.pop("lo", None)
+                g.pop("hi", None)
         self.notices.append(f"{c.name} compared {p.name} with {state!r}. It now compares with {new!r}, and its ratios "
                             "were recalculated to match.")
 
@@ -1660,6 +1675,7 @@ class Network(Info):
         return self._edit_states(id, list(range(n.n)), "rename", lambda: self._rename_state(id, index, new))
 
     def _rename_state(self, id, index, new):
+        from . import rules
         from .definitions import rename_state_in
         n = self.nodes[id]
         old = n.states[index].name
@@ -1678,6 +1694,7 @@ class Network(Info):
                             d[key][id][new] = d[key][id].pop(old)
                     if d.get("ref", {}).get(id) == old:
                         d["ref"][id] = new
+            rules.rename_states(c.effects, id, {old: new})
             held = self.arcs[(id, cid)].overlap if (id, cid) in self.arcs else {}
             for key in ("paper", "used"):
                 if old in (held.get(key) or {}):
@@ -1744,6 +1761,7 @@ class Network(Info):
         self.touch_structure()
 
     def _states_changed(self, n: Node):
+        from . import rules
         from . import definitions as D
         self._reset_table(n)
         n.param_sources = {}
@@ -1758,6 +1776,7 @@ class Network(Info):
                 for key in ("strengths", "factors", "ci", "ref"):
                     if d and key in d:
                         d[key].pop(n.id, None)
+            rules.drop_node(c.effects, n.id)
         for c in self.cases:
             e = c.evidence.get(n.id)
             if e is not None and not self._finding_fits(n, e):
@@ -1815,6 +1834,8 @@ class Network(Info):
         if c.effects:
             ref = c.effects.setdefault("ref", {})
             ref[pid] = names.get(ref.get(pid) or written_for[-1], here[-1])
+            from . import rules
+            rules.rename_states(c.effects, pid, names)
         c.invalidate()
         return True
 

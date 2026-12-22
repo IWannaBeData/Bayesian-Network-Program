@@ -106,6 +106,21 @@ TOPICS = [
             "tick box at the bottom stops it from opening by itself. With a second arrow into the same node, a ratio is added "
             "on top of the first one. For anything more detailed use the node's own table.")),
 
+    ("depends", "Building a network", "A number that depends on another node",
+     "Only with X, another number with X, or one number for both.",
+     "<p>An arrow's ratio normally counts whatever the other causes are. When a study says otherwise, open the arrow and click "
+     "<b>Depends on another node…</b>:</p>"
+     "<ul><li><b>Counts only when</b>: the study looked at one group only. Everywhere else the arrow has no effect.</li>"
+     "<li><b>Another number when</b>: the ratio is different in one group.</li>"
+     "<li><b>One number for both, together with</b>: the study gives a ratio for having both, against having neither. It takes the "
+     "place of the two separate ratios.</li>"
+     "<li><b>One number for either or both, with</b>: the same for having at least one of them.</li>"
+     "<li><b>Multiplied further when</b>: the study gives an interaction term, which goes on top of the arrow's own ratio.</li></ul>"
+     + ex("Made-up numbers. Rain has an odds ratio of 2 for a traffic jam, roadworks 3. With both, the two multiply to 6. A study counted "
+          "both together and found 4. Add “One number for both, together with Roadworks”, 4. Rain alone stays 2 and roadworks alone stays 3.")
+     + here("The arrow shows the number that counts with what is set now, and “no effect now” when it is switched off. While the other node "
+            "is not set, the numbers are weighed by how likely each situation is. When several fit, the one with the most conditions counts.")),
+
     ("reference", "Building a network", "Reference-only arrows",
      "An arrow that holds sources and notes but takes no part in the calculation.",
      "<p>Sometimes you want to record a relationship without using it in the mathematics: because it runs “backwards” "
@@ -1053,7 +1068,7 @@ TOPICS = [
      "corrections/retractions, my rank. <i>Quote</i> and <i>Longer quote</i> hold the words of the paper, <i>PDF</i> says where "
      "the paper is (a full path, or a name that is looked for next to the workbook)</td></tr>"
      "<tr><td><b>Probabilities</b></td><td>the table numbers, one row per number, with intervals</td></tr>"
-     "<tr><td><b>Model numbers</b></td><td>baselines, odds ratios and “chance alone” numbers of nodes not defined by a table</td></tr>"
+     "<tr><td><b>Model numbers</b></td><td>baselines, odds ratios and “chance alone” numbers of nodes not defined by a table; <i>Only when</i> holds the situation a ratio is for</td></tr>"
      "<tr><td><b>Files</b></td><td>pictures and files, kept in a folder next to the workbook. When they add up to more than 50 MB "
      "the network links to them instead of copying them</td></tr></table>"
      "<p><b>Starting from nothing.</b> One sheet with two columns, <i>From</i> and <i>To</i>, is already a network: each name becomes "

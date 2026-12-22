@@ -13,8 +13,10 @@ How a network says what changes over time:
 ordinary engine (or any other program, after export) can calculate."""
 from __future__ import annotations
 
+import copy
 import math
 
+from . import rules
 from .definitions import rename_names
 from .model import CHANCE, ModelError, Network
 
@@ -136,6 +138,9 @@ def _remap(d: dict, new_id: str, mapping: dict) -> dict:
             for sub in ("strengths", "ci", "factors", "ref"):
                 if isinstance(part.get(sub), dict):
                     part[sub] = {mapping.get(k, k): v for k, v in part[sub].items()}
+            if key == "effects" and part.get("rules"):
+                part = copy.deepcopy(part)
+                rules.rename_node(part, mapping)
             d[key] = part
     if mapping:
         if d.get("expression"):

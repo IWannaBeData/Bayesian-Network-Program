@@ -209,7 +209,7 @@ Excel and brought back with everything attached. Drop a workbook on the window, 
 | Connections | arrow | From, To, whether it is used in the calculation, how the two relate, label |
 | Sources | study | Filed on a node (Node) or on an arrow (From and To), every field of the source, values exactly as typed, with columns for a longer quote and the PDF (kept as a link) |
 | Probabilities | number | Table numbers, each with the parent states it applies to and an optional interval |
-| Model numbers | number | Baselines, odds ratios and background chances of nodes not defined by a table |
+| Model numbers | number | Baselines, odds ratios and background chances of nodes not defined by a table; "Only when" holds the situation a ratio is for |
 | Files | file | Pictures and files, kept in a folder named after the workbook, next to it |
 | Program data | | Layout and settings, so a round trip loses nothing |
 

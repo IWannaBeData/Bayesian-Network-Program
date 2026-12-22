@@ -15,6 +15,8 @@ from ..core import agree as AG
 from ..core import gaps as GP
 from ..core import layout as LY
 from ..core import medical as MD
+from ..core import onepaper as P
+from ..core import rules as RU
 from ..core.model import CHANCE, DECISION, UTILITY, Arc, ModelError, Network, Node, Submodel, TextBox
 from . import route as RT
 from . import theme as T
@@ -995,6 +997,8 @@ class ArcItem(QGraphicsItem):
                 pen = Qt.PenStyle.DashLine
             elif S.basis_of(a) == S.GUESS:
                 pen = Qt.PenStyle.DashLine
+            if self._now() == "no effect now":
+                color = T.qc(T.ARROW_NONE)
             if a.color:
                 color = T.qc(a.color)
             if a.style == "dash":
@@ -1011,11 +1015,33 @@ class ArcItem(QGraphicsItem):
         if S.basis_of(self.arc) == S.NOT_KNOWN:
             return "!"
         text = self.arc.auto_label(self.ctx.net) if self.ctx.setting("show_labels", True) else ""
+        now = self._now()
+        if now and not self.arc.label and self.ctx.setting("show_labels", True):
+            return now
         if len(text) > 20 and not self.arc.label:       # "Pooled odds ratio … · 22 studies": the number and the count
             text = self._short_label()
         if self.ctx.disagree(self.arc) and self.ctx.setting("show_labels", True):
             text = f"{text} ≠".strip()
         return f"≈ {text}".strip() if S.basis_of(self.arc) == S.GUESS else text
+
+    def _now(self) -> str:
+        """What the arrow does with the findings as they are, when its number depends on something else; else ""."""
+        a, net = self.arc, self.ctx.net
+        if self.aggregated or not a.used or not RU.of_arrow(net, a.parent, a.child):
+            return ""
+        c = net.nodes[a.child]
+        how, at = self.ctx.doc.at_work(a.parent, a.child)
+        own = P.effect_of(net, a.parent, a.child)
+        text = f"{'OR' if own[0]['kind'] == 'odds' else 'RR'} {own[0]['v']:.3g}" if len(own) == 1 else ""
+        if how == "open":
+            return f"{text} · depends".strip(" ·")
+        rules = [c.effects["rules"][i] for i in at]
+        if any(RU.no_effect(r) for r in rules):
+            return "no effect now"
+        said = [RU.value_text(net, c, r) for r in rules]
+        if rules and not rules[0].get("times"):
+            return f"{said[0]} now"
+        return " ".join([text] + said).strip() + (" now" if rules else "")
 
     def _short_label(self) -> str:
         srcs = [s for s in self.arc.sources if s.short()]
@@ -1209,6 +1235,13 @@ class ArcItem(QGraphicsItem):
             else:
                 st, sign = self.ctx.doc.influences().get(a.key, (0.0, 0))
                 tip += f"\nStrength of influence: {st:.2f}" + {1: " (raises)", -1: " (lowers)", 0: ""}[sign]
+            c = net.nodes[a.child]
+            if a.used:
+                on = self.ctx.doc.at_work(a.parent, a.child)[1] if RU.of_arrow(net, a.parent, a.child) else []
+                for i, r in RU.of_arrow(net, a.parent, a.child):
+                    tip += f"\n{RU.words(net, c, r, a.parent)}" + ("  (now)" if i in on else "")
+                for _i, r in RU.decides(net, a.parent, a.child):
+                    tip += f"\nDecides a number: {RU.words(net, c, r)}"
             if len(a.sources) > 1:
                 tip += "\n" + AG.line(self.ctx.studies(a))
             if a.sources:
@@ -1653,6 +1686,10 @@ class CanvasScene(QGraphicsScene):
             if relayout and isinstance(it, NodeItem):
                 it.relayout(arrows=False)
             it.update()
+        for it in {a for box in self.ctx.items.values() for a in box.arcs}:
+            if not it.aggregated and it.arc.used and RU.of_arrow(self.ctx.net, *it.arc.key):
+                it.update_geometry()        # the number that counts may be another one now
+                it.update()
         if relayout:
             self.plan_arrows()
             self.labels_later()

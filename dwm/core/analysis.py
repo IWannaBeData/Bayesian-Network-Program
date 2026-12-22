@@ -510,6 +510,22 @@ def _natural_params(net: Network, n) -> list:
                     suffix = f" on {n.states[k].name}" if n.n > 2 else ""
                     out.append((n.id, f"{n.name}: {word} for {net.nodes[pid].name} = {st}{suffix}", float(v), lo, hi,
                                 lo is not None and hi is not None, set_f, True))
+        from . import rules
+        for i, r in enumerate(d.get("rules") or []):
+            if D.rule_problem(net, n, r) or r.get("lo") is None and rules.no_effect(r):
+                continue                                # (“no effect” is a statement, not a number somebody measured)
+            for k, v in enumerate(D.rule_ratio(n, r)):
+                if not v > 0:
+                    continue
+                lo, hi = (None if r.get(e) is None else float(np.resize(np.array(r[e], dtype=float), n.n - 1)[k]) for e in ("lo", "hi"))
+
+                def set_r(m, x, i=i, k=k):
+                    m.effects = copy.deepcopy(m.effects)
+                    vv = [float(y) for y in D.rule_ratio(m, m.effects["rules"][i])]
+                    vv[k] = x
+                    m.effects["rules"][i]["v"] = vv
+                suffix = f" on {n.states[k].name}" if n.n > 2 else ""
+                out.append((n.id, f"{n.name}: {rules.short(net, n, r)}{suffix}", float(v), lo, hi, lo is not None and hi is not None, set_r, True))
     return out
 
 

@@ -32,6 +32,7 @@ from ..core import gaps as G
 from ..core import measures as M
 from ..core import medical as MD
 from ..core import ranking as R
+from ..core import rules as RU
 from ..core.model import (CHANCE, DECISION, DEF_EFFECTS, DEF_EXPR, DEF_NOISY, DEF_TABLE, RELATIONS, STATUSES, UTILITY,
                           PDF_FOLDERS, Attachment, Case, ModelError, Network, Source, TextBox, file_type, slugify, unique_id)
 from . import tabular as TB
@@ -175,6 +176,9 @@ MODEL_COLS = [
     ("value", "Value", 11, ()),
     ("lo", "95% low", 9, ("low", "lower")),
     ("hi", "95% high", 9, ("high", "upper")),
+    ("when", "Only when", 40, ("when", "only if", "if", "condition")),
+    ("source", "Source ID", 12, ("source",)),
+    ("note", "Note", 30, ("notes",)),
 ]
 FILE_COLS = [
     ("file", "File", 34, ("file name", "path", "picture")),
@@ -222,6 +226,9 @@ WHAT_WORDS = {"baseline": ("baseline chance", "baseline", "baseline risk"),
               "or": ("odds ratio", "or"),
               "rr": ("relative risk", "rr", "hr", "risk ratio", "hazard ratio"),
               "alone": ("chance alone", "strength", "cause alone")}
+RULE_WORDS = {"together": ("together", "both", "both together", "combined"),      # after "odds ratio, ": see core/rules.py
+              "either": ("either or both", "either", "and/or", "any"),
+              "times": ("times", "on top", "interaction", "multiplied")}
 DEFINED_WORDS = {DEF_TABLE: ("table", "", "probabilities"),
                  DEF_NOISY: ("independent causes", "causes", "noisy", "noisy or", "noisy max", "noisy-or"),
                  DEF_EFFECTS: ("risk factors", "ratios", "effects", "odds ratios", "relative risks", "risk factors own chances",
@@ -430,6 +437,10 @@ README = [
     ("Words the program understands", TB.STYLE_KEY),
     ("Kind: chance, decision, utility.   Defined by: table, independent causes, risk factors, equation; or risk factors, own chances (relative risks that never add up to more than 100%).", TB.STYLE_WRAP),
     ("Model numbers, What: baseline chance, background chance, odds ratio, relative risk, chance alone.", TB.STYLE_WRAP),
+    ("A ratio that holds only in some situations: fill in Only when, for example  Group = a  or  Group = a | b; Season = winter. "
+     "It takes the place of the arrow's own ratio there. A ratio of 1 means no effect. For one ratio that several parents share, write "
+     "“odds ratio, together” (all of Only when must hold) or “odds ratio, either or both” (one is enough) and leave Parent empty. "
+     "“odds ratio, times” is multiplied on top of the arrow's own ratio, as a paper's interaction term is.", TB.STYLE_WRAP),
     ("Yes or no columns: yes, no.   Lists (states, tags, files): separated by semicolons.", TB.STYLE_WRAP),
 ]
 
@@ -729,6 +740,7 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
                                            "ref": p.states[ref].name, "state": s.name if n.n > 2 else "", "value": _n(v[j]),
                                            "lo": _n(np.atleast_1d(lo)[min(j, len(np.atleast_1d(lo)) - 1)]) if lo is not None else "",
                                            "hi": _n(np.atleast_1d(hi)[min(j, len(np.atleast_1d(hi)) - 1)]) if hi is not None else ""})
+            model_rows += _rule_rows(net, n, word, nref)
     if skipped:
         notes.append("These tables are too large for a sheet and were left out of Probabilities: " + ", ".join(skipped[:12]) +
                      ("…" if len(skipped) > 12 else "") + ". Everything else about those nodes is in the workbook.")
@@ -1149,7 +1161,7 @@ def load(path: str) -> Network:
             net.nodes[nid].graph_data = g
 
     # ---- how each node is defined
-    model_rows = []
+    model_rows, rule_rows = [], []
     if "model" in found:
         mt = _Table(*found["model"], MODEL_COLS)
         for row in mt.rows:
@@ -1159,9 +1171,18 @@ def load(path: str) -> Network:
                     rep.note(f"Model numbers names “{mt.get(row, 'node')}”, which is not a node.", "model-node")
                 continue
             what = next((k for k, words in WHAT_WORDS.items() if _norm(mt.get(row, "what")) in words), None)
+            said, _comma, mode = mt.get(row, "what").rpartition(",")
+            mode = next((k for k, words in RULE_WORDS.items() if _norm(mode) in words), "") if what is None else ""
+            if mode:
+                what = next((k for k in ("or", "rr") if _norm(said) in WHAT_WORDS[k]), None)
+            if mode or what in ("or", "rr") and mt.get(row, "when"):
+                if what is not None:
+                    rule_rows.append((n.id, what, mode, {k: mt.get(row, k) for k in ("parent", "level", "state", "value", "lo", "hi", "when", "source", "note")}))
+                    continue
             if what is None:
                 rep.note(f"Model numbers: “{mt.get(row, 'what')}” is not one of baseline chance, background chance, "
-                         "odds ratio, relative risk, chance alone.", "model-what")
+                         "odds ratio, relative risk, chance alone, or one of the two ratios with “, together”, “, either or both” or "
+                         "“, times” after it.", "model-what")
                 continue
             model_rows.append((n.id, what, mt.get(row, "parent"), mt.get(row, "level"), mt.get(row, "ref"), mt.get(row, "state"),
                                mt.get(row, "value"), mt.get(row, "lo"), mt.get(row, "hi")))
@@ -1181,7 +1202,7 @@ def load(path: str) -> Network:
         pt = _Table(*found["probabilities"], PROB_COLS)
         has_rows = {n.id for n in (find_node(pt.get(r, "node"), create=False) for r in pt.rows) if n is not None}
     kinds_seen: dict[str, set] = {}
-    for nid, what, *_rest in model_rows:
+    for nid, what, *_rest in model_rows + rule_rows:
         kinds_seen.setdefault(nid, set()).add(what)
     for n in net.nodes.values():
         if n.kind != CHANCE:
@@ -1224,9 +1245,13 @@ def load(path: str) -> Network:
                      "Convert the others, or check them in the Inspector.", "mixed-ratios")
     for nid, what, parent, level, ref, state, value, lo, hi in model_rows:
         _apply_model_number(net, net.nodes[nid], what, parent, level, ref, state, value, lo, hi, find_node, rep)
+    for nid, _what, mode, given in rule_rows:
+        _apply_rule(net, net.nodes[nid], mode, given, find_node, rep)
     _tidy_intervals(net)
     for nid, text in baseline.items():
         _apply_baseline(net, net.nodes[nid], text, rep)
+    for nid in dict.fromkeys(r[0] for r in rule_rows):
+        _check_rules(net, net.nodes[nid], rep)
 
     # ---- tables
     if "probabilities" in found:
@@ -1564,12 +1589,128 @@ def _apply_model_number(net, n, what, parent, level, ref, state, value, lo, hi, 
     n.invalidate()
 
 
+def _rule_rows(net, n, word: str, nref) -> list[dict]:
+    """The numbers of a node that change with the situation, as rows of Model numbers."""
+    out = []
+    for r in D.rules_of(n):
+        if D.rule_ratio(n, r) is None or any(p not in net.nodes for p in [*(r.get("when") or {}), *(r.get("of") or [])]):
+            continue
+        kind = RU.kind_of(r)
+        several = kind in (RU.TOGETHER, RU.EITHER)
+        of, when = r["of"], dict(r["when"])
+        level = "" if several else " | ".join(when.pop(of[0], []))
+        d = {"node": nref(n), "what": word + {RU.TOGETHER: ", together", RU.EITHER: ", either or both", RU.TIMES: ", times"}.get(kind, ""),
+             "parent": "; ".join(nref(net.nodes[p]) for p in of) if not several or set(of) != set(when) else "", "level": level,
+             "when": "; ".join(f"{nref(net.nodes[p])} = {' | '.join(states)}" for p, states in when.items()),
+             "source": r.get("source", ""), "note": r.get("note", "")}
+        for j, v in enumerate(D.rule_ratio(n, r)):
+            lo, hi = (None if r.get(k) is None else float(np.resize(np.array(r[k], dtype=float), n.n - 1)[j]) for k in ("lo", "hi"))
+            out.append({**d, "state": n.states[j].name if n.n > 2 else "", "value": _n(v), "lo": _n(lo) if lo is not None else "",
+                        "hi": _n(hi) if hi is not None else ""})
+    return out
+
+
+def _apply_rule(net, n, mode: str, given: dict, find_node, rep):
+    """One row of Model numbers that holds only in some situations."""
+    def skip(why):
+        rep.note(f"{n.name}: the number {given['value']} that holds only when “{given['when']}” was skipped: {why}.", "model-rule")
+    if n.def_type != DEF_EFFECTS:
+        return skip(f"it does not fit how the node is defined ({DEFINED_LABEL.get(n.def_type, n.def_type)})")
+    v, lo, hi = (_num(given[k]) for k in ("value", "lo", "hi"))
+    j = _state_of(n, given["state"], 0)
+    if v is None or v <= 0:
+        return skip("it is not a ratio above zero")
+    if j == n.n - 1 and n.n == 2 and n.effects.get("scale", "odds") == "odds":      # about “no”: the same change, turned around
+        j, v, lo, hi = 0, 1 / v, 1 / hi if hi else None, 1 / lo if lo else None
+    if j is None or j == n.n - 1:
+        return skip("it is not about a state that has numbers of its own")
+    when = {}
+    for part in _when_rule_parts(n, given["when"], find_node):
+        pair = _when_states(n, part, find_node)
+        if pair is None:
+            return skip(f"“{part}” does not name a parent of {n.name} in the calculation and one of its states")
+        p, states = pair
+        when[p] = [s for s in net.nodes[p].state_names if s in states or s in when.get(p, [])]
+    names = [find_node(x, create=False) for x in ([given["parent"]] if find_node(given["parent"], create=False) else _items(given["parent"]))]
+    if any(p is None or p.id not in n.parents for p in names):
+        return skip(f"“{given['parent']}” is not one of its parents")
+    of = list(dict.fromkeys(p.id for p in names)) or list(when)
+    if mode in ("", "times"):
+        if len(names) != 1:
+            return skip("Parent must name one node")
+        if of[0] not in when:
+            p = names[0]
+            at = [_state_of(p, x) for x in given["level"].split("|")] if given["level"].strip() else [
+                0 if D.effects_ref_index(net, n, p.id) else 1]
+            if None in at:
+                return skip(f"{p.name} has no state “{given['level']}”")
+            when = {p.id: [p.states[i].name for i in sorted(set(at))], **when}
+    r = {"when": when, "of": of}
+    if mode == "either":
+        r["any"] = True
+    if mode == "times":
+        r["times"] = True
+    r.update({k: given[k] for k in ("source", "note") if given[k]})
+    rules = n.effects.setdefault("rules", [])
+    k = n.n - 1
+    same = next((x for x in rules if {a: b for a, b in x.items() if a not in ("v", "lo", "hi")} == r and np.isnan(x["v"][j])), None)
+    if same is None:
+        same = {**r, "v": [float("nan")] * k}         # a state without a row of its own gets a 1 in _check_rules
+        rules.append(same)
+    same["v"][j] = float(v)
+    if lo is not None and hi is not None and 0 < lo < hi:
+        for key, x in (("lo", lo), ("hi", hi)):
+            same.setdefault(key, [float("nan")] * k)[j] = float(x)
+    n.invalidate()
+
+
+def _when_rule_parts(n, text: str, find_node) -> list[str]:
+    parts = [p.strip() for p in re.split(r"\s*(?:;|\n)\s*", text or "") if p.strip()]
+    if all(_when_states(n, p, find_node) for p in parts):
+        return parts
+    return _when_parts(n, text, find_node)
+
+
+def _when_states(n, part: str, find_node):
+    """"Group = a | b" -> (the parent's id, its states), None when it does not name them."""
+    for sign in (r"=", r":", r"\bis\b"):
+        for m in reversed(list(re.finditer(sign, part, re.I))):
+            p = find_node(part[:m.start()].strip(), create=False) if part[:m.start()].strip() else None
+            if p is None or p.id not in n.parents:
+                continue
+            whole = _state_of(p, part[m.end():].strip())
+            at = [whole] if whole is not None else [_state_of(p, x) for x in re.split(r"\||\bor\b", part[m.end():])]
+            if None not in at:
+                return p.id, [p.states[i].name for i in at]
+    return None
+
+
+def _check_rules(net, n, rep):
+    """What cannot be used is said and left out; the rest stays."""
+    if not n.effects or not n.effects.get("rules"):
+        return
+    keep = []
+    for r in n.effects["rules"]:
+        r["v"] = [1.0 if x != x else x for x in r["v"]]
+        why = D.rule_problem(net, n, r)
+        if why:
+            rep.note(f"{n.name}: a number that holds only in some situations was skipped: {why}.", "model-rule")
+        else:
+            keep.append(r)
+    n.effects["rules"] = keep
+    if not keep:
+        n.effects.pop("rules")
+    n.invalidate()
+    for t in D.rule_clashes(net, n):
+        rep.note(t, "model-rule-clash")
+
+
 def _tidy_intervals(net):
     """A ratio's interval is kept only when every outcome state got one."""
     for n in net.nodes.values():
         if n.def_type != DEF_EFFECTS or not n.effects:
             continue
-        for sts in (n.effects.get("factors") or {}).values():
+        for sts in [*(n.effects.get("factors") or {}).values(), dict(enumerate(n.effects.get("rules") or []))]:
             for f in sts.values():
                 if isinstance(f, dict) and f.get("lo") is not None:
                     if np.isnan(np.array(f["lo"], dtype=float)).any() or np.isnan(np.array(f["hi"], dtype=float)).any():

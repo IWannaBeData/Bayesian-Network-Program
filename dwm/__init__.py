@@ -9,7 +9,7 @@ from .core.model import Arc, Attachment, Case, ModelError, Network, Node, Source
 
 __all__ = ["Arc", "Attachment", "Case", "ModelError", "Network", "Node", "Source", "State", "Submodel", "load"]
 
-__version__ = "1.7.3"
+__version__ = "1.8.0"
 APP_NAME = "OSBayN"                          # what the program calls itself: window titles, shortcuts, menus
 FULL_NAME = "Open Source Bayesian Network"   # the long name, spelled out in About and on GitHub
 # Earlier names of the program. Shortcuts made under them get the new name on first start; settings made under the

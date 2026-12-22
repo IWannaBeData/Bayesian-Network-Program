@@ -154,14 +154,21 @@ def cautions(net, n: Node) -> list[str]:
         try:
             base = _effects_base(net, n)
             top = base[:-1].copy()
-            for m in _effects_mats(net, n, n.effects):
-                top = top * np.maximum(m, 0).max(axis=0)
+            if rules_of(n) and cpt_size(net, n) <= MAX_FULL_CPT:
+                all_ = np.prod(_effect_parts(net, n, n.effects, all_configs(parent_cards(net, n))), axis=0)
+                top = top * all_[int(np.argmax(all_ @ top))]
+            else:
+                for m in _effects_mats(net, n, n.effects):
+                    top = top * np.maximum(m, 0).max(axis=0)
             if top.sum() > 1 + 1e-9:
                 out.append("With every risk factor present, the relative risks times the starting chance come to "
                            f"{top.sum() * 100:.0f}%. A chance cannot pass 100%, so it is held there. “Give every "
                            "cause its own chance” (Analyze > Check for double counting) avoids this.")
         except (ModelError, ValueError, TypeError):
             pass
+    out += [f"A number that depends on the situation is not used: {why}." for why in
+            (rule_problem(net, n, r) for r in rules_of(n)) if why]
+    out += rule_clashes(net, n)
     if n.def_type == DEF_EXPR and n.parents:
         try:
             names = compile_expression(n.expression)[1]
@@ -358,6 +365,22 @@ def _effects_mats(net, n: Node, d: dict):
     return mats
 
 
+def rule_clashes(net, n: Node) -> list[str]:
+    """Pairs of rules that are equally close, can hold at the same time, and give the same arrow different numbers."""
+    rules = [r for r in rules_of(n) if not r.get("times") and not rule_problem(net, n, r)]
+    out = []
+    for i, a in enumerate(rules):
+        for b in rules[i + 1:]:
+            both = [p for p in a["of"] if p in b["of"]]
+            if not both or rule_rank(a) != rule_rank(b) or np.allclose(rule_ratio(n, a), rule_ratio(n, b)) and set(a["of"]) == set(b["of"]):
+                continue
+            if not a.get("any") and not b.get("any") and any(
+                    p in b["when"] and not set(states) & set(b["when"][p]) for p, states in a["when"].items()):
+                continue
+            out.append(f"Two numbers for {net.nodes[both[0]].name} → {n.name} can hold at the same time. The one listed first is used.")
+    return out
+
+
 def _effects_base(net, n: Node) -> np.ndarray:
     d = n.effects or default_effects(net, n)
     if not d.get("baseline"):
@@ -376,14 +399,127 @@ def own_chances(n: Node) -> bool:
     return n.def_type == DEF_EFFECTS and n.n == 2 and d.get("scale") == "risk" and d.get("combine") == "own"
 
 
+# ---- numbers that change with the situation
+#
+# effects["rules"] is a list of dictionaries, each a number that takes over in some combinations of the parents' states:
+#   "when"   {parent: [its states]}    the combination it is for
+#   "any"    True: one of these is enough ("A and/or B"); otherwise all of them must hold
+#   "of"     [parents]                 whose own ratios it stands in for: one arrow, or several together
+#   "times"  True: the ratio is multiplied on top of the arrow's own number (a paper's interaction term)
+#   "v", "lo", "hi"                    the ratio, one for each state but the last, like any other ratio here
+#   "source", "note"                   the paper it comes from (uid) and a remark
+# Where two of them speak about the same arrow, the one with more conditions holds, then the one listed first.
+
+def rules_of(n: Node) -> list[dict]:
+    d = n.effects if n.def_type == DEF_EFFECTS else None
+    return [r for r in (d or {}).get("rules") or [] if isinstance(r, dict)]
+
+
+def rule_rank(r: dict) -> float:
+    """How closely a rule describes a situation: the number of conditions, and less than one when any of them will do."""
+    k = len(r.get("when") or {})
+    return k if not r.get("any") else 1.0 / (1 + k)
+
+
+def rule_ratio(n: Node, r: dict) -> np.ndarray | None:
+    """The ratio of a rule for each state but the last, None when it has none that can be used."""
+    try:
+        v = np.atleast_1d(np.array(r.get("v"), dtype=float))
+    except (TypeError, ValueError):
+        return None
+    if len(v) == 1 and n.n > 2:
+        v = np.repeat(v, n.n - 1)
+    return v if len(v) == n.n - 1 and np.all(np.isfinite(v)) and v.min() >= 0 else None
+
+
+def rule_problem(net, n: Node, r: dict) -> str:
+    """Why a rule cannot be used, in plain words; "" when it can. Rules with a problem take no part in the calculation."""
+    when, of = r.get("when") or {}, r.get("of") or []
+    if not when or not of:
+        return "it does not say when it holds or whose number it replaces"
+    for p in [*when, *of]:
+        if p not in n.parents:
+            who = net.nodes[p].name if p in net.nodes else p
+            return f"there is no arrow from {who} in the calculation"
+    for p, states in when.items():
+        bad = [s for s in states if s not in net.nodes[p].state_names]
+        if bad or not states:
+            return f"{net.nodes[p].name} has no state “{bad[0] if bad else ''}”"
+    if rule_ratio(n, r) is None:
+        return "it has no ratio that can be used"
+    ref = {p: net.nodes[p].states[effects_ref_index(net, n, p)].name for p in {*when, *of}}
+    for p in of:
+        if ref[p] in when.get(p, [ref[p]]):
+            return f"it does not say for which state of {net.nodes[p].name} the ratio is"
+    hits = [ref[p] in states for p, states in when.items()]
+    if any(hits) if r.get("any") else all(hits):
+        return "it would also hold when no cause is present, which is what the starting chance is for"
+    return ""
+
+
+def rule_hits(net, n: Node, r: dict, cfg: np.ndarray) -> np.ndarray:
+    """In which rows of parent states does the combination of a rule hold?"""
+    any_ = bool(r.get("any"))
+    out = np.zeros(len(cfg), dtype=bool) if any_ else np.ones(len(cfg), dtype=bool)
+    for p, states in r["when"].items():
+        node = net.nodes[p]
+        ok = np.zeros(node.n, dtype=bool)
+        ok[[node.state_index(s) for s in states]] = True
+        hit = ok[cfg[:, n.parents.index(p)]]
+        out = out | hit if any_ else out & hit
+    return out
+
+
+def rule_use(net, n: Node, cfg, d: dict | None = None) -> list[tuple[int, np.ndarray]]:
+    """[(place of a rule in the list, the rows of parent states in which it is the one that is used)]."""
+    rules = (d or n.effects or {}).get("rules") or []
+    good = [i for i, r in enumerate(rules) if isinstance(r, dict) and not rule_problem(net, n, r)]
+    good.sort(key=lambda i: (-rule_rank(rules[i]), i))
+    taken = np.zeros((len(cfg), len(n.parents)), dtype=bool)
+    out = []
+    for i in good:
+        r = rules[i]
+        if r.get("times"):
+            continue
+        at = [n.parents.index(p) for p in dict.fromkeys(r["of"])]
+        hit = rule_hits(net, n, r, cfg) & ~taken[:, at].any(axis=1)
+        taken[np.ix_(hit, at)] = True
+        out.append((i, hit))
+    for i in good:
+        if rules[i].get("times"):       # on top of the arrow's own number, where no other rule has replaced it
+            out.append((i, rule_hits(net, n, rules[i], cfg) & ~taken[:, n.parents.index(rules[i]["of"][0])]))
+    return out
+
+
+def _effect_parts(net, n: Node, d: dict, cfg) -> list[np.ndarray]:
+    """The ratios at work in each row of parent states: one array (rows x states but the last) for each parent and each
+    rule. Where a rule stands in for some parents, theirs are 1. Their product is what the starting chance is changed by."""
+    parts = [m[cfg[:, i]] for i, m in enumerate(_effects_mats(net, n, d))]
+    if not d.get("rules"):
+        return parts
+    extra = []
+    for k, hit in rule_use(net, n, cfg, d):
+        r = d["rules"][k]
+        at = [n.parents.index(p) for p in dict.fromkeys(r["of"])]
+        if r.get("times"):
+            parts[at[0]][hit] *= rule_ratio(n, r)
+        elif hit.any():
+            for i in at:
+                parts[i][hit] = 1.0
+            x = np.ones((len(cfg), n.n - 1))
+            x[hit] = rule_ratio(n, r)
+            extra.append(x)
+    return parts + extra
+
+
 def _own_dist(net, n: Node, d, base, cfg):
     """Each cause that raises the chance works by itself: it brings the thing about in some of those the others missed.
     With one cause alone the chance is exactly the starting chance times its relative risk, as when multiplying. With
     several it stays below 100%. What lowers the chance multiplies, which can never pass 100%."""
     b = base[0]
     missed, less = np.full(len(cfg), 1.0 - b), np.ones(len(cfg))
-    for i, m in enumerate(_effects_mats(net, n, d)):
-        r = m[cfg[:, i], 0]
+    for part in _effect_parts(net, n, d, cfg):
+        r = part[:, 0]
         up = np.maximum(r, 1.0)
         missed *= np.clip((1.0 - b * up) / (1.0 - b), 0.0, 1.0) if b < 1 else 1.0
         less *= np.minimum(r, 1.0)
@@ -400,8 +536,8 @@ def _effects_dist(net, n: Node, cfg):
     if own_chances(n):
         return _own_dist(net, n, d, base, cfg)
     mult = np.ones((len(cfg), n.n - 1))
-    for i, m in enumerate(_effects_mats(net, n, d)):
-        mult *= m[cfg[:, i]]
+    for part in _effect_parts(net, n, d, cfg):
+        mult *= part
     out = np.empty((len(cfg), n.n))
     if d.get("scale", "odds") == "risk":
         p = base[:-1] * mult
@@ -1077,8 +1213,8 @@ def perturbed(net, n: Node, rng) -> Node:
         if ci and len(ci) == 2 and ci[0] is not None and n.n == 2:
             v = _sample_p(rng, d["baseline"][0], ci[0], ci[1])
             d["baseline"] = [v, 1 - v]
-        for pid, sts in d.get("factors", {}).items():
-            for st, f in sts.items():
+        for sts in [*d.get("factors", {}).values(), dict(enumerate(d.get("rules") or []))]:
+            for f in sts.values():
                 if not isinstance(f, dict) or f.get("lo") is None or f.get("hi") is None:
                     continue
                 v = np.atleast_1d(np.array(f["v"], dtype=float))

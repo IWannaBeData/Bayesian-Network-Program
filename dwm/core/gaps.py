@@ -429,6 +429,7 @@ def gaps(net: Network, evidence: dict | None = None, count: bool = True) -> list
         if len(net.nodes) > 1 and n.id not in linked:
             out.append({"kind": "apart", "where": where, "name": n.name,
                         "text": "No arrow touches it, so it says nothing about the others.", "blocks": None})
+    from . import rules
     from .flow import matters
     for (p, c), a in net.arcs.items():
         name = f"{net.nodes[p].name} → {net.nodes[c].name}"
@@ -453,6 +454,10 @@ def gaps(net: Network, evidence: dict | None = None, count: bool = True) -> list
                         "text": "It is in the calculation, but has no number, so it changes nothing."})
         for t in _lines(a.missing):
             out.append({"kind": "note", "where": where, "name": name, "text": t, "blocks": None})
+        for _i, r in rules.of_arrow(net, p, c) if a.used else []:
+            if r["of"][0] == p and not rules.no_effect(r) and rules.source_of(net, c, r) is None:
+                out.append({"kind": "study", "where": where, "name": name, "blocks": None,
+                            "text": f"“{rules.words(net, net.nodes[c], r, p)}” has no study that says so."})
     order = {k: i for i, k in enumerate(KINDS)}
     out.sort(key=lambda g: (order[g["kind"]], -(g["blocks"] or 0), g["name"].lower()))
     return out

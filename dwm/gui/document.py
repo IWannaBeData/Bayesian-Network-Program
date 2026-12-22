@@ -18,6 +18,7 @@ from PySide6.QtCore import QObject, QSettings, Qt, QTimer, Signal
 from ..core import analysis as A
 from ..core import gaps as G
 from ..core import medical as MD
+from ..core import rules
 from ..core.definitions import rename_names
 from ..core.model import (CHANCE, DECISION, UTILITY, Arc, ModelError, Network, Node, Submodel, unique_id)
 
@@ -630,6 +631,18 @@ class Document(QObject):
             self._baseline_key = key
         return self._baseline.get(nid)
 
+    def at_work(self, parent: str, child: str) -> tuple:
+        """Which number of an arrow counts with the findings as they are (core/rules.py: at_work), kept until something changes."""
+        net = self.net
+        r = None if self.stale else self.results
+        key = (net.struct_rev, net.param_rev, id(r), json.dumps(net.evidence, sort_keys=True, default=str))
+        if getattr(self, "_work_key", None) != key:
+            self._work_key, self._work = key, {}
+            self._known = rules.known_states(net, marginal=r.marginals.get if r is not None else None)
+        if (parent, child) not in self._work:
+            self._work[(parent, child)] = rules.at_work(net, parent, child, self._known)
+        return self._work[(parent, child)]
+
     def influences(self) -> dict:
         net = self.net
         key = (net.struct_rev, net.param_rev, net.settings.get("influence_measure", "euclidean"))
@@ -1028,6 +1041,7 @@ class Document(QObject):
                     for k in ("strengths", "ci", "factors", "ref"):
                         if k in d:
                             d[k] = {mapping.get(p, p): v for p, v in d[k].items()}
+            rules.rename_node(n.effects, mapping)
             n.graph_data = {mapping.get(p, p): v for p, v in n.graph_data.items()}
             if n.expression:
                 n.expression = rename_names(n.expression, mapping)

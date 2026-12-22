@@ -803,6 +803,7 @@ class ArcPage(QWidget):
         self.style.setCurrentIndex(max(0, self.style.findData(a.style)))
         for w in (self.used, self.label, self.width, self.color, self.style):
             w.blockSignals(False)
+        self.relation.number.refresh_rules()
         k = self.sources.count()
         self.tabs.setTabText(1, f"Papers {k}" if k else "Papers")
         self.more.setTabText(0, f"Figures {self.figures.count()}" if self.figures.count() else "Figures")

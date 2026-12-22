@@ -400,6 +400,8 @@ def _fits(net: Network, c: str) -> str:
         return f"{n.name} is not worked out from one ratio for each arrow, so nothing can be taken out of a single arrow."
     if n.n != 2:
         return f"{n.name} has {n.n} states. This works for two."
+    if D.rules_of(n):
+        return f"Some numbers of {n.name} change with the situation, so one ratio cannot be corrected for all of them."
     return ""
 
 
@@ -409,6 +411,9 @@ def _highest(net: Network, c: str) -> tuple[float, float]:
     """(the chance of c with every cause that raises it, multiplied; the highest with one cause alone)."""
     n = net.nodes[c]
     base = D._effects_base(net, n)[0]
+    if D.rules_of(n) and D.cpt_size(net, n) <= D.MAX_FULL_CPT:
+        parts = D._effect_parts(net, n, n.effects, D.all_configs(D.parent_cards(net, n)))
+        return float(base * np.prod(parts, axis=0).max()), float(base * max(p.max() for p in parts))
     tops = [max([1.0, *_factors(net, x, c).values()]) for x in n.parents]
     return float(base * np.prod(tops)) if tops else float(base), float(base * max(tops, default=1.0))
 
@@ -988,7 +993,8 @@ def _keep_shares(net: Network, below) -> list[tuple[str, float, float]]:
             _solve(net, i, papers, keep, flat)
             _no_crossing(net, i, papers, flat, "With this share")
             _note(net, i, papers, flat)
-        elif abs(now - was) > 0.0005 * was and not _certain(net, net.nodes[i]) and net.nodes[i].def_type in (DEF_TABLE, DEF_EXPR):
+        elif abs(now - was) > 0.0005 * was and not _certain(net, net.nodes[i]) and (net.nodes[i].def_type in (DEF_TABLE, DEF_EXPR)
+                                                                                    or D.rules_of(net.nodes[i])):
             out.append((i, was, now))
     return out
 

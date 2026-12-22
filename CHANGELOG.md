@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.0 (22 December 2026)
+
+- An arrow's number can depend on another node: it counts only in some situations, is another number there, or one number stands for two causes
+  together ("both", "either or both"), or an interaction term is multiplied on top. Open an arrow and click "Depends on another node…".
+- The arrow shows the number that counts with the findings as they are, and "no effect now" when it is switched off.
+- Workbooks: the sheet "Model numbers" has the columns "Only when", "Source ID" and "Note".
+
 ## 1.7.3 (22 December 2026)
 
 - "These findings together" at the bottom of the window (and the conflict measure and the most likely picture, which use the same

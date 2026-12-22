@@ -16,12 +16,14 @@ from ..core import gaps as G
 from ..core import linknumbers as K
 from ..core import onepaper as P
 from ..core import overlap as O
+from ..core import rules as RU
 from ..core.model import CHANCE, DEF_EFFECTS, DEF_EXPR, DEF_TABLE, ModelError
 from ..core.ranking import is_retracted, ranked
 from . import theme as T
 from .arrownumbers import open_arrow_numbers, pct_text
 from .charts import num, pct
 from .definition import DefinitionEditor, IntervalFields
+from .rulesview import RuleRows
 from .tables import CptView
 from .widgets import ElidedLabel, Fold, HelpButton, NumberEdit, button, clear_layout, hint, link, reading, row, tool, warn
 
@@ -453,7 +455,9 @@ def arrow_number(net, a) -> tuple[str, bool]:
         word = "OR" if e[0]["kind"] == "odds" else "RR"
         vals = [x["v"] for x in e]
         text = f"{word} {num(vals[0])}" if len(vals) == 1 else f"{word} {num(min(vals))} to {num(max(vals))}"
-        return text + guess, bool(guess)
+        return text + (" · depends" if RU.of_arrow(net, a.parent, a.child) else "") + guess, bool(guess)
+    if RU.of_arrow(net, a.parent, a.child) or RU.decides(net, a.parent, a.child):
+        return "decides a number" + guess, bool(guess)
     p = net.nodes[a.parent]
     if c.def_type == DEF_TABLE and c.n == 2 and p.n == 2 and c.parents == [a.parent] and c.basis != G.NOT_KNOWN:
         yes, there, gone = K.outcome(net, c.id), K.present_state(net, p.id), D.absent_state(p)
@@ -479,16 +483,23 @@ class ArrowNumber(QWidget):
         self.body.setContentsMargins(0, 0, 0, 0)
         self.body.setSpacing(6)
         self.lay.addWidget(self.box)
+        self.rules = RuleRows(doc, self.key)
+        self.lay.addWidget(self.rules)
         self.build()
+
+    def refresh_rules(self):
+        self.rules.build()
 
     def rename(self, key):
         self.key = tuple(key)
+        self.rules.key = self.key
         self.picker.where = ("arc",) + self.key
 
     def build(self):
         clear_layout(self.body)
         net = self.doc.net
         a = net.arcs.get(self.key)
+        self.rules.build()
         self.change = None
         if a is None or a.maybe:
             return
@@ -541,6 +552,8 @@ class ArrowNumber(QWidget):
                 many = f"{level.label or level.name}: " if p.n > 2 else ""
                 self.body.addWidget(big(num(x["v"]), f"{many}{RATIO[x['kind']].lower()}",
                                         f"95% interval {range_text(x['lo'], x['hi'])}" if x["lo"] is not None and x["hi"] is not None else ""))
+        elif RU.decides(net, *self.key):
+            self.body.addWidget(reading("No number of its own."))
         if not K.why_not(net, *self.key):
             self.change = button("Type a number…" if flat else "Change it…", self._type, primary=flat,
                                  tip=f"How much {p.name} changes {c.name}: a ratio, or the chance with it")

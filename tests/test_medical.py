@@ -238,6 +238,8 @@ def test_import_and_export_ask_with_the_switch(main, monkeypatch, tmp_path):
 
 
 def test_the_side_panels_fold_and_become_narrow(main, app):
+    main.resizeDocks([main.dock_left, main.dock_insp], [230, 380], main_horizontal())       # whatever was remembered
+    app.processEvents()
     wide = main.view.width()
     main.resizeDocks([main.dock_left, main.dock_insp], [120, 260], main_horizontal())
     app.processEvents()
