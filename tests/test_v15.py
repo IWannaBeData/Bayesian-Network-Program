@@ -295,3 +295,20 @@ def test_a_share_on_an_arrow_only_replaces_another_share():
     said = P.pick(net, where, s2)
     assert P.selected(net, where) == [s2] and "when A is yes" in said[0] and len(said) == 1
     assert np.allclose(net.nodes["b"].table, [[0.4, 0.6], [0.1, 0.9]])
+
+
+def test_one_yes_no_parent_the_node_holds_the_chance_without_it():
+    net = Network("two rows")
+    net.add_node("a", "A")
+    net.set_table("a", [0.5, 0.5])
+    net.add_node("b", "B")
+    net.add_arc("a", "b")
+    assert P.form(net, "b") == "share"
+    net.set_table("b", [[0.3, 0.7], [0.1, 0.9]])
+    assert P.form(net, "b") == "without"
+    s = paper("Prevalence", "20%", "15%", "30%")
+    net.nodes["b"].sources.append(s)
+    said = P.pick(net, ("node", "b"), s)
+    n = net.nodes["b"]
+    assert np.allclose(n.table, [[0.3, 0.7], [0.2, 0.8]]) and "without A" in said[0]
+    assert np.allclose(n.table_lo[1], [0.15, 0.7]) and np.allclose(n.table_hi[1], [0.3, 0.85])

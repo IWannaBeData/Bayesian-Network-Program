@@ -582,6 +582,11 @@ class MainWindow(QMainWindow):
         self.a_labels = A_("Arrow labels", lambda on: self.set_setting("show_labels", on), None, None, True,
                            "Show each arrow's label (by default the reported measure of its first source)", "View")
         self.a_unsourced = A_("Dash arrows without a source", lambda on: self.set_setting("dash_unsourced", on), None, None, True, menu_path="View")
+        self.a_maybe = A_("Maybe-connected lines", lambda on: self.set_setting("show_maybe", on), None, None, True,
+                          "Show the pale bands between nodes that may be connected. They never change a number.", "View")
+        self.a_link_maybe = A_("Mark as maybe connected", self.link_maybe, None, None,
+                               tip="Draw a pale band between the two selected nodes: they may be connected, and nobody has checked it yet.\n"
+                                   "It never changes a number.", menu_path="Edit")
         self.a_bands = A_("Error bars", self.toggle_bands, None, "sliders", True,
                           "Show how uncertain each answer is, from the 95% intervals on the numbers", "View")
         self.heats = QActionGroup(self)
@@ -762,13 +767,15 @@ class MainWindow(QMainWindow):
         m.addActions([self.a_cut, self.a_copy, self.a_paste, self.a_dup, self.a_delete])
         m.addSeparator()
         m.addActions([self.a_select_all, self.a_rename, self.a_find])
+        m.addSeparator()
+        m.addAction(self.a_link_maybe)
 
         m = mb.addMenu("&View")
         sm = m.addMenu("Show nodes as")
         sm.addActions(self.displays.actions())
         cm = m.addMenu("Color nodes by")
         cm.addActions(self.heats.actions())
-        m.addActions([self.a_strength, self.a_labels, self.a_unsourced, self.a_bands])
+        m.addActions([self.a_strength, self.a_labels, self.a_maybe, self.a_unsourced, self.a_bands])
         m.addSeparator()
         m.addActions([self.a_focus, self.a_unverified, self.a_clear_hl])
         m.addSeparator()
@@ -981,6 +988,7 @@ class MainWindow(QMainWindow):
     def _sync_toggles(self):
         s = self.doc.net.settings
         pairs = [(self.a_strength, bool(s.get("show_strength", False))), (self.a_labels, bool(s.get("show_labels", True))),
+                 (self.a_maybe, s.get("show_maybe", True) is not False),
                  (self.a_unsourced, bool(s.get("dash_unsourced", False))), (self.a_bands, bool(self.doc.show_bands)),
                  (self.a_grid, self.view.show_grid), (self.a_snap, self.scene.snap), (self.a_minimap, self.minimap.enabled)]
         for a, on in pairs:
@@ -2318,7 +2326,7 @@ class MainWindow(QMainWindow):
             a.setChecked(n.watch)
             m.addSeparator()
         m.addAction(T.icon("edit", T.TEXT_2, 16), "Rename", lambda: self.rename_inline(nid))
-        m.addAction(T.icon("quote", T.TEXT_2, 16), "Sources…", lambda: (self.dock_insp.raise_(), self.inspector.show_tab("Sources")))
+        m.addAction(T.icon("quote", T.TEXT_2, 16), "Papers…", lambda: (self.dock_insp.raise_(), self.inspector.show_tab("Sources")))
         m.addAction(T.icon("image", T.TEXT_2, 16), "Figures…", lambda: (self.dock_insp.raise_(), self.inspector.show_tab("Figures")))
         m.addAction(self.a_report)
         if n.kind == CHANCE and len(nodes) <= 1:
@@ -2342,6 +2350,7 @@ class MainWindow(QMainWindow):
         m.addAction(self.a_focus)
         if len(nodes) == 2:
             m.addAction(self.a_path)
+            m.addAction(self.a_link_maybe)
         if n.kind == CHANCE:
             m.addAction(T.icon("question", T.TEXT_2, 16), "What to ask next about this", lambda: (self.asknext.picker.set_node(nid), self.show_panel(self.asknext)))
             m.addAction(T.icon("chart", T.TEXT_2, 16), "Sensitivity of this", lambda: (self.sens.picker.set_node(nid), self.show_panel(self.sens), self.sens.run()))
@@ -2369,6 +2378,9 @@ class MainWindow(QMainWindow):
         a = net.arcs.get(key)
         if a is None:
             return
+        if a.maybe:
+            self.maybe_menu(tuple(key), pos)
+            return
         m = QMenu(self)
         m.setToolTipsVisible(True)
         act = m.addAction("Use in the calculation", lambda: self._toggle_arc(key))
@@ -2378,11 +2390,49 @@ class MainWindow(QMainWindow):
         if a.used:
             m.addAction(T.icon("reverse", T.TEXT_2, 16), "Reverse arrow (answers stay the same)", lambda: self._reverse_arc(key))
         m.addSeparator()
-        m.addAction(T.icon("quote", T.TEXT_2, 16), "Sources…", lambda: (self.dock_insp.raise_(), self.inspector.show_tab("Sources")))
+        m.addAction(T.icon("quote", T.TEXT_2, 16), "Papers…", lambda: (self.dock_insp.raise_(), self.inspector.show_tab("Sources")))
         m.addAction(T.icon("image", T.TEXT_2, 16), "Figures…", lambda: (self.dock_insp.raise_(), self.inspector.show_tab("Figures")))
         m.addSeparator()
         m.addAction(T.icon("trash", T.TEXT_2, 16), "Delete arrow", lambda: self.doc.delete(arcs=[key]))
         m.exec(pos)
+
+    def link_maybe(self):
+        """A tentative link between the two selected nodes."""
+        nodes, *_ = self.scene.selected()
+        if len(nodes) != 2:
+            self.say("Select two nodes first: click one, then Ctrl+click the other.")
+            return
+        try:
+            a = self.doc.net.add_maybe(*nodes)
+        except ModelError as e:
+            self.say(str(e))
+            return
+        self.doc.commit("Mark as maybe connected")
+        if self.doc.net.settings.get("show_maybe", True) is False:
+            self.set_setting("show_maybe", True)
+        self.go_to_arc(a.key)
+
+    def maybe_menu(self, key, pos):
+        """Right-click on a pale band: make it an arrow, or take it away."""
+        net = self.doc.net
+        x, y = net.nodes[key[0]], net.nodes[key[1]]
+        m = QMenu(self)
+        head = m.addAction(f"{x.name} – {y.name}: maybe connected")
+        head.setEnabled(False)
+        m.addSeparator()
+        for p, c in ((x, y), (y, x)):
+            m.addAction(T.icon("arrow", T.TEXT_2, 16), f"Make it an arrow: {p.name} → {c.name}", lambda p=p, c=c: self.maybe_to_arrow(key, p.id, c.id))
+        m.addAction(T.icon("quote", T.TEXT_2, 16), "Papers…", lambda: (self.go_to_arc(key), self.dock_insp.raise_(), self.inspector.show_tab("Papers")))
+        m.addAction(self.a_maybe)
+        m.addSeparator()
+        m.addAction(T.icon("trash", T.TEXT_2, 16), "Delete", lambda: self.doc.delete(arcs=[key]))
+        m.exec(pos)
+
+    def maybe_to_arrow(self, key, parent: str, child: str):
+        if key in self.doc.net.arcs and self.doc.add_arc(parent, child) is not None:
+            self.go_to_arc((parent, child))
+            if K.offer(self.doc.net, parent, child):
+                self.fix_arrow((parent, child))
 
     def bundle_menu(self, keys, pos):
         """Right-click on a line between sections: pick one of the arrows inside it."""

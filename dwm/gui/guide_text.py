@@ -105,7 +105,7 @@ TOPICS = [
      "nothing at the other.</p>"
      + ex("Made-up numbers. Arrow <i>Rain → Late bus</i>. The bus is late 10% of the time when it is dry, and the relative risk of rain is 3. "
           "The form draws two bars: 30.0% for Rain: yes, 10.0% for Rain: no.")
-     + here("The form opens when an arrow is drawn, or later with <b>Set the numbers…</b> on the arrow's page. <b>Not now</b> skips it, and the "
+     + here("The form opens when an arrow is drawn, or later with <b>Type a number…</b> on the arrow's page. <b>Not now</b> skips it, and the "
             "tick box at the bottom stops it from opening by itself. With a second arrow into the same node, a ratio is added "
             "on top of the first one. For anything more detailed use the node's own table."), "", ""),
 
@@ -507,7 +507,7 @@ TOPICS = [
           "arrow, 3 on <i>Heavy traffic → Late delivery</i>, 1 on <i>Experienced driver → Late delivery</i> and 2 on the dashed "
           "<i>Rush hour → Late delivery</i>. The entry “depot records 2024” is filed in three places (two nodes and the arrow "
           "between them), and its card says so. Every entry in this example is invented.")
-     + here("Select a node or arrow and open the <b>Sources</b> tab. <b>Add source</b> opens the form; <b>Paste citation</b> makes "
+     + here("Select a node or arrow and open the <b>Papers</b> tab. <b>Add source</b> opens the form; <b>Paste citation</b> makes "
             "a source from text you copied. The form is in parts that open and close with a click (the paper, what it reports, "
             "how much it counts, how the study was done, quote and notes, pictures and files), and so is each source in the list, so a long list stays "
             "short until you open an entry. <b>Picture or file</b> adds a picture or document to a study you pick, or as a new "
@@ -515,19 +515,45 @@ TOPICS = [
             "everything else."),
      "sources", "Show me"),
 
+    ("onepaper", "Embedding information", "One number, one paper",
+     "A node says how common it is. An arrow says how much it changes the next node. Each number comes from one paper, or from a guess.",
+     "<p>The list under the title says where the number comes from. While a paper is selected you see what that paper gives and nothing "
+     "else: a share, a ratio, or an equation. There is nothing to type beside it, because the paper has said it all.</p>"
+     "<ul><li><b>Another paper</b>: pick it from the list. The best ranked one comes first.</li>"
+     "<li><b>Just a guess</b>, or the cross: the paper is let go. The number stays, marked as a guess, and you can type your own.</li>"
+     "<li><b>New paper…</b>: write one down. The form asks only for what fits here.</li>"
+     "<li><b>All papers…</b>: everything that is filed here, also what cannot be used as a number.</li></ul>"
+     "<p>On a node with causes the paper's number is the share in everybody. The chance without any cause is worked out from it, and shown "
+     "below. When an arrow changes later, the network may no longer show the paper's number; it then says so and offers to match it again.</p>"
+     "<p>When a node gets its number from an equation, its arrows have no numbers of their own.</p>"
+     + ex("Made-up numbers. A paper says that 20% of all buses are late. <i>Rain → Late bus</i> has an odds ratio of 3, and it rains 30% of the "
+          "time. The chance on a dry day is then 14.3%, so that dry and rainy days together come to 20%.")
+     + here("Select a node or an arrow. <b>Another way</b>, on a node without a paper, has the full table, causes one by one, and equations."),
+     "", ""),
+
+    ("maybe", "Building a network", "Maybe connected",
+     "A pale band between two nodes: they may have something to do with each other, and nobody has checked it yet.",
+     "<p>It has no direction and no number, and it never changes a result. It is a reminder to look for papers.</p>"
+     "<p>Its page keeps why you think so, the papers you found, and what came of it. When you know enough, make it an arrow; its papers come "
+     "along. Analyze &gt; Gaps lists the ones still to check.</p>"
+     "<p>In an Excel workbook these pairs have a sheet of their own, <b>Maybe connected</b>: Node A, Node B, Why, Status (to check, connected, "
+     "not connected) and Notes.</p>"
+     + here("Select two nodes and choose <b>Edit &gt; Mark as maybe connected</b>. <b>View &gt; Maybe-connected lines</b> hides or shows "
+            "them all."), "", ""),
+
     ("usenumber", "Embedding information", "Use this number",
      "Put the odds ratio, relative risk or prevalence of a study into the calculation.",
      "<p>A study filed on an arrow or a node is a record: it changes nothing. <b>Use this number</b> puts its number to work, and "
      "marks that study as the one used.</p>"
      "<ul><li><b>Odds ratio, relative risk, hazard ratio</b> on an arrow: a ratio only says how many times more, so the form also "
      "asks how common the child is without the parent. It says beforehand what the two numbers come to.</li>"
-     "<li><b>Prevalence</b> (or another plain chance) on a node: becomes the node's starting chance.</li>"
+     "<li><b>Prevalence</b> (or another plain chance) on a node: becomes how common the node is in the whole population. When the node has causes, its chance without any of them is worked out, so that the network shows the paper's number.</li>"
      "<li><b>Sensitivity, specificity</b> on an arrow from a condition to its test: go into the test's table.</li></ul>"
      "<p>Other measures (a correlation, a mean difference, an R²) stay a record, because a table of chances has no place for "
      "them as they are.</p>"
      + ex("Made-up numbers. A study on <i>A → B</i> reports an odds ratio of 2.5, and B occurs in 8% of cases without A. Odds without A: "
           "0.08 / 0.92 = 0.087. Times 2.5 gives 0.217, which is a chance of 17.9%. So B is 8% without A and 17.9% with it.")
-     + here("Open the <b>Sources</b> tab of an arrow or node and click <b>Use this number</b> on a study. Ctrl+Z takes it back. "
+     + here("Open the <b>Papers</b> tab of an arrow or node and click <b>Use this number</b> on a study. Ctrl+Z takes it back. "
             "When the only number you have is how common B is in <i>everybody</i>, pick <b>% of population</b>: the chance without A is "
             "worked out so that the whole still comes to your number.")
      + note("A hazard ratio is worked with as a relative risk, which is close when the outcome is not common. The study keeps its "
@@ -556,7 +582,7 @@ TOPICS = [
 
     ("arrowinfo", "Embedding information", "What an arrow holds",
      "Each arrow keeps the information about its own pair of nodes.",
-     "<p>An arrow is more than a line. Click one and the Inspector shows its <b>Relationship</b> page, which gathers what is "
+     "<p>An arrow is more than a line. Click one and the Inspector shows its <b>Effect</b> page, which gathers what is "
      "known between these two nodes and nothing else:</p>"
      "<ul><li><b>In words</b>: how the two relate, picked or typed: causes, raises the chance of, lowers the chance of, is a "
      "sign of, is measured by, is associated with, and so on, plus a sentence of your own.</li>"
@@ -572,7 +598,7 @@ TOPICS = [
           "odds ratios on one chart and the relative risk on another. Below, the model’s own numbers: late delivery is 12.2% with "
           "heavy traffic and 4.4% without. The canvas label reads “OR 3.2 · 3 studies”.")
      + here("Click an arrow, or point at it for a summary. <b>Add a study</b> on the Relationship page files a new source on this "
-            "arrow; <b>Set the numbers…</b> gives the arrow its two numbers, and <b>Use this number</b> on a study takes them from there. A reference-only "
+            "arrow; <b>Type a number…</b> gives the arrow its two numbers, and <b>Use this number</b> on a study takes them from there. A reference-only "
             "arrow has the same page, without the part about the model."),
      "arrowinfo", "Show me"),
 
@@ -614,7 +640,7 @@ TOPICS = [
           "arrows lie on the way: Heavy traffic → Late delivery and Late delivery → Customer complaint. With both not set, "
           "the Watch card adds: “This intervention answer reads 2 arrows on the way as cause and effect: 2 not set”. Mark the "
           "first as <b>Clean</b> and the line names only the second.")
-     + here("Select an arrow; the mark is on its <b>Relationship</b> tab. It has a column in the Excel workbook "
+     + here("Select an arrow; the mark is under <b>More &gt; In words</b>. It has a column in the Excel workbook "
             "(“Could something else explain it”: <i>no: clean</i> or <i>maybe</i>)."),
      "", ""),
 
@@ -630,10 +656,10 @@ TOPICS = [
      "details. A PDF that came in through the PDF column of a workbook is linked, not copied: a thousand papers do not make the "
      "network file bigger, but the PDFs have to stay where they are. If you moved them, click <b>Open PDF</b>, then <b>Find it…</b>, "
      "and pick one: the others in that folder are found with it.</p>"
-     + ex("Take a screenshot of the chart a ratio was read from, open the study in the <b>Sources</b> tab, and press Ctrl+V. "
+     + ex("Take a screenshot of the chart a ratio was read from, open the study in the <b>Papers</b> tab, and press Ctrl+V. "
           "The picture is stored with that study; add a caption such as “Figure 3, adjusted model”. In the Late delivery example "
           "the study used on <i>Heavy traffic → Late delivery</i> carries one made-up chart.")
-     + here("In the <b>Sources</b> tab: <b>Attach</b> on a card, drop files on a card, paste with Ctrl+V, or use "
+     + here("In the <b>Papers</b> tab: <b>Attach</b> on a card, drop files on a card, paste with Ctrl+V, or use "
             "<b>Pictures and files</b> in the source form. In the <b>Figures</b> tab: paste, drag files in, or click "
             "<b>Add file</b>. You can also drop a file straight onto a node on the canvas. Double-click a thumbnail to view it "
             "full size; right-click to save it out again."),

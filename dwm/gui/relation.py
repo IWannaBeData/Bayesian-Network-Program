@@ -16,9 +16,10 @@ from ..core import review as R
 from ..core.model import CHANCE, RELATIONS, ModelError
 from . import theme as T
 from .charts import ChartWidget, EffectBars, StrengthMeter, num, pct
-from .arrownumbers import open_arrow_numbers
 from .infotabs import TextBox
-from .widgets import ElidedLabel, ask_text, button, clear_layout, fmt, heading, hint, link, reading, row, warn
+from .knowledge import papers_text
+from .onepaper import ArrowNumber
+from .widgets import ElidedLabel, Fold, HelpButton, ask_text, clear_layout, fmt, heading, hint, link, row, warn
 
 RATIO_MEASURES = {"or", "rr", "hr", "lr+", "lr-", "lr−", "irr", "pr", "smr", "odds ratio", "relative risk", "risk ratio",
                   "hazard ratio", "rate ratio", "likelihood ratio", "prevalence ratio"}
@@ -200,7 +201,9 @@ class RelationTab(QWidget):
         lay.setSpacing(8)
         self.head = QLabel("")
         self.head.setProperty("role", "section")
-        lay.addWidget(row(self.head, HelpButton("onepaper"), None, spacing=3))
+        head = row(self.head, HelpButton("onepaper"), spacing=3)
+        head.layout().setStretch(0, 1)
+        lay.addWidget(head)
         lay.addWidget(self.number)
         self.model = QWidget()
         self.model_lay = QVBoxLayout(self.model)

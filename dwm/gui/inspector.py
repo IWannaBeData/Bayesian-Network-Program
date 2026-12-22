@@ -6,7 +6,7 @@ import html
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
-                               QFormLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QPushButton, QScrollArea,
+                               QFormLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QPushButton, QRadioButton, QScrollArea,
                                QTabWidget, QVBoxLayout, QWidget)
 
 from ..core import analysis as A
@@ -23,7 +23,7 @@ from .document import settings
 from .knowledge import BasisRow, PatientValues, StandingNote, TypePicker, ValueRow, risk_words
 from .definition import DefinitionEditor, StatesEditor
 from .motion import quiet_states
-from .infotabs import FiguresTab, NotesTab, SourcesTab
+from .infotabs import FiguresTab, NotesTab, SourcesTab, TextBox
 from .onepaper import LinkRows, NodeNumber, select_paper
 from .relation import RelationTab
 from .response import ResponsePanel
@@ -288,7 +288,7 @@ class NodePage(QWidget):
         sl.setContentsMargins(12, 8, 12, 12)
         sl.setSpacing(6)
         if n.kind != UTILITY:
-            fo = self._fold("states", "States", False,
+            fo = self._fold("states", "States", True,
                             lambda: ", ".join(s.label or s.name for s in self.node.states) if self.node else "", "node")
             self.states = StatesEditor(self.doc, nid)
             fo.add(self.states)
@@ -1008,7 +1008,8 @@ class NetworkPage(QWidget):
         self._want_checks = False
         nodes = list(net.nodes.values())
         used = sum(1 for a in net.arcs.values() if a.used)
-        ref = len(net.arcs) - used
+        maybe = sum(1 for a in net.arcs.values() if a.maybe)
+        ref = len(net.arcs) - used - maybe
         holders = nodes + list(net.arcs.values()) + list(net.submodels.values()) + [net]
         nsrc = sum(len(h.sources) for h in holders)
         nfig = sum(len(h.attachments) for h in holders)
@@ -1016,6 +1017,7 @@ class NetworkPage(QWidget):
         for n in nodes:
             by_status[n.status or "not set"] = by_status.get(n.status or "not set", 0) + 1
         rows = [("Nodes", f"{len(nodes):,}"), ("Arrows", f"{used:,}" + (f" (+ {ref:,} reference-only)" if ref else "")),
+                ("Maybe connected", f"{maybe:,}"),
                 ("Sections", f"{len(net.submodels):,}"), ("Sources", f"{nsrc:,}"), ("Figures and files", f"{nfig:,}"),
                 ("Evidence", f"{len(net.evidence):,}")]
         rows = rows[:2] + [x for x in rows[2:] if x[1] != "0"]
@@ -1247,6 +1249,108 @@ class MultiPage(QWidget):
 
 # ------------------------------------------------------------------ the inspector
 
+class MaybePage(QWidget):
+    """A tentative link: why somebody thinks so, what the papers say, and what came of it. Never a number."""
+
+    def __init__(self, insp, key):
+        super().__init__()
+        self.insp, self.doc, self.key = insp, insp.doc, tuple(key)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        head = QWidget()
+        hl = QVBoxLayout(head)
+        hl.setContentsMargins(12, 10, 12, 8)
+        self.title = QLabel("")
+        self.title.setProperty("role", "title")
+        self.title.setWordWrap(True)
+        self.title.setTextFormat(Qt.TextFormat.RichText)
+        self.title.linkActivated.connect(lambda i: insp.select_node.emit(self.key[int(i)]))
+        hl.addWidget(self.title)
+        hl.addWidget(row(hint("Maybe connected. It changes no number."), HelpButton("maybe"), None, spacing=3))
+        lay.addWidget(head)
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        lay.addWidget(self.tabs, 1)
+        body = QWidget()
+        bl = QVBoxLayout(body)
+        bl.setContentsMargins(12, 8, 12, 12)
+        bl.setSpacing(8)
+        bl.addWidget(heading("Why"))
+        self.why = TextBox(height=70, placeholder="Why these two may overlap")
+        self.why.committed.connect(self._set_why)
+        bl.addWidget(self.why)
+        bl.addWidget(heading("What the papers say"))
+        self.found = {}
+        for code, text in (("", "Still to check"), ("connected", "Connected"), ("not connected", "Not connected")):
+            b = QRadioButton(text)
+            b.toggled.connect(lambda on, c=code: self._set_found(c) if on else None)
+            self.found[code] = b
+        bl.addWidget(row(*self.found.values(), None, spacing=12))
+        bl.addWidget(heading("Make it an arrow"))
+        self.arrows = [button("", lambda _=False, i=i: self._arrow(i)) for i in (0, 1)]
+        for b in self.arrows:
+            bl.addWidget(row(b, None))
+        bl.addStretch(1)
+        bl.addWidget(row(None, link("Delete", lambda: self.doc.delete(arcs=[self.key]), "Take the band away")))
+        self.tabs.addTab(scrolled(body), "Link")
+        resolver = lambda: self.doc.net.arcs.get(self.key)
+        self.sources = SourcesTab(self.doc, resolver)
+        self.figures = FiguresTab(self.doc, resolver)
+        self.notes = NotesTab(self.doc, resolver, describe=False)
+        self.tabs.addTab(self.sources, "Papers")
+        self.more = more_tabs(self.tabs, [(self.figures, "Figures"), (self.notes, "Notes")])
+        self.refresh_all()
+
+    @property
+    def arc(self):
+        return self.doc.net.arcs.get(self.key)
+
+    def refresh_all(self):
+        a, net = self.arc, self.doc.net
+        if a is None:
+            return
+        names = [net.nodes[i].name for i in self.key]
+        self.title.setText("  –  ".join(f"<a href='{i}' style='color:{T.TEXT}; text-decoration:none'>{html.escape(x)}</a>"
+                                       for i, x in enumerate(names)))
+        self.why.set_text(a.description)
+        for b in self.found.values():
+            b.blockSignals(True)
+        self.found[a.found].setChecked(True)
+        for b in self.found.values():
+            b.blockSignals(False)
+        self.arrows[0].setText(f"{names[0]} → {names[1]}")
+        self.arrows[1].setText(f"{names[1]} → {names[0]}")
+        k = self.sources.count()
+        self.tabs.setTabText(1, f"Papers {k}" if k else "Papers")
+
+    def _set_why(self, text):
+        a = self.arc
+        if a is not None and a.description != text.strip():
+            a.description = text.strip()
+            self.doc.commit("Say why they may be connected", "info", origin=self)
+
+    def _set_found(self, code):
+        a = self.arc
+        if a is not None and a.found != code:
+            a.found = code
+            self.doc.commit("Say what the papers show", "info", origin=self)
+
+    def _arrow(self, i: int):
+        p, c = self.key if i == 0 else self.key[::-1]
+        if self.doc.add_arc(p, c) is not None:
+            self.insp.select_arc.emit((p, c))
+
+    def on_changed(self, kind, origin):
+        if self.arc is None:
+            return
+        if kind in ("info", "all"):
+            for t in (self.sources, self.figures, self.notes):
+                if origin is not t:
+                    t.build()
+        self.refresh_all()
+
+
 class Inspector(QWidget):
     select_node = Signal(str)
     select_arc = Signal(object)
@@ -1284,6 +1388,9 @@ class Inspector(QWidget):
             if self.page.number is not None:
                 self.page.number.rename(new)
             self.page.up.nid = self.page.down.nid = new
+        if isinstance(self.page, MaybePage):
+            self.page.key = tuple(new if i == old else i for i in self.page.key)
+            self.page.refresh_all()
         if isinstance(self.page, ArcPage):
             k = self.page.key
             self.page.key = (new if k[0] == old else k[0], new if k[1] == old else k[1])
@@ -1310,7 +1417,7 @@ class Inspector(QWidget):
         elif total == 1 and nodes:
             self.page = NodePage(self, nodes[0])
         elif total == 1 and arcs:
-            self.page = ArcPage(self, arcs[0])
+            self.page = (MaybePage if net.arcs[arcs[0]].maybe else ArcPage)(self, arcs[0])
         elif total == 1 and subs:
             self.page = SubmodelPage(self, subs[0])
         else:
@@ -1382,6 +1489,8 @@ class Inspector(QWidget):
         net = self.doc.net
         nodes, arcs, subs = self.sel
         gone = any(i not in net.nodes for i in nodes) or any(k not in net.arcs for k in arcs) or any(s not in net.submodels for s in subs)
+        if isinstance(self.page, (ArcPage, MaybePage)) and self.page.key in net.arcs:       # a pale band became an arrow, or the reverse
+            gone = gone or isinstance(self.page, MaybePage) != net.arcs[self.page.key].maybe
         if gone:
             self.show_selection(nodes, arcs, subs, force=True)
             return

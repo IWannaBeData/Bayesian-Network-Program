@@ -222,7 +222,7 @@ class NodeNumber(QWidget):
         self.body.setContentsMargins(0, 0, 0, 0)
         self.body.setSpacing(6)
         self.lay.addWidget(self.box)
-        self.other = Fold("Another way", False, topic="table", summary=lambda: "a table, causes one by one, an equation")
+        self.other = Fold("Another way", False, summary=lambda: "a table, causes one by one, an equation")
         self.other.body.setContentsMargins(0, 0, 0, 4)
         self.defn = DefinitionEditor(doc, nid)
         self.other.add(self.defn)
@@ -238,16 +238,6 @@ class NodeNumber(QWidget):
         self.nid = new
         self.picker.where = ("node", new)
 
-    def form(self) -> str:
-        """What the number is here: "share" (one share of the population), "equation" or "table"."""
-        n = self.node
-        if n.def_type == DEF_EXPR:
-            return "equation"
-        if n.n == 2 and (n.def_type == DEF_EFFECTS or n.def_type == DEF_TABLE
-                         and (not n.parents or not any(F.matters(self.doc.net, n.id, p) for p in n.parents) and not n.param_sources)):
-            return "share"
-        return "table"
-
     def build(self):
         clear_layout(self.body)
         self.edit = self.view = self.match = None
@@ -257,21 +247,25 @@ class NodeNumber(QWidget):
         self.picker.build()
         got = P.selected(net, ("node", self.nid))
         s = got[0] if got else None
-        form = self.form()
-        self.title.setText({"share": "How common it is", "equation": "Its equation", "table": "Its table"}[form])
+        form = P.form(self.doc.net, self.nid)
+        self.title.setText({"share": "How common it is", "equation": "Its equation", "table": "Its table"}.get(form)
+                           or f"How common it is without {net.nodes[n.parents[0]].name}")
+        typed_in = G.is_input(net, n)               # a value somebody types in, such as an age: it needs no table
+        if typed_in:
+            self.title.setText("How common each value is")
         if s is not None and is_retracted(s):
             self.body.addWidget(warn("This paper is RETRACTED."))
         # with a paper selected there is nothing to type and nothing else to pick
         self.other.setVisible(s is None)
-        if form == "share":
-            self._share(n, s)
+        if form in ("share", "without") and not typed_in:
+            self._share(n, s, form == "without")
         elif form == "equation":
             self._equation(n, s)
         elif s is not None:
             self.view = CptView(self.doc, self.nid, False)
             self.view.setFixedHeight(self.view.ideal_height(8) + 14)
             self.body.addWidget(self.view)
-        self._wide_open(s is None and form != "share")
+        self._wide_open(s is None and form in ("table", "equation") and not typed_in)
         if s is not None and _paper_note(s):
             self.body.addWidget(hint(_paper_note(s)))
 
@@ -283,13 +277,13 @@ class NodeNumber(QWidget):
             self.other.set_open(True)
         self._forced = on
 
-    def _share(self, n, s):
+    def _share(self, n, s, without: bool = False):
         net = self.doc.net
         yes = K.outcome(net, n.id)
         tied = n.def_type == DEF_EFFECTS and any(F.matters(net, n.id, p) for p in n.parents)
         base = K.starting_chance(net, n.id) if n.basis != G.NOT_KNOWN else None
         name = n.states[yes].label or n.states[yes].name
-        of = "of the population" + ("" if name.lower() in ("yes", "present", "true", "positive", "1") else f": {name}")
+        of = ("of those without it" if without else "of the population") + ("" if name.lower() in ("yes", "present", "true", "positive", "1") else f": {name}")
         if s is not None and (s.equation or K.kind_of(s.measure) != "chance" or K.share(s)[0] is None):
             self.body.addWidget(big(s.short() or "No number", ""))
             if base is not None:
@@ -299,8 +293,8 @@ class NodeNumber(QWidget):
             v, lo, hi = K.share(s)
             self.body.addWidget(big(pct(v), of, f"95% interval {range_text(lo, hi, pct)}" if lo is not None and hi is not None else ""))
             if tied and base is not None:
-                self.body.addWidget(hint(f"{pct(base)} without any of its causes, so that everybody together comes to {pct(v)}."
-                                         if self._matches(v) is not False else f"{pct(base)} without any of its causes."))
+                self.body.addWidget(hint(f"{pct(base, 2)} without any of its causes, so that everybody together comes to {pct(v)}."
+                                         if self._matches(v) is not False else f"{pct(base, 2)} without any of its causes."))
                 if self._matches(v) is False:
                     now = float(self.doc.marginal(self.nid)[yes])
                     self.match = button("Match the paper", lambda: select_paper(self.doc, ("node", self.nid), s, self),
@@ -325,7 +319,7 @@ class NodeNumber(QWidget):
         self.edit.setToolTip(f"How common {n.name} is in the whole population: 8%, 0.08 or 12/150")
         self.body.addWidget(row(self.edit, QLabel(of), None, spacing=6))
         if tied and base is not None:
-            self.body.addWidget(hint(f"{pct(base)} without any of its causes."))
+            self.body.addWidget(hint(f"{pct(base, 2)} without any of its causes."))
 
     def _matches(self, v):
         """Does the network, with nothing entered, show the paper's share? None when that cannot be told now."""
@@ -343,10 +337,7 @@ class NodeNumber(QWidget):
         net = self.doc.net
         said = n.basis if n.basis != G.NOT_KNOWN else G.GUESS
         try:
-            if any(F.matters(net, n.id, p) for p in n.parents) and n.def_type == DEF_EFFECTS:
-                P.set_share(net, n.id, v)
-            else:
-                K.set_chance(net, n.id, v)
+            P.set_share(net, n.id, v)
         except ModelError as e:
             self.doc.message.emit(str(e))
             QTimer.singleShot(0, self.build)
