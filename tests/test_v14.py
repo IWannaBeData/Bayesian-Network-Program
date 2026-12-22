@@ -323,3 +323,20 @@ def test_long_lists_of_missing_files_become_one_line():
     rep.note("The PDF “x.pdf” was not found.", "pdf-missing")
     out = rep.brief()
     assert out[0].startswith("Row 4") and out[1].startswith("1,200 pictures or files not found") and "x.pdf" in out[2]
+
+
+def test_a_value_typed_into_an_equation_is_no_gap():
+    net = Network("Made up")
+    for x, st in (("age", ("20 to 40", "40 to 60")), ("other", ("yes", "no"))):
+        net.add_node(x, x, states=st).basis = "not known"
+    for s, (lo, hi) in zip(net.nodes["age"].states, ((20.0, 40.0), (40.0, 60.0))):
+        s.lo, s.hi = lo, hi
+    net.add_node("risk", "Risk", states=("yes", "no"))
+    net.add_arc("age", "risk")
+    net.nodes["risk"].def_type, net.nodes["risk"].expression = DEF_EXPR, "logistic(-4 + 0.05*age)"
+    assert G.is_input(net, net.nodes["age"]) and not G.is_input(net, net.nodes["other"])
+    assert [g["name"] for g in G.gaps(net) if g["kind"] == "number"] == ["other"]
+    assert G.standing(net)["risk"] == "unknown"                 # the answer still says that it waits
+    net.add_node("child", "Child", states=("yes", "no"))
+    net.add_arc("age", "child")
+    assert not G.is_input(net, net.nodes["age"])                # something else needs its rate

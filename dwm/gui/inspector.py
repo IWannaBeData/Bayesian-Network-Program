@@ -866,6 +866,7 @@ class SubmodelPage(QWidget):
         net = self.doc.net
         if not self.name.hasFocus():
             self.name.setText(s.name)
+            self.name.setCursorPosition(0)
         self.color.set_color(s.color)
         deep = len(net.nodes_in(self.sid, deep=True))
         subs = len(net.submodel_descendants(self.sid))
@@ -909,6 +910,7 @@ class NetworkPage(QWidget):
         hl.setContentsMargins(12, 10, 12, 8)
         hl.setSpacing(5)
         self.name = QLineEdit(self.doc.net.name)
+        self.name.setCursorPosition(0)          # a long title shows its beginning
         self.name.setProperty("role", "title")
         self.name.editingFinished.connect(self._rename)
         hl.addWidget(self.name)

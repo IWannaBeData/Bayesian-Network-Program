@@ -251,3 +251,66 @@ def test_every_evidence_type_has_its_own_sign_and_the_key_lists_those_in_use(win
     win.view.legend.mousePressEvent(None)
     assert win.view.legend.height() < tall
     win.view.legend.mousePressEvent(None)
+
+
+def test_a_node_with_some_of_its_numbers_missing_is_red_only_while_the_answer_needs_them(win, monkeypatch):
+    from dwm.gui import signs as S
+    chips = []
+    monkeypatch.setattr(S, "paint_chip", lambda p, x, y, text, f, fm, strong: chips.append((text, strong)))
+    n = win.doc.net.nodes["lung_cancer"]
+    n.basis = "not known"
+    for stand, want in (("unknown", ("? not known", True)), ("known", ("?", False))):
+        _signs(win, monkeypatch, {"lung_cancer": stand})
+        chips.clear()
+        win.view.grab()
+        assert want in chips and len(set(chips)) == 1
+
+
+def test_an_answer_that_assumes_a_cause_is_absent_has_a_star_and_says_which(win):
+    from dwm.gui import signs as S
+    net = win.doc.net
+    net.nodes["smoker"].table[:] = 0.5
+    net.nodes["smoker"].basis = "not known"
+    win.doc.commit("x", "structure")
+    assert S.standing(win.doc, "lung_cancer") == "assumes" and S.standing(win.doc, "smoker") == "unknown"
+    win.view.grab()
+    win.view.legend.refresh()
+    assert "assumes" in [k for k, _t in win.view.legend.rows]
+
+
+def test_studies_that_disagree_are_counted_and_marked(win):
+    from dwm.core.model import Source
+    arc = win.doc.net.arcs[("smoker", "lung_cancer")]
+    arc.sources[:] = [Source(citation="Example A", measure="Odds ratio, pooled over all", value="2", ci_low="1.5", ci_high="2.5"),
+                      Source(citation="Example B", measure="Odds ratio, pooled over all", value="6", ci_low="5", ci_high="7")]
+    win.doc.commit("x", "info")
+    ctx = win.scene.ctx
+    assert ctx.disagree(arc) and ctx.count_text(arc) == "2 ≠"
+    arc.sources[1].value, arc.sources[1].ci_low, arc.sources[1].ci_high = "2.1", "1.8", "2.6"
+    win.doc.commit("x", "info")
+    assert not ctx.disagree(arc) and ctx.count_text(arc) == "2"
+
+
+def test_labels_do_not_cover_boxes_or_each_other(win):
+    from dwm.gui.canvas import ArcItem
+    for a in win.doc.net.arcs.values():
+        a.label = "a rather long label for an arrow"
+    win.scene.rebuild()
+    arcs = [i for i in win.scene.items() if isinstance(i, ArcItem) and not i._crowded]
+    boxes = [i.sceneBoundingRect().adjusted(9, 9, -9, -9) for i in win.scene.ctx.items.values()]
+    assert arcs
+    for k, a in enumerate(arcs):
+        assert not any(a._label_rect.intersects(b) for b in boxes)
+        assert not any(a._label_rect.intersects(b._label_rect) for b in arcs[k + 1:])
+
+
+def test_the_whole_network_fits_above_the_key(win):
+    object.__setattr__(win.doc.net.nodes["smoker"], "evidence_type", "Behavior")
+    win.scene.refresh(relayout=True)
+    win.view.fit()
+    QTest.qWait(200)
+    win.view.fit()
+    top = win.view.legend.geometry().top()
+    assert win.view.legend.isVisibleTo(win.view)
+    for it in win.scene.ctx.items.values():
+        assert win.view.mapFromScene(it.sceneBoundingRect()).boundingRect().bottom() <= top

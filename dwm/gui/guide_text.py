@@ -718,6 +718,8 @@ TOPICS = [
      "<li><b>? not known</b>, red dashed border: nobody has given this number yet. No percentage is shown, here or on a node that rests on it.</li>"
      "<li><b>≈ guess</b>, striped bars: the number is a guess, or is worked out from one.</li>"
      "<li>A red dashed arrow with <b>?</b>: the link is there, its strength is not known.</li>"
+     "<li><b>*</b> after a percentage: right if the causes nobody has a rate for are absent. Point at it to see which.</li>"
+     "<li><b>3 ≠</b>: three papers, and they disagree.</li>"
      "<li>Click a node: dark arrows lead to it (it relies on them), light arrows lead on from it. The other arrows fade.</li>"
      "<li>The small picture beside a name is its evidence type.</li></ul>"
      + ex("Made-up numbers. <i>Rain → Late bus → Missed class</i>. Click <i>Late bus</i>: the arrow from Rain turns dark, the one to Missed "

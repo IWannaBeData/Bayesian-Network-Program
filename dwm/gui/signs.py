@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QBrush, QFontMetricsF, QPainter, QPen, QPixmap, QTransform
 from PySide6.QtWidgets import QWidget
 
@@ -53,9 +53,14 @@ def paint_type(p: QPainter, r: QRectF, name: str):
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(T.mix(c, T.PANEL, 0.82))
     p.drawRoundedRect(r, 4, 4)
-    key = (name, c)
+    # drawn about as large as it appears: a big picture shrunk to a few pixels loses its lines
+    at = p.worldTransform().m11() * p.device().devicePixelRatioF()
+    size = next((k for k in (10, 14, 20, 28, 40, 56) if k >= r.width() * at * 0.95), 80)
+    key = (name, c, size)
     if key not in _pixmaps:
-        _pixmaps[key] = T.icon("type " + name, c, 48).pixmap(48, 48)
+        pm = T.icon("type " + name, c, size).pixmap(QSize(size, size), 1.0)
+        pm.setDevicePixelRatio(1.0)
+        _pixmaps[key] = pm
     p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
     pm = _pixmaps[key]
     p.drawPixmap(r.adjusted(2, 2, -2, -2), pm, QRectF(pm.rect()))
@@ -84,8 +89,15 @@ def basis_of(obj) -> str:
     return str(getattr(obj, "basis", "") or "").strip().lower()
 
 
+def basis_in(net, n) -> str:
+    """The same for a node in its network: a value you type into an equation is "input", which is no gap to fill."""
+    from ..core.gaps import is_input
+    b = basis_of(n)
+    return "input" if b == NOT_KNOWN and is_input(net, n) else b
+
+
 def standing(doc, nid: str) -> str:
-    """"known", "guess" or "unknown": what the shown answer of a node rests on."""
+    """"known", "guess", "unknown", or "assumes" (right when a cause nobody has a rate for is absent): what the shown answer of a node rests on."""
     ask = getattr(doc, "standing", None)
     if ask is not None:
         return ask(nid) or "known"
@@ -139,6 +151,7 @@ class Legend(QWidget):
         self.view = view
         self.open = str(settings().value("legend", "1")) != "0"
         self.rows: list = []
+        self._places: list = []
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip("Click to fold or unfold")
         self.setAccessibleName("Key to the signs")
@@ -159,7 +172,7 @@ class Legend(QWidget):
     def in_use(self) -> list:
         """(what is drawn, its words)"""
         ctx = self.view.scene().ctx
-        net, types, unknown, guess = ctx.net, set(), False, False
+        net, types, unknown, guess, assumes, clash = ctx.net, set(), False, False, False, False
         for key in ctx.items:
             n = net.nodes.get(key)
             if n is None:
@@ -167,11 +180,16 @@ class Legend(QWidget):
             t = type_of(n)
             if t:
                 types.add(t)
-            b = basis_of(n)
+            b = basis_in(net, n)
             unknown |= b == NOT_KNOWN
             guess |= b == GUESS
+            assumes |= key not in net.evidence and standing(ctx.doc, key) == "assumes"
+            clash |= ctx.disagree(n)
         for (p, c), a in net.arcs.items():
-            b = basis_of(a) if p in ctx.items and c in ctx.items else ""
+            if p not in ctx.items or c not in ctx.items:
+                continue
+            b = basis_of(a)
+            clash |= ctx.disagree(a)
             unknown |= b == NOT_KNOWN
             guess |= b == GUESS
         rows = [("type", t) for t in TYPES if t in types]
@@ -179,23 +197,46 @@ class Legend(QWidget):
             rows.append(("unknown", "Not known yet"))
         if guess:
             rows.append(("guess", "Guess"))
+        if assumes:
+            rows.append(("assumes", "If unknown causes are absent"))
+        if clash:
+            rows.append(("clash", "Studies disagree"))
         if ctx.trace:
             rows += [("up", "Relies on")] if ctx.trace[0] else []
             rows += [("down", "Leads to")] if ctx.trace[1] else []
         return rows
 
+    def _flow(self, width: float) -> tuple[list, int, int]:
+        """The rows side by side along the bottom, in as many lines as it takes. -> places, width, height"""
+        fm = QFontMetricsF(T.font(8.5))
+        x, y, places, wide = 9.0, 6.0, [], 0.0
+        for _kind, text in self.rows:
+            w = 23 + fm.horizontalAdvance(text) + 14
+            if places and x + w > width:
+                x, y = 9.0, y + 21
+            places.append((x, y, w))
+            x += w
+            wide = max(wide, x)
+        return places, int(wide), int(y + 24)
+
+    def taken(self) -> int:
+        """How much of the bottom of the canvas the key covers."""
+        return self.height() + 14 if self.open and not self.isHidden() else 0
+
     def refresh(self):
         rows = self.in_use()
         vp = self.view.viewport().geometry()
-        fm = QFontMetricsF(T.font(8.5))
-        h = 24 if not self.open else 14 + 19 * len(rows)
-        w = 46 if not self.open else 46 + max([fm.horizontalAdvance(t) for _k, t in rows] or [0])
-        show = bool(rows) and vp.width() > 3 * w and vp.height() > h + 60
-        if rows != self.rows or self.width() != int(w) or self.height() != h:
-            self.rows = rows
-            self.setFixedSize(int(w), h)
+        new = rows != self.rows
+        self.rows = rows
+        places, w, h = self._flow(min(900, vp.width() - 226))       # the overview map has the right corner
+        if not self.open:
+            w, h = 46, 24
+        self._places = places
+        show = bool(rows) and vp.width() > 420 and vp.height() > 3 * h
+        if new or self.width() != w or self.height() != h:
+            self.setFixedSize(max(1, w), h)
             self.update()
-        self.move(vp.left() + 12, vp.bottom() - h - 12)
+        self.move(vp.left() + 12, vp.bottom() - h - 10)
         if show != self.isVisibleTo(self.view):
             self.setVisible(show)
 
@@ -218,7 +259,8 @@ class Legend(QWidget):
             p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Key")
             return
         for i, (kind, text) in enumerate(self.rows):
-            r = QRectF(9, 8 + 19 * i, 17, 17)
+            x, top, wide = self._places[i]
+            r = QRectF(x, top, 17, 17)
             y = r.center().y()
             if kind == "type":
                 paint_type(p, r, text)
@@ -234,6 +276,11 @@ class Legend(QWidget):
                 p.drawRoundedRect(r.adjusted(0.5, 1.5, -0.5, -1.5), 4, 4)
                 p.setPen(T.qc(T.MISSING))
                 p.drawText(r, Qt.AlignmentFlag.AlignCenter, "≈")
+            elif kind in ("assumes", "clash"):
+                p.setFont(T.font(11, True))
+                p.setPen(T.qc(T.TEXT_2 if kind == "assumes" else T.WARN))
+                p.drawText(r.adjusted(0, 4 if kind == "assumes" else 0, 0, 0), Qt.AlignmentFlag.AlignCenter, "*" if kind == "assumes" else "≠")
+                p.setFont(T.font(8.5))
             else:
                 c = trace_color(kind)
                 p.setPen(QPen(c, 2.6 if kind == "up" else 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
@@ -242,7 +289,7 @@ class Legend(QWidget):
                 p.setBrush(c)
                 p.drawPolygon([QPointF(r.right(), y), QPointF(r.right() - 7, y - 4), QPointF(r.right() - 7, y + 4)])
             p.setPen(T.qc(T.TEXT))
-            p.drawText(QRectF(33, r.top(), self.width() - 34, 17), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
+            p.drawText(QRectF(x + 23, r.top(), wide - 23, 17), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
 
 
 def trace_color(kind: str):
