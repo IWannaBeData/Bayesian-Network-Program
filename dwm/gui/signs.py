@@ -108,18 +108,6 @@ def standing(doc, nid: str) -> str:
     return {NOT_KNOWN: "unknown", GUESS: "guess"}.get(basis_of(n), "known")
 
 
-def paint_chip(p: QPainter, x: float, y: float, text: str, font, fm: QFontMetricsF, strong: bool) -> QRectF:
-    """"? not known" is filled, "≈ guess" is only outlined."""
-    r = QRectF(x, y, fm.horizontalAdvance(text) + 13, 16)
-    p.setPen(QPen(T.qc(T.MISSING), 1.2, Qt.PenStyle.SolidLine if strong else Qt.PenStyle.DashLine))
-    p.setBrush(T.qc(T.MISSING if strong else T.PANEL))
-    p.drawRoundedRect(r, 4, 4)
-    p.setFont(font)
-    p.setPen(T.qc(T.PANEL if strong else T.MISSING))
-    p.drawText(r, Qt.AlignmentFlag.AlignCenter, text)
-    return r
-
-
 def trace(net, nid: str) -> tuple[set, set]:
     """(arrows this node relies on, arrows that lead on from it), all the way. An arrow whose number is not known yet
     belongs to it as well; one that is for reference only does not."""
@@ -269,7 +257,8 @@ class Legend(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(QPen(T.qc(T.BORDER), 1))
         p.setBrush(T.qc(T.PANEL, 238))
-        p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 7, 7)
+        k = 2 if T.plain() else 7
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), k, k)
         p.setFont(T.font(8.5))
         if not self.open:
             p.setPen(T.qc(T.TEXT_2))
@@ -282,17 +271,15 @@ class Legend(QWidget):
             if kind == "type":
                 paint_type(p, r, text)
             elif kind == "unknown":
-                p.setPen(QPen(T.qc(T.MISSING), 1.3, Qt.PenStyle.DashLine))
-                p.setBrush(hatch(T.MISSING_SOFT))
-                p.drawRoundedRect(r.adjusted(0.5, 1.5, -0.5, -1.5), 4, 4)
+                p.setFont(T.font(10.5, True))
                 p.setPen(T.qc(T.MISSING))
-                p.drawText(r, Qt.AlignmentFlag.AlignCenter, "?")
+                p.drawText(r, Qt.AlignmentFlag.AlignCenter, "!")
+                p.setFont(T.font(8.5))
             elif kind == "guess":
-                p.setPen(QPen(T.qc(T.MISSING), 1.2, Qt.PenStyle.DashLine))
-                p.setBrush(T.qc(T.PANEL))
-                p.drawRoundedRect(r.adjusted(0.5, 1.5, -0.5, -1.5), 4, 4)
-                p.setPen(T.qc(T.MISSING))
+                p.setFont(T.font(10.5, True))
+                p.setPen(T.qc(T.TEXT_2))
                 p.drawText(r, Qt.AlignmentFlag.AlignCenter, "≈")
+                p.setFont(T.font(8.5))
             elif kind in ("assumes", "clash"):
                 p.setFont(T.font(11, True))
                 p.setPen(T.qc(T.TEXT_2 if kind == "assumes" else T.WARN))

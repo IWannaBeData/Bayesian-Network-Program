@@ -113,7 +113,7 @@ def test_tidy_places_sections_too():
     subs = {s.name: s for s in net.submodels.values()}
     top = [n for n in net.nodes.values() if not n.submodel]
     by = {n.id: n for n in top}
-    assert subs["Road conditions"].y < by["heavy_traffic"].y < by["late_delivery"].y < by["complaint"].y < by["refund"].y
+    assert subs["Road conditions"].x < by["heavy_traffic"].x < by["late_delivery"].x < by["complaint"].x < by["refund"].x
     spots = [(round(n.x), round(n.y)) for n in top] + [(round(s.x), round(s.y)) for s in subs.values()]
     assert len(set(spots)) == len(spots)                              # nothing sits on top of something else
     inside = [n for n in net.nodes.values() if n.submodel == subs["Road conditions"].id]

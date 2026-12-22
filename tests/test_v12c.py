@@ -94,15 +94,19 @@ def test_a_state_no_sample_showed_gets_an_error_and_an_impossible_one_does_not()
     assert res.marginals["b"][2] == 0 and res.se["b"][2] == 0
 
 
-def test_layout_keeps_a_long_arrow_off_the_box_between():
+def test_a_long_arrow_goes_around_the_box_between():
     net = Network("c")
     net.add_node("C")
     net.add_node("A", parents=["C"])
     net.add_node("B", parents=["C", "A"])
     auto_layout(net)
     c, a, b = (net.nodes[i] for i in "CAB")
-    x_on_line = c.x + (b.x - c.x) * (a.y - c.y) / (b.y - c.y)
-    assert abs(x_on_line - a.x) > 60
+    assert c.x < a.x < b.x
+    from dwm.gui import route as RT
+    boxes = {i: (n.x - 89, n.y - 35, n.x + 89, n.y + 35) for i, n in net.nodes.items()}
+    way = RT.plan(boxes, [("C", "A"), ("C", "B"), ("A", "B")])[1]
+    lines = RT._segments(way.points(boxes["C"], boxes["B"]))
+    assert not RT.hits(np.array([boxes["A"]]), lines).any()
     x, y = free_spot(net, c.x, c.y)
     assert all(abs(x - n.x) >= 190 or abs(y - n.y) >= 130 for n in net.nodes.values())
 

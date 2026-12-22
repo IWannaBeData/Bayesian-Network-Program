@@ -13,7 +13,7 @@ _CLASSIC = dict(
     TEXT="#1E2329", TEXT_2="#5A6472", TEXT_3="#737D8B",
     ACCENT="#2B66D9", ACCENT_SOFT="#E7EEFC", ACCENT_DARK="#1F4FB0", ON_ACCENT="#FEFFFF",
     BAR="#5B8DEF", BAR_CALM="#B3BECF", BAR_PRIOR="#9AA4B2", TRACK="#ECEEF2", GRID="#E6E9EE", DOT="#DCE0E6",
-    EVIDENCE="#C8780F", EVIDENCE_SOFT="#FBF0DE", INTERVENE="#7A56CF", INTERVENE_SOFT="#EFEAFB",
+    SET_BAR="#C9790F", EVIDENCE="#C8780F", EVIDENCE_SOFT="#FBF0DE", INTERVENE="#7A56CF", INTERVENE_SOFT="#EFEAFB",
     GOOD="#2A9461", BAD="#CF4436", WARN="#B7791F", WARN_TEXT="#7A4B00",
     UP="#2456C8", UP_SOFT="#E0E9FD", DOWN="#56616E", DOWN_SOFT="#E7EAEE", HOT="#C2411C", COLD="#1D5FA8",
     MISSING="#CC1F48", MISSING_SOFT="#FBDDE4",
@@ -23,12 +23,26 @@ _CLASSIC = dict(
     CHROME_LINE="#DADEE5", TIP="#23272E", TIP_TEXT="#F3F4F6", CODE="#7A3E9D")
 
 THEMES = {
+    # white paper, thin grey lines, one steel blue, yellow only for what you set
+    "plain": ("Plain", dict(
+        BG="#F3F4F5", PANEL="#FFFFFF", CANVAS="#FEFEFE", BORDER="#D9DCE0", BORDER_STRONG="#A3AAB3",
+        TEXT="#1B1D20", TEXT_2="#565C65", TEXT_3="#6C727B",
+        ACCENT="#33659B", ACCENT_SOFT="#E3EBF4", ACCENT_DARK="#274F7B", ON_ACCENT="#FEFFFF",
+        BAR="#5B87B5", BAR_CALM="#BFC7D0", BAR_PRIOR="#99A2AD", TRACK="#EDEFF2", GRID="#E7E9EC", DOT="#EBEDF0",
+        SET_BAR="#E3B93B", EVIDENCE="#8A6508", EVIDENCE_SOFT="#FFF3C4", INTERVENE="#7354A8", INTERVENE_SOFT="#EDE8F6",
+        GOOD="#3C8458", BAD="#BC4B40", WARN="#96690F", WARN_TEXT="#664600",
+        UP="#2A5C94", UP_SOFT="#E4ECF6", DOWN="#59616B", DOWN_SOFT="#EBEDEF", HOT="#BF5236", COLD="#3A6FA8",
+        MISSING="#CB2A35", MISSING_SOFT="#FAE4E5",
+        ARROW="#7A828C", ARROW_REF="#A9AFB8", ARROW_MIXED="#847CA8", ARROW_NONE="#BCC1C8", STACK="#F1F2F4", SECTION="#6A7480",
+        NOTE="#FFFBE8", NOTE_LINE="#E2DBB6", NOTE_TEXT="#4A463A", SHADOW="#1C1F23", ALT="#F9FAFB", ROW_HOVER="#F0F2F4",
+        CHROME="#F6F7F8", CHROME_TEXT="#4B525B", CHROME_WORD="#1D2024", CHROME_HOVER="#E8EBEE", CHROME_ON="#DCE6F1",
+        CHROME_LINE="#D2D6DB", TIP="#2A2E33", TIP_TEXT="#F4F5F6", CODE="#75408F")),
     "lagoon": ("Lagoon", dict(
         BG="#EBF2F2", PANEL="#FFFFFF", CANVAS="#F3F9F8", BORDER="#D2DFDF", BORDER_STRONG="#AFC4C5",
         TEXT="#14303A", TEXT_2="#476168", TEXT_3="#647D84",
         ACCENT="#0E7C86", ACCENT_SOFT="#D8EEEE", ACCENT_DARK="#0A5C64", ON_ACCENT="#FEFFFF",
         BAR="#1BA39C", BAR_CALM="#A5CFCC", BAR_PRIOR="#8FA9AB", TRACK="#E4EDED", GRID="#DFE9E9", DOT="#C9DBDA",
-        EVIDENCE="#B86E00", EVIDENCE_SOFT="#FFEFCB", INTERVENE="#8353C4", INTERVENE_SOFT="#EFE7FA",
+        SET_BAR="#B96F00", EVIDENCE="#B86E00", EVIDENCE_SOFT="#FFEFCB", INTERVENE="#8353C4", INTERVENE_SOFT="#EFE7FA",
         GOOD="#2B8F52", BAD="#CC4537", WARN="#A86E12", WARN_TEXT="#6E4500",
         UP="#2459CC", UP_SOFT="#DFE9FF", DOWN="#52636B", DOWN_SOFT="#E3EAEC", HOT="#C8452B", COLD="#2C62B8",
         MISSING="#CF1F49", MISSING_SOFT="#FFDCE4",
@@ -41,7 +55,7 @@ THEMES = {
         TEXT="#2D1C38", TEXT_2="#63506F", TEXT_3="#7F6C8A",
         ACCENT="#86358F", ACCENT_SOFT="#F3E2F5", ACCENT_DARK="#65256D", ON_ACCENT="#FEFFFF",
         BAR="#B257B8", BAR_CALM="#DDBFE1", BAR_PRIOR="#AD9CB6", TRACK="#F0E9F3", GRID="#ECE4F0", DOT="#DFD2E6",
-        EVIDENCE="#AD6B00", EVIDENCE_SOFT="#FFF0C9", INTERVENE="#18807F", INTERVENE_SOFT="#DCF2F1",
+        SET_BAR="#AE6C00", EVIDENCE="#AD6B00", EVIDENCE_SOFT="#FFF0C9", INTERVENE="#18807F", INTERVENE_SOFT="#DCF2F1",
         GOOD="#2D8D57", BAD="#CB4147", WARN="#A66F14", WARN_TEXT="#6C4600",
         UP="#2C56C4", UP_SOFT="#E1E8FE", DOWN="#625A6B", DOWN_SOFT="#EBE7EE", HOT="#C7432F", COLD="#2A66B5",
         MISSING="#CE1F47", MISSING_SOFT="#FFDDE3",
@@ -54,7 +68,7 @@ THEMES = {
         TEXT="#E8EFF5", TEXT_2="#B2C2D1", TEXT_3="#93A6B8",
         ACCENT="#5CC4DE", ACCENT_SOFT="#24485B", ACCENT_DARK="#8ADAED", ON_ACCENT="#0E1C26",
         BAR="#4DB9D6", BAR_CALM="#3F6277", BAR_PRIOR="#7F93A6", TRACK="#2C3D4F", GRID="#30425A", DOT="#2A3B4C",
-        EVIDENCE="#F5B63F", EVIDENCE_SOFT="#4A3C1D", INTERVENE="#BE9CF2", INTERVENE_SOFT="#3C3358",
+        SET_BAR="#F6B73F", EVIDENCE="#F5B63F", EVIDENCE_SOFT="#4A3C1D", INTERVENE="#BE9CF2", INTERVENE_SOFT="#3C3358",
         GOOD="#5FCB8E", BAD="#F0806F", WARN="#E2AC4B", WARN_TEXT="#F6D695",
         UP="#9DBDFF", UP_SOFT="#2B4070", DOWN="#B9C4CF", DOWN_SOFT="#3A4857", HOT="#FF9A7D", COLD="#8DBBFF",
         MISSING="#FF7C95", MISSING_SOFT="#5E2A3A",
@@ -64,7 +78,7 @@ THEMES = {
         CHROME_LINE="#0B1219", TIP="#E7EEF4", TIP_TEXT="#16222D", CODE="#D0A8F0")),
     "classic": ("Classic", _CLASSIC),
 }
-DEFAULT_THEME = "lagoon"
+DEFAULT_THEME = "plain"
 
 # choices under View > Look: (accent, its pale tint, its dark shade, bar color, quiet bar). "" keeps the theme's own.
 ACCENTS = {
@@ -90,6 +104,11 @@ def dark() -> bool:
     return QColor(PANEL).lightness() < 128
 
 
+def plain() -> bool:
+    """Drawn like a figure on paper: square corners, no shadows."""
+    return THEME == "plain"
+
+
 def use(values: dict) -> None:
     """Take these colors (see tokens())."""
     globals().update(values)
@@ -111,6 +130,15 @@ def set_look(accent: str | None = None, canvas: str | None = None, theme: str | 
         g["SELECT"] = ACCENT
     if canvas in CANVASES and canvas != "default":
         _name, g["CANVAS"], g["DOT"] = CANVASES[canvas]
+
+
+def first_look(st) -> None:
+    """The Plain look is new: everyone starts with it once. `st` is the store of settings (QSettings)."""
+    if str(st.value("look_version", "")) != "2":
+        for key in ("look_accent", "look_canvas"):
+            st.remove(key)
+        st.setValue("look_theme", DEFAULT_THEME)
+        st.setValue("look_version", "2")
 
 
 globals().update(_CLASSIC)

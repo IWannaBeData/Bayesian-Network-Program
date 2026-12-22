@@ -203,7 +203,7 @@ TOPICS = [
             "jumps to any node wherever it lives. Sections can sit inside sections."), "delivery", "Open the Late delivery example"),
 
     ("layout", "Building a network", "Tidy layout",
-     "Arrange nodes automatically, parents above children.",
+     "Arrange nodes automatically, parents to the left of children.",
      "<p><b>Network → Tidy layout</b> places nodes in layers so arrows mostly point downward and cross as little as possible. "
      "With nodes selected it only rearranges those.</p>"
      + ex("Open the Late delivery example and drag a few boxes out of place. Choose <b>Network → Tidy layout</b> (Ctrl+L): "
@@ -715,9 +715,9 @@ TOPICS = [
      "What changed, what is not known, and what relies on what.",
      "<ul><li><b>▲ 12</b> or <b>▼ 3</b> on a node: your last step moved it up 12 or down 3 percentage points. The change runs along "
      "the arrows from the node you set.</li>"
-     "<li><b>? not known</b>, red dashed border: nobody has given this number yet. No percentage is shown, here or on a node that rests on it.</li>"
-     "<li><b>≈ guess</b>, striped bars: the number is a guess, or is worked out from one.</li>"
-     "<li>A red dashed arrow with <b>?</b>: the link is there, its strength is not known.</li>"
+     "<li>A small red <b>!</b> in the corner of a box: a number is not known yet. The bars stay empty, here and on every node that rests on it (gray <b>!</b>).</li>"
+     "<li><b>≈</b>, striped bars: the number is a guess, or is worked out from one.</li>"
+     "<li>A dashed arrow with a red <b>!</b>: the link is there, its strength is not known.</li>"
      "<li><b>*</b> after a percentage: right if the causes nobody has a rate for are absent. Point at it to see which.</li>"
      "<li><b>3 ≠</b>: three papers, and they disagree.</li>"
      "<li>Click a node: dark arrows lead to it (it relies on them), light arrows lead on from it. The other arrows fade.</li>"
@@ -867,7 +867,7 @@ TOPICS = [
     ("bands", "Analysis", "Error in the numbers (95% intervals)",
      "Give numbers an interval and see how uncertain the answers are.",
      "<p>Reported numbers come with uncertainty: a rate of 5% might have a 95% interval of 4% to 6%. You can enter that interval "
-     "on any number. With <b>error bands</b> on, the app redraws every uncertain number from its interval a few hundred times, "
+     "on any number. With <b>error bars</b> on, the app redraws every uncertain number from its interval a few hundred times, "
      "recalculates each time, and shows the range the answers fall in.</p>"
      "<p><b>Typing an interval.</b> In a table cell, type the value and then the interval. All of these are understood: "
      "<code>0.9 (0.8-0.95)</code>, <code>0.9 (0.8 to 0.95)</code>, <code>0.9 [0.8, 0.95]</code>, "
@@ -876,7 +876,7 @@ TOPICS = [
      "The value must lie inside its interval; if it does not, the entry is refused and the cell says why.</p>"
      + ex("In the Late delivery example the baseline chance is 5% (4% to 6%) and the odds ratio for heavy traffic is 3.2 "
           "(2.1 to 4.9). With heavy traffic entered, late delivery reads 12.2% with a band from about 8% to about 19%.")
-     + here("Toggle <b>View → Error bands</b>. Bands appear as a thin line on each bar and in the Watch panel. "
+     + here("They are on from the start; <b>View → Error bars</b> hides them. They appear as a thin line on each bar and in the Watch panel. "
             "To remove an interval, type the value alone, or clear the two small fields.")
      + note("This shows uncertainty in the numbers, which is different from the chance of a state. A 12% chance with a narrow band "
             "is a confident statement about an uncertain event."), "bands", "Show me"),
