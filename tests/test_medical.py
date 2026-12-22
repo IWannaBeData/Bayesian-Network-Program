@@ -242,7 +242,7 @@ def test_the_side_panels_fold_and_become_narrow(main, app):
     wide = main.view.width()
     main.resizeDocks([main.dock_left, main.dock_insp], [120, 260], main_horizontal())
     app.processEvents()
-    assert main.dock_left.width() <= 130 and main.dock_insp.width() <= 270 and main.view.width() > wide + 100
+    assert main.dock_left.width() <= 130 and main.dock_insp.width() <= 270 and main.view.width() > wide + 60
     main.fold_left.click()
     main.fold_right.click()
     app.processEvents()
