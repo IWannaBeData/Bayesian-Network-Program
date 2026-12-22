@@ -1,0 +1,11 @@
+name = "osbayn_proof"
+defaultTargets = ["OSBayN", "check"]
+[[require]]
+name = "mathlib"
+git = "https://github.com/leanprover-community/mathlib4"
+rev = "v4.33.0"
+[[lean_lib]]
+name = "OSBayN"
+[[lean_exe]]
+name = "check"
+root = "Main"
