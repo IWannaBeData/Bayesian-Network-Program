@@ -91,6 +91,9 @@ def repaint_program(was: dict) -> None:
             ic = T.icon_again(a.icon(), was, now)
             if ic is not None:
                 a.setIcon(ic)
+    for w in app.allWidgets():
+        if isinstance(w, GuidePanel):
+            w.look_changed()
 
 
 class Toast(QWidget):
@@ -100,13 +103,11 @@ class Toast(QWidget):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setObjectName("toast")
-        self._tint()
         lay = QHBoxLayout(self)
         lay.setContentsMargins(12, 7, 6, 7)
         lay.setSpacing(8)
-        ic = QLabel()
-        ic.setPixmap(T.icon("info", T.ACCENT_DARK, 16).pixmap(16, 16))
-        lay.addWidget(ic, 0, Qt.AlignmentFlag.AlignTop)
+        self.sign = QLabel()
+        lay.addWidget(self.sign, 0, Qt.AlignmentFlag.AlignVCenter)
         self.label = QLabel()
         self.label.setWordWrap(True)
         self.label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -118,12 +119,14 @@ class Toast(QWidget):
         lay.addWidget(self.fix, 0, Qt.AlignmentFlag.AlignTop)
         close = tool("x", "Dismiss", self.hide, size=14)
         lay.addWidget(close, 0, Qt.AlignmentFlag.AlignTop)
+        self._tint()
         self.hide()
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.hide)
 
     def _tint(self):
+        self.sign.setPixmap(T.icon("info", T.ACCENT_DARK, 16).pixmap(16, 16))
         self.setStyleSheet(f"#toast {{ background: {T.ACCENT_SOFT}; border-bottom: 1px solid {T.mix(T.ACCENT_SOFT, T.ACCENT, 0.25).name()}; }}"
                            f"#toast QLabel {{ color: {T.TEXT}; background: transparent; }}")
 
@@ -333,7 +336,7 @@ class MainWindow(QMainWindow):
         # canvas
         self.scene = CanvasScene(self.doc)
         self.view = CanvasView(self.scene)
-        self.view.hint = "Double-click\nDrag\nClick what you know"
+        self.view.hint = "Double-click to add\nDrag to connect\nDouble-click what you know"
         self.crumb = Breadcrumb(self)
         central = QWidget()
         cl = QVBoxLayout(central)
@@ -689,8 +692,10 @@ class MainWindow(QMainWindow):
             T.set_look(st.value("look_accent", ""), st.value("look_canvas", "default"), st.value("look_theme", T.DEFAULT_THEME))
             repaint_program(was)
         for w in WINDOWS:
+            w.scene.setBackgroundBrush(T.qc(T.CANVAS))
             w.scene.refresh(relayout=True)
             w._results_changed()
+            w.outline.rebuild()
             # parts that were built with the old colors or the old number of decimals are built again
             w.inspector.show_selection(*w.inspector.sel, force=True)
             for child in w.findChildren(QWidget):
@@ -2451,8 +2456,7 @@ class MainWindow(QMainWindow):
                 self.open_path(p)
             return
         if target is None:
-            self.say("Drop files onto a node or an arrow to embed them there. A network file or an Excel workbook dropped on "
-                     "empty canvas is opened.")
+            self.say("Drop files on a node or an arrow. Networks and workbooks open on empty canvas.")
             return
         if target[0] == "node":
             self.go_to_node(target[1])
@@ -2894,7 +2898,7 @@ def run_demo(key: str, origin: MainWindow):
         # the window may be closed before the step is due
         QTimer.singleShot(ms, lambda: None if w._closing or w not in WINDOWS else fn())
     if key == "delivery":
-        later(lambda: w.say("Made-up example. Click a state to say what you know."))
+        later(lambda: w.say("Made-up example. Double-click a state to say what you know."))
     elif key == "backward":
         d.set_evidence("late_delivery", "hard", "yes")
         later(lambda: (w.go_to_node("heavy_traffic"),

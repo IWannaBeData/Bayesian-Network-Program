@@ -344,7 +344,9 @@ class NodePage(QWidget):
         rows = self._change_rows()
         if not rows:
             return ""
-        name, was, now = max(rows, key=lambda r: abs(r[2] - r[1]))
+        # of two states that move alike, the one that says "yes"
+        quiet = {n.label or n.name for n in (self.node.states[i] for i in quiet_states(self.node))}
+        name, was, now = max(rows, key=lambda r: (round(abs(r[2] - r[1]), 9), r[0] not in quiet))
         if was != was or now != now or abs(now - was) < 5e-5:
             return "no change"
         return f"{name} {pct(was)} → {pct(now)}"
@@ -1082,7 +1084,7 @@ class MultiPage(QWidget):
             form.addRow("Status", self.status)
             self.display = QComboBox()
             self.display.addItem("Leave as is", None)
-            for label, v in (("Same as the rest of the network", ""), ("Bars", "bars"), ("Pie", "pie"), ("Name only", "name")):
+            for label, v in (("Default", ""), ("Bars", "bars"), ("Pie", "pie"), ("Name only", "name")):
                 self.display.addItem(label, v)
             self.display.activated.connect(lambda _i: self._set("display", self.display.currentData(), "look"))
             form.addRow("Show as", self.display)

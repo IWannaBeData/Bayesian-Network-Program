@@ -366,10 +366,11 @@ class EffectBars(ChartWidget):
             length = 0.0 if v != v else max(2.0, w * min(1.0, v / top))
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(T.qc(T.BAR_CALM if i == len(self.rows) - 1 else T.BAR))
-            p.drawRoundedRect(QRectF(r.left() + label_w, y + 5, length, 14), 3, 3)
+            if v == v:
+                p.drawRoundedRect(QRectF(r.left() + label_w, y + 5, length, 14), 3, 3)
             p.setPen(T.qc(T.TEXT))
             p.drawText(QRectF(r.left() + label_w + length + 6, y, val_w, 24),
-                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, pct(v))
+                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, pct(v) if v == v else "?")
             self._hit.append((QRectF(r.left(), y, r.width(), 24), i, self.says))
 
 

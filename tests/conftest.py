@@ -1,5 +1,11 @@
 """Shared set-up: choices of appearance are kept per computer, so a test must not inherit them from another."""
+import os
+import tempfile
+
 import pytest
+
+if os.environ.get("PYTEST_XDIST_WORKER"):       # tests that run side by side must not share one settings file
+    os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="osbayn-test-")
 
 
 @pytest.fixture(autouse=True)

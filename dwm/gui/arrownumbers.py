@@ -3,6 +3,8 @@ parent changes that. It opens after an arrow is drawn, from the arrow's page, fr
 nothing moved, and from "Use this number" on a study."""
 from __future__ import annotations
 
+import math
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QGridLayout, QLabel, QRadioButton,
                                QVBoxLayout)
@@ -235,8 +237,15 @@ class ArrowNumbersDialog(QDialog):
 
     def _refresh(self):
         a = self.answers()
+        p = self.doc.net.nodes[self.key[0]]
         if isinstance(a, str):
-            self._say(a, [])
+            base = self._read(self.base, True)[0]
+            half = [(f"{p.name}: {state_text(p, i)}", math.nan) for i in self.edits if self.level is None]
+            if not a and base is not None and half and not self.overall.isChecked():        # the first bar already stands
+                self._say("", half + [(f"{p.name}: {state_text(p, self.absent)}", base)])
+                self.ok.setEnabled(False)
+            else:
+                self._say(a, [])
             return
         kind, base, got, overall = a
         net = self.doc.net
@@ -266,7 +275,7 @@ class ArrowNumbersDialog(QDialog):
         self.preview.setText(text)
         self.preview.setVisible(bool(text) and not bars)
         self.bars.set_rows(bars, text)
-        self.bars.setVisible(bool(bars) or not text)
+        self.bars.setVisible(bool(bars))
         self.ok.setEnabled(bool(bars))
 
     # ---- doing it

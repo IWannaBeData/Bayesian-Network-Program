@@ -58,6 +58,13 @@ class GuidePanel(QWidget):
         self.current = ""
         self.show_index()
 
+    def look_changed(self):
+        """Write the open page again in the colors in use now, at the same place."""
+        at = self.view.verticalScrollBar().value()
+        self.view.document().setDefaultStyleSheet(_css())
+        self.show_topic(self.current) if self.current else self.show_index()
+        self.view.verticalScrollBar().setValue(at)
+
     # ---- pages
     def show_index(self):
         q = self.search.text().strip().lower()
@@ -99,7 +106,10 @@ class GuidePanel(QWidget):
                          "<span class='sum'> &nbsp;opens an example in a new window, your work is not touched</span></p>")
         if nxt:
             parts.append(f"<p class='crumb' style='margin-top:18px'>Next: <a href='topic:{nxt[0]}'>{html.escape(nxt[2])}</a></p>")
-        self.view.setHtml("<body>" + "".join(parts) + "</body>")
+        page = "".join(parts)
+        for written, token in (("#EEF3FD", T.ACCENT_SOFT), ("#F1F3F6", T.TRACK), ("#FBF0DE", T.EVIDENCE_SOFT)):
+            page = page.replace(f'bgcolor="{written}"', f'bgcolor="{token}"')
+        self.view.setHtml("<body>" + page + "</body>")
         self.view.verticalScrollBar().setValue(0)
 
     def _clicked(self, url: QUrl):

@@ -659,7 +659,7 @@ class ImpactPanel(Panel):
         t = net.nodes[nid]
         obs = {k: v for k, v in net.evidence.items() if k != nid}
         if not obs:
-            self.reading.setText("No evidence yet. Click a state on a node.")
+            self.reading.setText("No evidence yet. Double-click a state on a node.")
             return
         try:
             res = A.evidence_impact(net, nid, st)

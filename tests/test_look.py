@@ -1,0 +1,169 @@
+"""The look: themes, the marks that say what an edit changed, and the movement that goes with them."""
+import math
+import os
+import sys
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+QtWidgets = pytest.importorskip("PySide6.QtWidgets")
+from PySide6.QtCore import QSettings                        # noqa: E402
+from PySide6.QtGui import QColor                            # noqa: E402
+from PySide6.QtTest import QTest                            # noqa: E402
+from PySide6.QtWidgets import QApplication                  # noqa: E402
+
+from dwm import examples                                    # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def gui(tmp_path_factory):
+    home = tmp_path_factory.mktemp("appdata")
+    os.environ["APPDATA"] = str(home)
+    QSettings.setDefaultFormat(QSettings.Format.IniFormat)
+    QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(home))
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+    from dwm.gui import theme
+    theme.apply(app)
+    yield app
+
+
+@pytest.fixture
+def win(gui):
+    from dwm.gui.mainwindow import MainWindow
+    w = MainWindow()
+    w.resize(1400, 900)
+    w.show()
+    w.open_example("asia")
+    QTest.qWait(80)
+    errors = []
+    old = sys.excepthook
+    sys.excepthook = lambda k, v, tb: errors.append(repr(v))
+    yield w
+    sys.excepthook = old
+    w.doc.dirty = False
+    w.close()
+    assert not errors, errors[0]
+
+
+def light(c: str) -> float:
+    q = QColor(c)
+    f = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in (q.redF(), q.greenF(), q.blueF())]
+    return 0.2126 * f[0] + 0.7152 * f[1] + 0.0722 * f[2]
+
+
+def contrast(a: str, b: str) -> float:
+    x, y = sorted((light(a), light(b)), reverse=True)
+    return (x + 0.05) / (y + 0.05)
+
+
+def test_every_theme_is_complete_and_readable(gui):
+    from dwm.gui import theme as T
+    names = set(T.THEMES["classic"][1])
+    for key, (label, c) in ((k, v[:2]) for k, v in T.THEMES.items()):
+        T.set_look("", "default", key)
+        c = T.tokens()
+        assert set(c) == names, key
+        for ink, paper, least in (("TEXT", "PANEL", 7), ("TEXT", "BG", 7), ("TEXT_2", "PANEL", 4.5), ("TEXT_2", "BG", 4.5),
+                                  ("ACCENT", "PANEL", 4), ("ON_ACCENT", "ACCENT", 4), ("CHROME_TEXT", "CHROME", 4.5),
+                                  ("UP", "UP_SOFT", 3.9), ("DOWN", "DOWN_SOFT", 3.9), ("EVIDENCE", "PANEL", 3)):
+            assert contrast(c[ink], c[paper]) >= least, (key, ink, paper, round(contrast(c[ink], c[paper]), 2))
+
+
+def test_a_theme_can_be_changed_while_the_program_runs(win):
+    from dwm.gui import theme as T
+    win.show_guide("arrows")
+    for key in ("night", "orchid", "classic", "lagoon"):
+        win.set_look("look_theme", key)
+        QTest.qWait(20)
+        assert T.THEME == key
+        img = win.view.viewport().grab().toImage()
+        assert QColor(img.pixel(3, img.height() - 4)).name().lower() == T.CANVAS.lower()
+        assert T.TEXT.lower() in win.guide.view.document().defaultStyleSheet().lower()
+
+
+def test_marks_say_which_nodes_changed_and_by_how_much(win):
+    before = {i: v.copy() for i, v in win.doc.results.marginals.items()}
+    win.doc.set_evidence("xray", "hard", win.doc.net.nodes["xray"].states[0].name)
+    marks = win.scene.changes.by_node
+    now = win.doc.results.marginals
+    assert set(marks) == {i for i in before if abs(now[i] - before[i]).max() >= 0.0005}
+    c = marks["lung_cancer"]
+    assert c.up and c.delta == pytest.approx(now["lung_cancer"][0] - before["lung_cancer"][0]) and c.text() == "▲ 43"
+    assert marks["xray"].origin and marks["xray"].hops == 0 and marks["tb_or_cancer"].hops == 1 and c.hops == 2
+    win.doc.set_evidence("xray", None)
+    assert marks is not win.scene.changes.by_node and not win.scene.changes.by_node["lung_cancer"].up      # and back again
+
+
+def test_nothing_changed_means_no_marks(win):
+    win.doc.set_evidence("xray", "hard", win.doc.net.nodes["xray"].states[0].name)
+    n = win.doc.net.nodes["smoker"]
+    n.x += 40
+    win.doc.commit("Move", "layout")
+    marks = dict(win.scene.changes.by_node)
+    assert marks                                            # still what the last finding did
+    win.open_example("asia")
+    QTest.qWait(50)
+    from dwm.gui import mainwindow as MW
+    assert not MW.WINDOWS[-1].scene.changes.by_node
+
+
+def test_movement_ends_at_the_exact_answer_and_never_holds_the_numbers_back(win):
+    from dwm.gui.document import settings
+    settings().setValue("motion", "on")
+    ch, t = win.scene.changes, [0.0]
+    ch.now = lambda: t[0]
+    old = float(win.doc.results.marginals["lung_cancer"][0])
+    win.doc.set_evidence("xray", "hard", win.doc.net.nodes["xray"].states[0].name)
+    new = float(win.doc.results.marginals["lung_cancer"][0])
+    assert ch.running() and ch.shown("lung_cancer", 0, new) == pytest.approx(old)
+    seen = []
+    while t[0] < ch.end:
+        seen.append(ch.shown("lung_cancer", 0, new))
+        t[0] += 16
+    assert seen == sorted(seen) and ch.end < 2500
+    ch._tick()
+    assert not ch.running() and ch.shown("lung_cancer", 0, new) == new and ch.glow("lung_cancer") == 0
+
+
+def test_reduced_motion_keeps_the_marks_and_drops_the_movement(win, monkeypatch):
+    from dwm.gui import motion
+    from dwm.gui.document import settings
+    monkeypatch.setattr(motion, "windows_animations", lambda: False)
+    win.doc.set_evidence("xray", "hard", win.doc.net.nodes["xray"].states[0].name)
+    assert win.scene.changes.by_node and not win.scene.changes.running()
+    settings().setValue("motion", "on")
+    win.doc.set_evidence("xray", None)
+    assert win.scene.changes.running()
+
+
+def test_sampling_noise_is_not_a_change():
+    from dwm.gui.motion import compare
+    import numpy as np
+    net = examples.by_key("asia")
+    a, b = {"smoker": np.array([0.500, 0.500])}, {"smoker": np.array([0.506, 0.494])}
+    se = {"smoker": np.array([0.003, 0.003])}
+    assert "smoker" in compare(net, a, b) and not compare(net, a, b, se, se)
+    rare = compare(net, {"smoker": np.array([1e-6, 1 - 1e-6])}, {"smoker": np.array([1e-5, 1 - 1e-5])})
+    assert rare["smoker"].text() == "▲ ×10"
+
+
+def test_a_picture_for_a_page_is_light_and_has_no_marks(win, tmp_path):
+    from PySide6.QtGui import QImage
+    from dwm.gui import theme as T
+    win.set_look("look_theme", "night")
+    win.view.export_image(str(tmp_path / "a.png"))
+    was = T.tokens()
+    win.doc.set_evidence("xray", "hard", win.doc.net.nodes["xray"].states[0].name)
+    win.view.export_image(str(tmp_path / "b.png"))
+    assert T.tokens() == was and QColor(QImage(str(tmp_path / "b.png")).pixel(2, 2)).lightness() > 240
+
+
+def test_effect_bars_and_strength_words(gui):
+    from dwm.gui.charts import EffectBars, StrengthMeter
+    b = EffectBars()
+    b.set_rows([("A: yes", math.nan), ("A: no", 0.1)], "waiting")
+    b.resize(300, b.height())
+    assert b.grab().width() > 0
+    b.set_rows([], "")
+    b.grab()
+    assert [StrengthMeter(v, 1).word for v in (0.01, 0.05, 0.2, 0.5, 0.9)] == ["very weak", "weak", "moderate", "strong", "very strong"]
