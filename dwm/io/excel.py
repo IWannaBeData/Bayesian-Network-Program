@@ -459,6 +459,18 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
                         name = f"{root} ({k + 1}){ext}"
                     written[(base.lower(), a.blob)] = name
                     to_write.append((name, net.blobs[a.blob]))
+            elif a.member and not os.path.isfile(a.path):
+                name, embed = a.name, "no"
+            elif a.member:                      # a picture inside a workbook gets a file of its own
+                base = a.member.rsplit("/", 1)[-1]
+                name = written.get((a.path, a.member))
+                if name is None:
+                    k = used_names.get(base.lower(), 0)
+                    used_names[base.lower()] = k + 1
+                    root, ext = os.path.splitext(base)
+                    name = f"{root} ({k + 1}){ext}" if k else base
+                    written[(a.path, a.member)] = name
+                    to_write.append((name, TB.xlsx_member(a.path, a.member)))
             elif a.path:
                 name, embed = a.path, "no"
             else:
@@ -681,6 +693,12 @@ def workbook_kind(path: str) -> str:
     (Condition A, Condition B, measure, value), the layout the Evidence Library reads. "table": anything else,
     for example one row per case. "" when the file cannot be read."""
     try:
+        if os.path.splitext(path)[1].lower() in (".xlsx", ".xlsm"):     # a library can be very large: its headings say what it is
+            names = TB.xlsx_sheets(path)
+            if not any(_norm(n) in SHEET_NAMES["nodes"] for n in names):
+                for n in names:
+                    if _norm(n) in SHEET_NAMES["connections"] and _is_evidence_header(TB.xlsx_first_row(path, n)):
+                        return "evidence"
         sheets = _read_all(path, keep=True)
     except Exception:       # noqa: BLE001
         return ""
@@ -733,6 +751,8 @@ def _find_sheets(all_sheets: dict):
             found[role] = (header, rows)
         else:
             rest.append(name)
+    if "nodes" not in found and _is_evidence_header(found.get("connections", ([],))[0]):
+        return found, rest                  # a library of reported associations: its other sheets are not nodes
     for name in list(rest):                 # sheets with other names: go by their columns
         header, rows = all_sheets[name]
         if _norm(name) in ("read me", "readme", "instructions", "notes"):
@@ -893,6 +913,9 @@ def load(path: str) -> Network:
     if "connections" in found:
         t = _Table(*found["connections"], CONN_COLS + QUICK_COLS + SOURCE_FIELDS)
         if not (t.has("from") and t.has("to")):
+            if _is_evidence_header(found["connections"][0]):
+                raise ModelError("This is a library of reported associations (Condition A, Condition B), not a network. "
+                                 "Open it with File > Open, or with Data > Evidence Library.")
             raise ModelError("The Connections sheet needs two columns, From and To, with the names of the two nodes of each arrow.")
         evidence_table = "nodes" not in found and not t.has("used") and _is_evidence_header(found["connections"][0])
         if evidence_table:

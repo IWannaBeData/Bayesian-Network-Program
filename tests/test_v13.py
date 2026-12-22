@@ -417,16 +417,9 @@ def test_time_steps_leave_quoted_states_alone():
 # ------------------------------------------------------------------ Excel
 
 def book(tmp_path, **sheets):
-    from openpyxl import Workbook
-    from dwm.io import excel
-    wb = Workbook()
-    wb.remove(wb.active)
-    for name, rows in sheets.items():
-        ws = wb.create_sheet(name.replace("_", " "))
-        for r in rows:
-            ws.append(r)
+    from dwm.io import excel, tabular
     path = str(tmp_path / "book.xlsx")
-    wb.save(path)
+    tabular.write_xlsx(path, [{"name": name.replace("_", " "), "rows": [list(r) for r in rows]} for name, rows in sheets.items()])
     net = excel.load(path)
     return net, " ".join(net.import_report.lines())
 
@@ -502,14 +495,21 @@ def test_a_decimal_comma_is_not_a_thousand():
 
 
 def test_an_error_cell_is_an_empty_cell(tmp_path):
-    from openpyxl import Workbook
+    import re
+    import zipfile
     from dwm.io import tabular
-    wb = Workbook()
-    wb.active.append(["a", "b"])
-    wb.active.append(["#N/A", 1])
-    assert wb.active["A2"].data_type == "e"
-    wb.save(tmp_path / "e.xlsx")
-    assert tabular.read_xlsx(str(tmp_path / "e.xlsx"))[1] == ["", "1"]
+    path, made = str(tmp_path / "e.xlsx"), str(tmp_path / "made.xlsx")
+    tabular.write_xlsx(made, [{"name": "s", "rows": [["a", "b"], ["PUT THE ERROR HERE", 1]]}])
+    with zipfile.ZipFile(made) as src, zipfile.ZipFile(path, "w") as out:
+        changed = 0
+        for name in src.namelist():
+            text = src.read(name)
+            if name == "xl/worksheets/sheet1.xml":
+                new, changed = re.subn(rb'<c r="A2".*?</c>', b'<c r="A2" t="e"><v>#N/A</v></c>', text, flags=re.S)
+                text = new
+            out.writestr(name, text)
+    assert changed == 1                         # an error cell the way Excel stores it
+    assert tabular.read_xlsx(path)[1] == ["", "1"]
 
 
 # ------------------------------------------------------------------ ranking

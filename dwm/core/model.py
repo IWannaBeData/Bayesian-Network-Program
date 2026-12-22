@@ -237,6 +237,7 @@ class Attachment:
     mime: str = ""
     blob: str = ""        # key into Network.blobs (sha1) when embedded
     path: str = ""        # path on disk when linked, not embedded
+    member: str = ""      # the linked file is a picture inside the workbook at `path`: its name there
     caption: str = ""
     source: str = ""      # Source.uid it belongs to, optional
 
@@ -1796,9 +1797,16 @@ class Network(Info):
         return keys
 
     def tag_color(self, tag: str) -> str:
-        if tag not in self.tag_colors:
-            self.tag_colors[tag] = DEFAULT_TAG_COLORS[len(self.tag_colors) % len(DEFAULT_TAG_COLORS)]
-        return self.tag_colors[tag]
+        """The color of a tag. Asking changes nothing (the canvas asks while it draws); a new tag gets the next
+        free color, and color_tags writes that down when the change is recorded."""
+        return self.tag_colors.get(tag) or DEFAULT_TAG_COLORS[len(self.tag_colors) % len(DEFAULT_TAG_COLORS)]
+
+    def color_tags(self):
+        """Give every tag in use that has no color yet one of its own."""
+        for h in (*self.nodes.values(), *self.arcs.values(), *self.submodels.values(), self):
+            for t in h.tags:
+                if t not in self.tag_colors:
+                    self.tag_colors[t] = self.tag_color(t)
 
     def all_tags(self) -> list[str]:
         tags = dict.fromkeys(self.tag_colors)

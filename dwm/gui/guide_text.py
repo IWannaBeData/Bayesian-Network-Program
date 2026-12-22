@@ -641,16 +641,18 @@ TOPICS = [
      "<p>If you keep extracted findings in a spreadsheet, one row per reported association with the columns "
      "<i>Condition A</i> and <i>Condition B</i>, you can load it and use the rows directly.</p>"
      "<ul><li><b>Attach a row</b> to a node or arrow as a source. All of its columns come along: measure, value, interval, population, "
-     "excerpt, location.</li>"
-     "<li><b>Build a draft web</b>: create a node for each condition and a reference-only arrow for each association, already carrying "
+     "quote, location, journal, the picture on the row and the paper's PDF. A column the program does not know is kept under its own "
+     "name. Pictures and PDFs stay where they are, so keep the spreadsheet and the PDF folder.</li>"
+     "<li><b>Choose what you need</b>: type a condition above the table to see only its rows.</li>"
+     "<li><b>Build a web from the rows shown</b>: create a node for each condition and a reference-only arrow for each association, already carrying "
      "its sources. Nothing is calculated from them until you decide how each node should be defined.</li>"
      "<li><b>Link PDFs</b>: point to your PDF folder and each source links to its paper by Paper ID.</li></ul>"
      + ex("Say one row of the sheet reads: Condition A <i>Heavy traffic</i>, Condition B <i>Late delivery</i>, measure OR, value 2.4, "
-          "interval 1.9 to 3.0 (made-up numbers). <b>Build a draft web</b> makes the nodes <i>Heavy traffic</i> and <i>Late delivery</i> "
+          "interval 1.9 to 3.0 (made-up numbers). <b>Build a web from the rows shown</b> makes the nodes <i>Heavy traffic</i> and <i>Late delivery</i> "
           "and a dashed, reference-only arrow between them that carries the row as its source. The OR stays 2.4 exactly as reported. "
           "To use it in the calculation, switch the arrow on and define Late delivery with <i>Risk factors</i>.")
-     + here("<b>Data → Evidence Library…</b> Open the spreadsheet saved as .xlsx or .csv. Dropping such a workbook on the window "
-            "builds the whole draft web in one step. Reported measures are stored exactly as they appear in the sheet; nothing is "
+     + here("<b>Data → Evidence Library…</b> Open the spreadsheet saved as .xlsx or .csv. You can also drop such a workbook on "
+            "the window: a small one becomes a web at once, and a large one (more than 400 conditions) opens as a table to choose from. Reported measures are stored exactly as they appear in the sheet; nothing is "
             "converted. When the sheet has ICD-10 code columns, new nodes can be sorted into sections by chapter."), "", ""),
 
     ("nodelib", "Embedding information", "Saved nodes",

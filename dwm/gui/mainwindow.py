@@ -28,11 +28,11 @@ from .arrownumbers import asks_when_drawn, open_arrow_numbers, usable
 from .canvas import ArcItem, BoxItem, CanvasScene, CanvasView, NoteItem
 from .datatools import BatchDialog, GenerateDialog, MpeDialog, TestDialog, UpdateDialog
 from .document import CLIP_MIME, Document, app_data_dir, recent_files, settings
-from .evlib import EvidenceLibraryWindow
+from .evlib import EvidenceLibraryWindow, Library
 from .extras import ReportDialog, add_test_dialog
 from ..core.merge import extract_network, merge_network
 from .guide import GuidePanel
-from .infotabs import SOURCE_MIME
+from .infotabs import SOURCE_MIME, file_sources
 from .links import ManyParentsDialog, TwoWayDialog, wants_guard
 from .timeview import TimeDialog, add_later_copy, toggle_changes
 from ..core import timesteps as TS
@@ -2125,6 +2125,8 @@ class MainWindow(QMainWindow):
         QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             other = self._load_any(path)
+            if isinstance(other, Library):
+                raise ModelError("It is a library of reported associations. Use Data > Evidence Library to choose the rows you want.")
             if other is None:
                 raise ModelError("It is a table, but there is no network in it: no Nodes sheet and no From and To columns.")
             if other.nodes and all(n.x == 0 and n.y == 0 for n in other.nodes.values()):
@@ -2436,14 +2438,7 @@ class MainWindow(QMainWindow):
                 holder = net.nodes.get(target[1]) if target[0] == "node" else net.arcs.get(tuple(target[1]))
                 if holder is None:
                     return
-                rows = json.loads(bytes(md.data(SOURCE_MIME)).decode("utf-8"))
-                added = 0
-                for d in rows:
-                    d.pop("uid", None)
-                    s = Source.from_dict(d)
-                    if not (s.row_id and any(x.row_id == s.row_id for x in holder.sources)):
-                        holder.sources.append(s)
-                        added += 1
+                added = file_sources(holder, json.loads(bytes(md.data(SOURCE_MIME)).decode("utf-8")))
                 self.doc.commit("Attach sources", "info")
                 self.say(f"Attached {added} source{'s' if added != 1 else ''}.")
             return
@@ -2540,6 +2535,9 @@ class MainWindow(QMainWindow):
                  "If its rows are cases, one row per person or event, use it from the Data menu instead: "
                  "Update from new data, Test against cases, or Score a file of cases.")
             return None
+        if not isinstance(net, Network):            # a library too big for one web: choose from it first
+            self.evidence_library(net)
+            return self
         native = path.lower().endswith(".dwm")
         w = self.open_network(net, path if native else None)
         if native:
@@ -2569,12 +2567,15 @@ class MainWindow(QMainWindow):
             w.say(f"Opened {name}: {report.summary()}. {keep}")
         return w
 
-    def _net_from_evidence(self, path: str) -> Network:
+    def _net_from_evidence(self, path: str):
         """A table of reported associations (Condition A, Condition B, measure, value) as a web: a node per condition
-        and an arrow for reference per pair, each row filed as a study on its arrow."""
-        from .evlib import Library, build_draft
+        and an arrow for reference per pair, each row filed as a study on its arrow. A table that names more
+        conditions than fit in one web comes back as the Library itself."""
+        from .evlib import WEB_LIMIT, Library, build_draft
         lib = Library()
         lib.load(path)
+        if len(lib.conditions(lib.rows)) > WEB_LIMIT:
+            return lib
         net = Network(os.path.splitext(os.path.basename(path))[0])
         counts = build_draft(net, lib, lib.rows)
         report = XL.Report()
@@ -2798,9 +2799,11 @@ class MainWindow(QMainWindow):
         ev.accept()
 
     # ------------------------------------------------------------------ other windows
-    def evidence_library(self):
+    def evidence_library(self, lib=None):
         if self._evlib is None:
-            self._evlib = EvidenceLibraryWindow(self, self)
+            self._evlib = EvidenceLibraryWindow(self, self, lib if isinstance(lib, Library) else None)
+        elif isinstance(lib, Library):
+            self._evlib.use(lib)
         self._evlib.show()
         self._evlib.raise_()
 
