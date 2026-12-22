@@ -622,9 +622,10 @@ class Card(QFrame):
 
 
 class ElidedLabel(QLabel):
-    def __init__(self, text: str = "", parent=None):
+    def __init__(self, text: str = "", parent=None, pad: int = 2):
         super().__init__(parent)
         self._full = text
+        self._pad = pad             # width its style takes from the text
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.setText(text)
 
@@ -638,5 +639,5 @@ class ElidedLabel(QLabel):
 
     def _elide(self):
         fm = QFontMetrics(self.font())
-        super().setText(fm.elidedText(self._full, Qt.TextElideMode.ElideRight, max(10, self.width() - 2)))
+        super().setText(fm.elidedText(self._full, Qt.TextElideMode.ElideRight, max(10, self.width() - self._pad)))
         self.setToolTip(self._full)

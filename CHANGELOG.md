@@ -20,6 +20,9 @@ Studies
   every detail.
 - The PDF column of a workbook links to the paper and copies nothing. Pictures adding up to more than 200 MB are linked
   as well. A file that was moved can be pointed at again, and the others in its folder are found with it.
+- A library of thousands of reported associations opens as a table to choose from, whatever other sheets the workbook has:
+  type a condition, then build a web from those rows. Quotes, journal, citations, the picture on the row, the PDF and
+  every other column come along.
 - Columns of the Sources sheet that the program does not know are kept as fields of your own; they used to be dropped.
 
 Fixed
@@ -34,6 +37,8 @@ Fixed
 - Two files with the same name in different folders are both kept when a workbook is read, and a comma in a file name
   no longer splits it in two.
 - A file saved by a newer version of the program says so when it is opened.
+- Undo takes the color of a new tag back together with the tag.
+- A long measure no longer hides the name of the study in the list.
 - Automatic layout follows reference arrows and puts separate groups side by side instead of in one long strip.
 - Edits in networks with thousands of arrows are about four times faster, and large workbooks open about twice as fast.
 

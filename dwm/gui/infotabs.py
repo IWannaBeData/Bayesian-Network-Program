@@ -9,6 +9,7 @@ import json
 import os
 import re
 import tempfile
+import zipfile
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QMimeData, QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QCursor, QDesktopServices, QGuiApplication, QIcon, QImage, QKeySequence, QPainter, QPixmap
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QComplet
 from ..core import ranking as RK
 from ..core.model import MEASURES, SETTINGS, STATUSES, Arc, Attachment, ModelError, Source, file_type, new_uid
 from ..core import flow as F
+from ..io.tabular import xlsx_member
 from . import theme as T
 from .arrownumbers import usable, use_study
 from .rankdialog import RankDialog, summary
@@ -100,6 +102,11 @@ def attachment_bytes(net, att: Attachment, network_path: str | None = "") -> byt
     if att.blob and att.blob in net.blobs:
         return net.blobs[att.blob]
     full = att.find(network_path or "")
+    if full and att.member:
+        try:
+            return xlsx_member(full, att.member)
+        except (OSError, KeyError, ValueError, zipfile.BadZipFile):
+            return None
     if full:
         try:
             with open(full, "rb") as f:
@@ -161,6 +168,24 @@ def source_files(holder, src: Source) -> list[Attachment]:
     return [a for a in holder.attachments if a.source == src.uid or a.uid in src.figures]
 
 
+def file_sources(holder, dicts) -> int:
+    """File studies given as plain data (see SOURCE_MIME), with the pictures and PDFs they bring under "files".
+    A row that is there already is left alone. Returns how many were added."""
+    n = 0
+    for d in dicts:
+        s = Source.from_dict({k: v for k, v in d.items() if k not in ("uid", "figures")})
+        if s.row_id and any(x.row_id == s.row_id for x in holder.sources):
+            continue
+        for f in d.get("files", ()):
+            a = Attachment.from_dict({k: v for k, v in f.items() if k != "uid"})
+            a.source = s.uid
+            s.figures.append(a.uid)
+            holder.attachments.append(a)
+        holder.sources.append(s)
+        n += 1
+    return n
+
+
 def clipboard_files():
     """What the clipboard holds that can be attached: ("paths", [..]), ("image", QImage) or None."""
     md = QGuiApplication.clipboard().mimeData()
@@ -193,7 +218,7 @@ def show_attachment(doc, a: Attachment, parent=None):
         info(parent, "This file is a program", f"{a.name} is a program or a script, and the network does not start those. "
              "Save a copy if you need it (right-click the file).")
         return
-    if a.linked and not a.is_image:                 # a long PDF need not be read here first
+    if a.linked and not a.is_image and not a.member:                 # a long PDF need not be read here first
         QDesktopServices.openUrl(QUrl.fromLocalFile(a.find(doc.path or "")))
         return
     data = attachment_bytes(doc.net, a, doc.path)
@@ -205,7 +230,7 @@ def show_attachment(doc, a: Attachment, parent=None):
         if pm.loadFromData(data):
             run_dialog(ImageViewer(pm, a.name, a.caption, parent))
             return
-    if a.linked:
+    if a.linked and not a.member:
         QDesktopServices.openUrl(QUrl.fromLocalFile(a.find(doc.path or "")))
         return
     d = os.path.join(tempfile.gettempdir(), "OpenSourceBayesianNetwork")
@@ -220,17 +245,21 @@ PROGRAMS = (".exe", ".com", ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse
             ".lnk", ".url", ".hta", ".cpl", ".jar", ".reg", ".sh", ".py", ".pyw", ".appref-ms")
 
 
+def _leaf(path: str) -> str:
+    return re.split(r"[\\/]", path)[-1]
+
+
 def find_file(doc, a: Attachment, parent=None) -> bool:
     """A linked file is not where it was. Ask where it is now; other missing files found in the same folder
     are put right too. Returns whether the file is there."""
-    box = QMessageBox(QMessageBox.Icon.Information, "File not found", f"{a.name} is not where it was.", parent=parent)
+    box = QMessageBox(QMessageBox.Icon.Information, "File not found", f"{_leaf(a.path)} is not where it was.", parent=parent)
     box.setInformativeText(f"The network keeps where this file is, not a copy of it:\n{a.path}")
     b = box.addButton("Find it…", QMessageBox.ButtonRole.AcceptRole)
     box.addButton(QMessageBox.StandardButton.Cancel)
     run_dialog(box)
     if box.clickedButton() is not b:
         return False
-    path, _ = QFileDialog.getOpenFileName(parent, f"Find {a.name}", "", "PDF files (*.pdf);;All files (*)" if a.is_pdf else "All files (*)")
+    path, _ = QFileDialog.getOpenFileName(parent, f"Find {_leaf(a.path)}", "", "PDF files (*.pdf);;All files (*)" if a.is_pdf else "All files (*)")
     if not path:
         return False
     return relink(doc, a, path) > 0
@@ -245,7 +274,7 @@ def relink(doc, a: Attachment, path: str) -> int:
         for o in h.attachments:
             if o is a or not o.linked or o.find(doc.path or ""):
                 continue
-            there = os.path.join(folder, re.split(r"[\\/]", o.path)[-1])
+            there = os.path.join(folder, _leaf(o.path))
             if os.path.isfile(there):
                 o.path = there
                 n += 1
@@ -822,15 +851,25 @@ class SourceCard(Card):
             mark.setToolTip(src.corrections + (f"\n{src.correction_note}" if src.correction_note else ""))
             top.addWidget(mark)
         if src.short():
-            chip = QLabel(src.short())
+            wide = len(src.short()) > 24        # a long measure gets a line of its own, so the name stays readable
+            chip = ElidedLabel(src.short(), pad=20)
+            chip.ensurePolished()
             chip.setStyleSheet(f"background: {T.ACCENT_SOFT}; color: {T.ACCENT_DARK}; border-radius: 8px; padding: 1px 8px;")
-            chip.setToolTip("The measure exactly as reported")
-            top.addWidget(chip)
+            chip.setMaximumWidth(chip.fontMetrics().horizontalAdvance(src.short()) + 24)
+            if not wide:
+                chip.setMinimumWidth(chip.maximumWidth())
+                top.addWidget(chip)
         if not self.open:
             top.addWidget(link("Edit", lambda: tab.edit(self.uid, self.key)))
-            self.lay.addLayout(top)
-            return
         self.lay.addLayout(top)
+        if src.short() and wide:
+            line = QHBoxLayout()
+            line.setContentsMargins(22, 0, 0, 0)
+            line.addWidget(chip, 1)
+            line.addStretch(0)
+            self.lay.addLayout(line)
+        if not self.open:
+            return
         if src.citation and src.citation.strip() != src.label().strip():     # no need to say the same words twice
             c = QLabel(src.citation)
             c.setWordWrap(True)
@@ -1413,9 +1452,9 @@ class SourcesTab(QWidget):
     def dropEvent(self, ev):
         md = ev.mimeData()
         if md.hasFormat(SOURCE_MIME):
-            for d in json.loads(bytes(md.data(SOURCE_MIME)).decode("utf-8")):
-                d.pop("uid", None)
-                self.add_direct(Source.from_dict(d))
+            h = self.resolver()
+            if h is not None and file_sources(h, json.loads(bytes(md.data(SOURCE_MIME)).decode("utf-8"))):
+                self._commit("Add source")
             ev.acceptProposedAction()
             return
         got = dropped_files(md)

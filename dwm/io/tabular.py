@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import os
+import posixpath
 import re
 import zipfile
 from xml.etree import ElementTree as ET
@@ -91,6 +92,103 @@ def read_xlsx(path: str, sheet: str | None = None) -> list[list[str]]:
             rows.pop()
         width = max((len(r) for r in rows), default=0)
         return [r + [""] * (width - len(r)) for r in rows]
+
+
+def _sheet_part(z, sheet: str) -> str:
+    wb = ET.fromstring(z.read("xl/workbook.xml"))
+    rels = _part_rels(z, "xl/workbook.xml")
+    for s in wb.findall("m:sheets/m:sheet", _NS):
+        if s.get("name") == sheet:
+            return rels.get(s.get("{%s}id" % _NS["r"]), "")
+    return ""
+
+
+def _part_rels(z, part: str) -> dict[str, str]:
+    """{relation id: the part or address it points to} of one part of a workbook."""
+    folder, name = posixpath.split(part)
+    try:
+        root = ET.fromstring(z.read(f"{folder}/_rels/{name}.rels"))
+    except KeyError:
+        return {}
+    out = {}
+    for r in root.findall("p:Relationship", _NS):
+        t = r.get("Target") or ""
+        if r.get("TargetMode") != "External":
+            t = t.lstrip("/") if t.startswith("/") else posixpath.normpath(posixpath.join(folder, t))
+        out[r.get("Id")] = t
+    return out
+
+
+def xlsx_links(path: str, sheet: str) -> dict[tuple[int, int], str]:
+    """The links on the cells of a sheet: {(row, column): address}, both counted from 0."""
+    out = {}
+    with zipfile.ZipFile(path) as z:
+        part = _sheet_part(z, sheet)
+        if part:
+            rels = _part_rels(z, part)
+            for h in ET.fromstring(z.read(part)).iter("{%s}hyperlink" % _NS["m"]):
+                ref, to = (h.get("ref") or "").split(":")[0], rels.get(h.get("{%s}id" % _NS["r"]))
+                m = re.fullmatch(r"([A-Z]+)(\d+)", ref)
+                if m and to:
+                    out[(int(m.group(2)) - 1, _col_index(ref))] = to
+    return out
+
+
+def xlsx_pictures(path: str, sheet: str) -> dict[int, list[str]]:
+    """The pictures that lie on a sheet: {row, counted from 0: [name of the picture inside the workbook]}."""
+    xdr = "{http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing}"
+    blip = "{http://schemas.openxmlformats.org/drawingml/2006/main}blip"
+    out: dict[int, list[str]] = {}
+    with zipfile.ZipFile(path) as z:
+        part = _sheet_part(z, sheet)
+        names = set(z.namelist())
+        for drawing in [t for t in _part_rels(z, part).values() if "/drawings/" in t and t.endswith(".xml") and t in names]:
+            rels = _part_rels(z, drawing)
+            for anchor in ET.fromstring(z.read(drawing)):
+                r = anchor.find(f"{xdr}from/{xdr}row")
+                if r is None:
+                    continue
+                for b in anchor.iter(blip):
+                    to = rels.get(b.get("{%s}embed" % _NS["r"]))
+                    if to in names and to not in out.setdefault(int(r.text), []):
+                        out[int(r.text)].append(to)
+    return out
+
+
+def xlsx_member(path: str, name: str) -> bytes:
+    """One file from inside a workbook."""
+    with zipfile.ZipFile(path) as z:
+        return z.read(name)
+
+
+def xlsx_first_row(path: str, sheet: str) -> list[str]:
+    """The first row of a sheet that says something, without reading the rest of a large sheet."""
+    ns = "{%s}" % _NS["m"]
+    with zipfile.ZipFile(path) as z:
+        part = _sheet_part(z, sheet)
+        if not part:
+            return []
+        shared = None
+        with z.open(part) as f:
+            for _ev, el in ET.iterparse(f):
+                if el.tag != ns + "row":
+                    continue
+                out = []
+                for c in el.findall(ns + "c"):
+                    v = c.find(ns + "v")
+                    if c.get("t") == "s" and v is not None and v.text:
+                        if shared is None:
+                            shared = ["".join(t.text or "" for t in si.iter(ns + "t"))
+                                      for si in ET.fromstring(z.read("xl/sharedStrings.xml")).findall(ns + "si")]
+                        out.append(shared[int(v.text)] if int(v.text) < len(shared) else "")
+                    elif c.get("t") == "inlineStr":
+                        out.append("".join(t.text or "" for t in c.iter(ns + "t")))
+                    else:
+                        out.append(v.text or "" if v is not None else "")
+                if any(x.strip() for x in out):
+                    return out
+                el.clear()
+    return []
 
 
 def read_delimited(path: str) -> list[list[str]]:

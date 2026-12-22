@@ -237,6 +237,7 @@ class Attachment:
     mime: str = ""
     blob: str = ""        # key into Network.blobs (sha1) when embedded
     path: str = ""        # path on disk when linked, not embedded
+    member: str = ""      # the linked file is a picture inside the workbook at `path`: its name there
     caption: str = ""
     source: str = ""      # Source.uid it belongs to, optional
 

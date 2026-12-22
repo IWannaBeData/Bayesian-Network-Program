@@ -6,19 +6,21 @@ import html
 import json
 import os
 import re
+from datetime import date, timedelta
+from urllib.parse import unquote
 
-from PySide6.QtCore import QAbstractTableModel, QMimeData, QModelIndex, QSortFilterProxyModel, Qt
+from PySide6.QtCore import QAbstractTableModel, QMimeData, QModelIndex, QSortFilterProxyModel, Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QFileDialog, QLabel, QLineEdit, QSplitter,
                                QTableView, QTextBrowser, QVBoxLayout)
 
 from ..core import layout as LY
-from ..core.model import Attachment, ModelError, Source, unique_id
+from ..core.model import Attachment, ModelError, Source, file_type, unique_id
 from ..io import tabular
 from . import theme as T
 from .document import settings
-from .infotabs import SOURCE_MIME
-from .widgets import HelpButton, button, hint, reading, row, run_dialog
+from .infotabs import SOURCE_MIME, file_sources
+from .widgets import HelpButton, button, hint, info, reading, row, run_dialog
 
 ICD_CHAPTERS = [
     ("A00", "B99", "Infectious diseases"), ("C00", "D49", "Neoplasms"), ("D50", "D89", "Blood and immune"),
@@ -58,6 +60,13 @@ def _find(header, *needles):
     return None
 
 
+def _day(heading: str, text: str) -> str:
+    """A day as Excel stores it, a count of days, written as a date. Only under a heading that speaks of a date."""
+    if re.fullmatch(r"[34567]\d{4}(\.\d+)?", text) and re.search(r"\b(date|day|on)\b", heading, re.I):
+        return (date(1899, 12, 30) + timedelta(days=int(float(text)))).isoformat()
+    return text
+
+
 class Library:
     """The loaded spreadsheet. `rows` are dicts with fixed keys, values exactly as in the sheet."""
     KEYS = [("row_id", ("row id", "association id", "id")), ("paper_id", ("paper id",)), ("link", ("link", "url")),
@@ -76,6 +85,13 @@ class Library:
                   ("corrections", ("corrections/retractions", "corrections", "retraction status")),
                   ("correction_note", ("correction notice",))]
 
+    # columns of the library that say more about a study; a column not listed here is kept under its own name
+    MORE_KEYS = [("quote", ("quote from paper",)), ("quote_where", ("quote location",)), ("long_quote", ("longer quote",)),
+                 ("journal", ("journal",)), ("impact_factor", ("journal impact factor", "impact factor")),
+                 ("citations", ("number of citations", "citations (crossref)", "citations")),
+                 ("corrections", ("corrections/retractions",)), ("correction_note", ("correction notice",)),
+                 ("figure_note", ("figure / table source",)), ("pdf", ("pdf (link)", "pdf link", "pdf"))]
+
     def __init__(self):
         self.path = ""
         self.rows: list[dict] = []
@@ -85,6 +101,7 @@ class Library:
     def load(self, path: str):
         self.path = path
         self.rows, self.papers = [], {}
+        links, pictures, offset = {}, {}, None
         assoc, papers = None, None
         if path.lower().endswith((".xlsx", ".xlsm")):
             names = tabular.xlsx_sheets(path)
@@ -98,7 +115,10 @@ class Library:
                         break
             if a_name is None:
                 raise ModelError("No sheet with “Condition A” and “Condition B” columns was found in this workbook.")
-            assoc = tabular.read_table(path, a_name)
+            grid = tabular.read_rows(path, a_name)
+            offset = next((i for i, r in enumerate(grid) if any(x.strip() for x in r)), 0)
+            assoc = (grid[offset] if grid else []), grid[offset + 1:]
+            links, pictures = tabular.xlsx_links(path, a_name), tabular.xlsx_pictures(path, a_name)
             if p_name:
                 papers = tabular.read_table(path, p_name)
         else:
@@ -114,15 +134,43 @@ class Library:
             cols["n"] = next((i for i, h in enumerate(header) if h.strip().lower() == "n"), None)
         if cols["a"] is None or cols["b"] is None:
             raise ModelError("This sheet needs columns named “Condition A …” and “Condition B …”.")
-        for r in body:
+        low = [h.strip().lower() for h in header]
+        more = {}
+        for k, needles in self.MORE_KEYS:           # exact names first, then names that begin like that
+            i = next((i for needle in needles for i, h in enumerate(low) if h == needle),
+                     next((i for needle in needles for i, h in enumerate(low) if h.startswith(needle)), None))
+            more[k] = i if i not in cols.values() else None
+        if more["journal"] == more["impact_factor"]:
+            more["journal"] = None
+        known = {i for i in (*cols.values(), *more.values()) if i is not None}
+        own = [(i, h.strip()) for i, h in enumerate(header) if h.strip() and i not in known]
+        folders = {}                    # where a PDF named in the sheet was found, one folder serves them all
+        for at, r in enumerate(body):
             d = {k: (r[i].strip() if i is not None and i < len(r) else "") for k, i in cols.items()}
-            if d["a"] or d["b"]:
-                self.rows.append(d)
+            if not (d["a"] or d["b"]):
+                continue
+            m = {k: (r[i].strip() if i is not None and i < len(r) else "") for k, i in more.items()}
+            m["own"] = {h: _day(h, r[i].strip()) for i, h in own if i < len(r) and r[i].strip() not in ("", "-")}
+            m["own"].pop("PDF (embedded)", None)        # where on the sheet a copy lies: of no use outside it
+            if m["pdf"] and not m["pdf"].lower().endswith(".pdf"):
+                m["own"]["PDF"] = m["pdf"]              # "No PDF: abstract only"
+            if offset is not None:
+                line = offset + 1 + at
+                m["pictures"] = pictures.get(line, [])
+                m["pdf"] = self._pdf(links.get((line, more["pdf"]), "") or m["pdf"], folders)
+            else:
+                m["pdf"] = self._pdf(m["pdf"], folders)
+            d["more"] = m
+            self.rows.append(d)
         if papers:
             ph, pb = papers
             pc = {k: _find(ph, *needles) for k, needles in self.PAPER_KEYS}
             if pc["journal"] == pc["impact_factor"]:
                 pc["journal"] = None            # only a column for the journal's impact factor, none for its name
+            if pc["paper_id"] is None and ph:       # the first column has no heading: is it the paper's ID all the same?
+                ids = {d["paper_id"] for d in self.rows if d["paper_id"]}
+                if sum(1 for r in pb if r and r[0].strip() in ids) > len(pb) / 3:
+                    pc["paper_id"] = 0
             if pc["paper_id"] is not None:
                 for r in pb:
                     d = {k: (r[i].strip() if i is not None and i < len(r) else "") for k, i in pc.items()}
@@ -131,8 +179,67 @@ class Library:
         self.note = f"{len(self.rows):,} reported associations" + (f", {len(self.papers):,} papers" if self.papers else
                                                                     " (no Papers sheet found, so citations are not filled in)")
 
+    def _pdf(self, text: str, folders: dict) -> str:
+        """Where the PDF a cell names or links to is. "" when the cell names none."""
+        name = unquote(text).strip() if "%" in text else text.strip()
+        if not name.lower().endswith(".pdf") or re.match(r"^(https?|ftp):", name, re.I):
+            return ""
+        name = re.sub(r"^file:/{2,3}(?=[A-Za-z]:)", "", name, flags=re.I)
+        if os.path.isabs(name):
+            return name
+        head, leaf = os.path.split(name.replace("\\", "/"))
+        here = os.path.dirname(os.path.abspath(self.path))
+        if head not in folders:
+            stem = os.path.splitext(os.path.basename(self.path))[0]
+            tries = [os.path.normpath(os.path.join(b, head, x)) for b in (here, os.path.dirname(here))
+                     for x in ("", "PDFs", "Evidence Library PDFs", stem + " files")]
+            folders[head] = tries
+        return next((p for t in folders[head] for p in (os.path.join(t, leaf),) if os.path.isfile(p)),
+                    os.path.join(folders[head][0], leaf))
+
+    @staticmethod
+    def conditions(rows) -> set[str]:
+        return {d[k].strip().lower() for d in rows for k in ("a", "b") if d[k].strip()}
+
+    def files(self, d: dict) -> list[Attachment]:
+        """The pictures lying on the row and the paper's PDF, all as links: nothing is copied."""
+        m, out = d["more"], []
+        for k in m.get("pictures", ()):
+            leaf = k.rsplit("/", 1)[-1]
+            out.append(Attachment(name=f"Figure {d['paper_id']}".strip() + os.path.splitext(leaf)[1], mime=file_type(leaf),
+                                  path=self.path, member=k, caption=m["figure_note"]))
+        if m["pdf"]:
+            out.append(Attachment(name=os.path.basename(m["pdf"]), mime="application/pdf", path=m["pdf"]))
+        return out
+
+    def give(self, d: dict) -> dict:
+        """A row as plain data for file_sources: the study and its files."""
+        return {**self.source(d).to_dict(), "files": [a.to_dict() for a in self.files(d)]}
+
     def source(self, d: dict) -> Source:
-        p = self.papers.get(d["paper_id"], {})
+        p, m = self.papers.get(d["paper_id"], {}), d["more"]
+        own = dict(m["own"])
+
+        def fact(key, label):
+            """A number as a plain number; what else the cell says is kept under the column's name."""
+            t = m[key] or p.get(key, "")
+            got = re.match(r"^\s*(\d[\d,]*(?:\.\d+)?)", t)
+            if not got:
+                if t and not re.match(r"(?i)pending|not (found|available)|n/?a$|none$", t.strip()):
+                    own[label] = t
+                return ""                       # "Pending" says only that there is no number yet
+            if got.group(0).strip() != t.strip():
+                own[label] = t
+            return got.group(1)
+        impact, cited = fact("impact_factor", "Journal impact factor, as noted"), fact("citations", "Citations, as noted")
+        quote = m["quote"] or d["excerpt"]
+        if m["quote"] and d["excerpt"] and d["excerpt"] != m["quote"]:
+            own = {"Excerpt": d["excerpt"], **own}
+        if m["figure_note"] and not m.get("pictures"):      # else it is the caption
+            own["Figure or table"] = m["figure_note"]
+        where = d["where"]
+        if m["quote_where"] and m["quote_where"] != where:
+            where = f"{where}; quote: {m['quote_where']}" if where else m["quote_where"]
         notes = []
         if d["relationship"]:
             notes.append(d["relationship"])
@@ -148,9 +255,9 @@ class Library:
                       url=d["link"] or p.get("link", ""), year=p.get("year", ""), study_type=p.get("study_type", ""),
                       measure=d["measure"], value=d["value"], ci_low=d["ci_low"], ci_high=d["ci_high"], p_value=d["p"],
                       adjustment=d["adjustment"], comparator=d["comparator"], population=d["population"], n=d["n"],
-                      followup=d["followup"], location=d["where"], quote=d["excerpt"], notes=". ".join(notes),
-                      row_id=d["row_id"], **{k: p.get(k, "") for k in ("journal", "impact_factor", "citations", "corrections",
-                                                                       "correction_note")})
+                      followup=d["followup"], location=where, quote=quote, long_quote=m["long_quote"], notes=". ".join(notes),
+                      row_id=d["row_id"], impact_factor=impact, citations=cited, custom=own,
+                      **{k: m[k] or p.get(k, "") for k in ("journal", "corrections", "correction_note")})
 
 
 def build_draft(net, lib: Library, rows: list[dict], by_chapter: bool = True) -> dict:
@@ -181,7 +288,6 @@ def build_draft(net, lib: Library, rows: list[dict], by_chapter: bool = True) ->
     for d in rows:
         if not d["a"] and not d["b"]:
             continue
-        src = lib.source(d)
         if not d["a"] or not d["b"] or d["a"].strip().lower() == d["b"].strip().lower():
             nid = node_for(d["b"] or d["a"], d["b_icd"] or d["a_icd"])
             holder = net.nodes[nid]
@@ -191,10 +297,7 @@ def build_draft(net, lib: Library, rows: list[dict], by_chapter: bool = True) ->
                 net.add_arc(a, b, used=False)
                 new_arcs.append((a, b))
             holder = net.arcs[(a, b)]
-        if src.row_id and any(s.row_id == src.row_id for s in holder.sources):
-            continue
-        holder.sources.append(src)
-        added += 1
+        added += file_sources(holder, [lib.give(d)])
     # positions: inside each section a spring layout of the new nodes; sections on a grid
     edges = [(a.parent, a.child) for a in net.arcs.values()]
     groups: dict[str, list[str]] = {}
@@ -233,7 +336,7 @@ def link_pdfs(net, folder: str) -> int:
     for h in holders:
         for s in h.sources:
             pid = (s.paper_id or "").strip().upper()
-            if pid in files and not any(a.source == s.uid and a.path for a in h.attachments):
+            if pid in files and not any(a.source == s.uid and a.is_pdf for a in h.attachments):
                 h.attachments.append(Attachment(name=os.path.basename(files[pid]), mime="application/pdf",
                                                 path=files[pid], source=s.uid, caption=f"PDF of {s.paper_id}"))
                 n += 1
@@ -245,6 +348,11 @@ def link_pdfs(net, folder: str) -> int:
 COLUMNS = [("Row", "row_id", 70), ("Condition A (given)", "a", 190), ("Condition B (outcome)", "b", 190), ("Measure", "measure", 84),
            ("Value", "value", 70), ("95% low", "ci_low", 78), ("95% high", "ci_high", 82), ("Paper", "paper_id", 70),
            ("Fit", "fit", 80), ("Population", "population", 220)]
+
+
+EVERYTHING = Qt.ItemDataRole.UserRole + 1
+BUILD_LIMIT = 1500
+WEB_LIMIT = 400         # more conditions than this are no web anyone can read: the person chooses rows first
 
 
 class _Model(QAbstractTableModel):
@@ -272,7 +380,10 @@ class _Model(QAbstractTableModel):
         if role == Qt.ItemDataRole.DisplayRole:
             return d[COLUMNS[index.column()][1]]
         if role == Qt.ItemDataRole.UserRole:
-            return " ".join(d.values()).lower()
+            return " ".join(d[k] for k in ("row_id", "a", "a_icd", "b", "b_icd", "measure", "paper_id")).lower()
+        if role == EVERYTHING:
+            return " ".join([v for k, v in d.items() if k != "more"] + [d["more"]["quote"], d["more"]["long_quote"], d["more"]["journal"],
+                            *d["more"]["own"].values(), self.lib.papers.get(d["paper_id"], {}).get("citation", "")]).lower()
         if role == Qt.ItemDataRole.ToolTipRole:
             return d["excerpt"][:600] or None
         return None
@@ -286,7 +397,7 @@ class _Model(QAbstractTableModel):
     def mimeData(self, indexes):
         rows = sorted({i.row() for i in indexes})
         md = QMimeData()
-        md.setData(SOURCE_MIME, json.dumps([self.lib.source(self.lib.rows[r]).to_dict() for r in rows]).encode("utf-8"))
+        md.setData(SOURCE_MIME, json.dumps([self.lib.give(self.lib.rows[r]) for r in rows]).encode("utf-8"))
         return md
 
 
@@ -294,15 +405,17 @@ class _Filter(QSortFilterProxyModel):
     def __init__(self):
         super().__init__()
         self.words = []
+        self.everywhere = False
 
-    def set_text(self, text):
-        self.words = text.lower().split()
+    def set_text(self, text, everywhere=False):
+        self.words, self.everywhere = text.lower().split(), everywhere
         self.invalidateFilter()
 
     def filterAcceptsRow(self, row, parent):
         if not self.words:
             return True
-        blob = self.sourceModel().data(self.sourceModel().index(row, 0), Qt.ItemDataRole.UserRole)
+        blob = self.sourceModel().data(self.sourceModel().index(row, 0),
+                                       EVERYTHING if self.everywhere else Qt.ItemDataRole.UserRole)
         return all(w in blob for w in self.words)
 
     def mimeData(self, indexes):
@@ -312,7 +425,7 @@ class _Filter(QSortFilterProxyModel):
 class EvidenceLibraryWindow(QDialog):
     """Stays open next to the main window so rows can be dragged onto nodes and arrows."""
 
-    def __init__(self, main, parent=None):
+    def __init__(self, main, parent=None, lib: Library | None = None):
         super().__init__(parent)
         self.main = main
         self.doc = main.doc
@@ -330,15 +443,21 @@ class EvidenceLibraryWindow(QDialog):
         self.status.setProperty("role", "hint")
         lay.addWidget(self.status)
         self.filter = QLineEdit()
-        self.filter.setPlaceholderText("Filter: a condition, a measure, a paper ID, any words")
+        self.filter.setPlaceholderText("Type a condition, for example the one your web is about")
         self.filter.setClearButtonEnabled(True)
         self.count = QLabel()
         self.count.setProperty("role", "hint")
-        lay.addWidget(row(self.filter, self.count))
+        self.everywhere = QCheckBox("Search quotes and notes too")
+        lay.addWidget(row(self.filter, self.everywhere, self.count))
         self.model = _Model(self.lib)
         self.proxy = _Filter()
         self.proxy.setSourceModel(self.model)
-        self.filter.textChanged.connect(lambda t: (self.proxy.set_text(t), self._count()))
+        self._wait = QTimer(self)
+        self._wait.setSingleShot(True)
+        self._wait.setInterval(180)             # not a search per letter in a library of thousands of rows
+        self._wait.timeout.connect(self._search)
+        self.filter.textChanged.connect(lambda _t: self._wait.start())
+        self.everywhere.toggled.connect(lambda _on: self._search())
         split = QSplitter(Qt.Orientation.Vertical)
         self.view = QTableView()
         self.view.setModel(self.proxy)
@@ -366,12 +485,14 @@ class EvidenceLibraryWindow(QDialog):
         lay.addWidget(hint("Drag rows onto a node or an arrow on the canvas to attach them as sources. Reported values are stored "
                            "exactly as written in the sheet."))
         lay.addWidget(row(button("Attach to the selected node or arrow", self.attach),
-                          button("Build a draft web from the rows shown…", self.build),
+                          button("Build a web from the rows shown…", self.build),
                           button("Link PDF folder…", self.pdfs, tip="Link each source to its PDF by Paper ID"),
                           None, button("Close", self.close)))
         st = settings()
         last = st.value("evlib_path", "")
-        if last and os.path.exists(last):
+        if lib is not None:
+            self.use(lib)
+        elif last and os.path.exists(last):
             self.load(last)
 
     def open(self):
@@ -391,10 +512,23 @@ class EvidenceLibraryWindow(QDialog):
             return
         finally:
             QGuiApplication.restoreOverrideCursor()
-        settings().setValue("evlib_path", path)
-        self.path.setText(path)
+        self.use(self.lib)
+
+    def use(self, lib: Library):
+        """Show a library that has been read."""
+        self.lib = self.model.lib = lib
+        settings().setValue("evlib_path", lib.path)
+        self.path.setText(lib.path)
         self.model.reset()
-        self.status.setText(self.lib.note + ".")
+        much = len(lib.conditions(lib.rows)) > WEB_LIMIT
+        self.status.setText(lib.note + ". " + ("That is too much for one web. Type a condition below, then build a web from the rows "
+                                               "that are left, or drag single rows onto a node or an arrow." if much else ""))
+        self._search()
+        self.filter.setFocus()
+
+    def _search(self):
+        self._wait.stop()
+        self.proxy.set_text(self.filter.text(), self.everywhere.isChecked())
         self._count()
 
     def _count(self):
@@ -446,19 +580,24 @@ class EvidenceLibraryWindow(QDialog):
             self.status.setText("Select exactly one node or arrow in the main window, then click Attach again.")
             return
         h = holders[0]
-        for d in rows:
-            s = self.lib.source(d)
-            if not (s.row_id and any(x.row_id == s.row_id for x in h.sources)):
-                h.sources.append(s)
+        added = file_sources(h, [self.lib.give(d) for d in rows])
+        if not added:
+            self.status.setText("Already there: nothing was attached.")
+            return
         self.doc.commit("Attach sources", "info")
-        self.status.setText(f"Attached {len(rows)} row{'s' if len(rows) != 1 else ''} as sources.")
+        self.status.setText(f"Attached {added} row{'s' if added != 1 else ''} as sources.")
 
     def build(self):
+        self._search()                          # what was just typed counts
         rows = self.shown_rows()
         if not rows:
             self.status.setText("Open a spreadsheet first.")
             return
-        conds = {d["a"].lower() for d in rows if d["a"]} | {d["b"].lower() for d in rows if d["b"]}
+        conds = self.lib.conditions(rows)
+        if len(conds) > BUILD_LIMIT:
+            info(self, "Too many conditions for one web", f"The {len(rows):,} rows shown mention {len(conds):,} conditions.",
+                 "Type a condition, or several words, in the box above the table until fewer rows are shown, then build again.")
+            return
         dlg = QDialog(self)
         dlg.setWindowTitle("Build a draft web")
         lay = QVBoxLayout(dlg)
@@ -480,6 +619,9 @@ class EvidenceLibraryWindow(QDialog):
         self.doc.commit("Build draft web from the Evidence Library", "structure")
         self.status.setText(f"Added {res['nodes']:,} nodes, {res['arcs']:,} reference-only arrows and {res['sources']:,} sources.")
         self.main.after_bulk_change()
+        self.hide()
+        self.main.say(f"Added {res['nodes']:,} nodes, {res['arcs']:,} arrows for reference and {res['sources']:,} studies. "
+                      "Click an arrow to see its studies. Data > Evidence Library brings the table back.")
 
     def pdfs(self):
         st = settings()
