@@ -104,14 +104,17 @@ class Document(QObject):
         self.bands = None
         self._bands_key = None
         self.utilities = {}
-        self.show_bands = bool(self.net.settings.get("show_bands", False))
+        self.show_bands = bool(self.net.settings.get("show_bands", True))
+        if not self.net.nodes:
+            self.net.settings["roomy"] = True           # (see layout.make_room)
         self._undo: list[tuple[str, tuple]] = []
         self._redo: list[tuple[str, tuple]] = []
         self._last_commit = ("", 0.0)
         self._saved_state = None
         self._band_timer = QTimer(self)
         self._band_timer.setSingleShot(True)
-        self._band_timer.timeout.connect(self._run_bands)
+        self._band_timer.timeout.connect(self._band_slice)
+        self._redraws = None            # the error bars being worked out, a little at a time (analysis.Redraws)
         self.hints = None               # callable -> (node ids, arrow keys) being edited right now (set by the window)
         self._verify_timer = QTimer(self)
         self._verify_timer.setInterval(120)
@@ -468,7 +471,8 @@ class Document(QObject):
         if self._bands_key != key:
             self.bands = None
         if self.show_bands:
-            self._band_timer.start(250)
+            self._redraws = None
+            self._band_timer.start(0)
         self.resultsChanged.emit()
 
     # ---- background calculation
@@ -664,6 +668,37 @@ class Document(QObject):
             self.bands = None
             self.resultsChanged.emit()
 
+    def _band_slice(self):
+        """Work on the error bars for a moment, then let the window breathe."""
+        net = self.net
+        key = (net.struct_rev, net.param_rev, net.evid_rev)
+        if not self.show_bands or self.results is None or self.results.error or self.heavy() \
+                or (self._bands_key == key and self.bands is not None):
+            self._redraws = None
+            return
+        try:
+            job = self._redraws
+            if job is None or job.key != key:
+                job = self._redraws = A.Redraws(net)
+                job.key, job.seconds = key, 0.0
+                job.runs = min(int(net.settings.get("band_runs", 150)), 150 if self.results.method == "exact" else 30)
+            t0 = time.monotonic()
+            while job.unc and job.done < job.runs and not (job.done >= 12 and job.seconds + time.monotonic() - t0 > 1.5):
+                job.step()
+                if time.monotonic() - t0 > 0.02:
+                    break
+            else:
+                self._redraws, self._bands_key = None, key
+                self.bands = job.result() if job.unc else None
+                if job.unc:
+                    self.resultsChanged.emit()
+                return
+            job.seconds += time.monotonic() - t0
+            self._band_timer.start(1)
+        except Exception as e:      # noqa: BLE001
+            self._redraws = self.bands = None
+            self.message.emit(f"Error bars could not be computed: {e}")
+
     def _run_bands(self):
         net = self.net
         if not self.show_bands or self.results is None or self.results.error or self.heavy():
@@ -678,7 +713,7 @@ class Document(QObject):
             self.bands = A.uncertainty(net, runs=runs, budget=1.5)     # a large network gets fewer redraws, not a frozen window
         except Exception as e:      # noqa: BLE001
             self.bands = None
-            self.message.emit(f"Error bands could not be computed: {e}")
+            self.message.emit(f"Error bars could not be computed: {e}")
         self._bands_key = key
         self.resultsChanged.emit()
 
@@ -779,7 +814,9 @@ class Document(QObject):
         self.dirty = False
         self._baseline = self._infl = self.bands = None
         self._baseline_key = self._infl_key = self._bands_key = None
-        self.show_bands = bool(net.settings.get("show_bands", False))
+        self.show_bands = bool(net.settings.get("show_bands", True))
+        if not net.nodes:
+            net.settings["roomy"] = True
         self._marks = G.marks(net)
         self._standing = None
         self._undo = [("Open", self._snapshot())]

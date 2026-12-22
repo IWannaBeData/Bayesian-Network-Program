@@ -187,7 +187,7 @@ def test_a_web_of_studies_is_laid_out_in_groups():
     LY.auto_layout(net)
     assert apart(net)
     for g in range(12):
-        assert all(net.nodes[ids[f"cause {g}.{k}"]].y < net.nodes[ids[f"effect {g}"]].y for k in range(3))
+        assert all(net.nodes[ids[f"cause {g}.{k}"]].x < net.nodes[ids[f"effect {g}"]].x for k in range(3))
     xs, ys = [n.x for n in net.nodes.values()], [n.y for n in net.nodes.values()]
     assert max(xs) - min(xs) < 4 * (max(ys) - min(ys))
 
@@ -195,7 +195,7 @@ def test_a_web_of_studies_is_laid_out_in_groups():
 def test_reference_arrows_never_turn_a_used_arrow_upside_down():
     net, ids = web([("c", "a"), ("d", "b")], used=[("a", "b"), ("b", "c"), ("c", "d")])
     LY.auto_layout(net)
-    assert [net.nodes[ids[k]].y for k in "abcd"] == sorted(net.nodes[ids[k]].y for k in "abcd") and apart(net)
+    assert [net.nodes[ids[k]].x for k in "abcd"] == sorted(net.nodes[ids[k]].x for k in "abcd") and apart(net)
 
 
 # ------------------------------------------------------------------ in the window

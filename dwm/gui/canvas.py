@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QApplication, QFrame, QGraphicsItem, QGraphicsSce
 from ..core import agree as AG
 from ..core import gaps as GP
 from ..core.model import CHANCE, DECISION, UTILITY, Arc, ModelError, Network, Node, Submodel, TextBox
+from . import route as RT
 from . import theme as T
 from .charts import paint_pie, pct, num, plain
 from .motion import Changes, quiet_states
@@ -42,18 +43,6 @@ def _fonts():
     return _F_NAME, _F_STATE, _F_SMALL, _F_MARK
 
 
-def _hits(rects: np.ndarray, lines: np.ndarray) -> np.ndarray:
-    """Which rectangles (left, top, right, bottom) does each line (x1, y1, x2, y2) run through? rects x lines."""
-    t0, t1 = np.zeros((len(rects), len(lines))), np.ones((len(rects), len(lines)))
-    for k in (0, 1):
-        lo, hi, start = rects[:, k, None], rects[:, k + 2, None], lines[None, :, k]
-        step = lines[None, :, k + 2] - start
-        step = np.where(np.abs(step) < 1e-9, 1e-9, step)
-        u, v = (lo - start) / step, (hi - start) / step
-        t0, t1 = np.maximum(t0, np.minimum(u, v)), np.minimum(t1, np.maximum(u, v))
-    return t0 <= t1
-
-
 def _overlap(rects: np.ndarray, others: np.ndarray) -> np.ndarray:
     """Does each rectangle share ground with any of the others?"""
     a, b = rects[:, None, :], others[None, :, :]
@@ -61,28 +50,32 @@ def _overlap(rects: np.ndarray, others: np.ndarray) -> np.ndarray:
 
 
 def place_labels(arrows: list, boxes: list):
-    """Give every arrow label a spot along its own arrow, as near the middle as it can be, where it covers no box and
-    no other label and no other arrow runs through it. A label with no such spot shows only when its arrow is pointed
+    """Give every arrow label a spot on its own arrow, on a level piece when one is long enough, where it covers no box
+    and no other label and no other arrow runs through it. A label with no such spot shows only when its arrow is pointed
     at or selected."""
-    arrows = [a for a in arrows if QLineF(a.p1, a.p2).length() >= 4]
-    lines = np.array([(a.p1.x(), a.p1.y(), a.p2.x(), a.p2.y()) for a in arrows], dtype=float).reshape(-1, 4)
+    arrows = [a for a in arrows if a.length >= 4]
+    pieces = [(k, x1, y1, x2, y2) for k, a in enumerate(arrows) for (x1, y1), (x2, y2) in zip(a.pts, a.pts[1:])]
+    owner = np.array([v[0] for v in pieces], dtype=int)
+    lines = np.array([v[1:] for v in pieces], dtype=float).reshape(-1, 4)
     # the 9 px around a box are its margin; above it a change mark may stand
     solid = np.array([(r.left(), r.top(), r.right(), r.bottom())
                       for r in (it.sceneBoundingRect().adjusted(9, 0, -9, -9) for it in boxes)], dtype=float).reshape(-1, 4)
-    spots = np.array(sorted(np.linspace(0.08, 0.92, 57), key=lambda t: (round(abs(t - 0.5), 6), t)))
     waiting = []
     for k, a in enumerate(arrows):
         if a._label_rect.isNull():
             continue
-        x, y = lines[k, 0] + (lines[k, 2] - lines[k, 0]) * spots, lines[k, 1] + (lines[k, 3] - lines[k, 1]) * spots
-        w, h = a._label_rect.width() / 2 + 2, a._label_rect.height() / 2 + 2        # a little air around the label
+        spots, x, y = a.label_spots()
+        w, h = a._label_rect.width() / 2 + 1, a._label_rect.height() / 2 + 1        # a little air around the label
         rects = np.stack([x - w, y - h, x + w, y + h], axis=1)
-        tip = np.array([[lines[k, 2] - 7, lines[k, 3] - 7, lines[k, 2] + 7, lines[k, 3] + 7]])
+        (tx, ty), (bx, by) = a.pts[-1], a.pts[-2]
+        far = math.hypot(tx - bx, ty - by) or 1.0
+        hx, hy = tx - (tx - bx) / far * 10, ty - (ty - by) / far * 10             # the arrow head
+        tip = np.array([[min(tx, hx) - 2, min(ty, hy) - 2, max(tx, hx) + 2, max(ty, hy) + 2]])
         clear = ~_overlap(rects, solid) & ~_overlap(rects, tip)
-        ok = clear & ~_hits(rects, np.delete(lines, k, axis=0)).any(axis=1)
-        waiting.append((int(ok.sum()), k, a, rects, ok, clear))
+        ok = clear & ~RT.hits(rects, lines[owner != k]).any(axis=1)
+        waiting.append((int(ok.sum()), k, a, spots, rects, ok, clear))
     taken = np.empty((0, 4))
-    for _n, _k, a, rects, ok, clear in sorted(waiting, key=lambda v: v[:2]):       # the ones with the least choice come first
+    for _n, _k, a, spots, rects, ok, clear in sorted(waiting, key=lambda v: v[:2]):     # the ones with the least choice come first
         good = np.flatnonzero(ok & ~_overlap(rects, taken))
         near = good if len(good) else np.flatnonzero(clear)      # while it is pointed at it lies over the other arrows
         a.put_label(spots[near[0]] if len(near) else 0.5, crowded=not len(good))
@@ -138,7 +131,10 @@ class Ctx:
 
 class BoxItem(QGraphicsItem):
     """Common behavior of things arrows can attach to (nodes and submodels)."""
-    radius = 8.0
+
+    @property
+    def radius(self) -> float:
+        return 2.0 if T.plain() else 8.0
 
     def __init__(self, ctx: Ctx):
         super().__init__()
@@ -169,15 +165,10 @@ class BoxItem(QGraphicsItem):
         path.addRoundedRect(self.box().adjusted(-HANDLE_R, -HANDLE_R, HANDLE_R, HANDLE_R), self.radius, self.radius)
         return path
 
-    def border_point(self, towards: QPointF) -> QPointF:
-        """Where a line from our center to `towards` (scene coords) leaves the box."""
-        c = self.pos()
-        dx, dy = towards.x() - c.x(), towards.y() - c.y()
-        if dx == 0 and dy == 0:
-            return c
-        hw, hh = self._size.width() / 2 + 1.5, self._size.height() / 2 + 1.5
-        t = min(hw / abs(dx) if dx else math.inf, hh / abs(dy) if dy else math.inf)
-        return QPointF(c.x() + dx * t, c.y() + dy * t)
+    def place(self) -> tuple:
+        """The box in scene coordinates: left, top, right, bottom."""
+        c, w, h = self.pos(), self._size.width() / 2, self._size.height() / 2
+        return c.x() - w, c.y() - h, c.x() + w, c.y() + h
 
     def handles(self):
         b = self.box()
@@ -246,9 +237,16 @@ class BoxItem(QGraphicsItem):
         color = T.ACCENT if c is None else T.UP if c.up else T.DOWN
         k = min(4.0, 1.0 / max(lod, 0.05)) if lod < 1 else 1.0
         p.setBrush(Qt.BrushStyle.NoBrush)
-        for w, a in ((9.0, 0.16), (5.5, 0.22), (2.2, 0.75)):
+        for w, a in ((5.0, 0.12), (2.0, 0.55)) if T.plain() else ((9.0, 0.16), (5.5, 0.22), (2.2, 0.75)):
             p.setPen(QPen(T.qc(color, int(255 * a * g)), w * k))
             p.drawRoundedRect(self.box().adjusted(-1.5, -1.5, 1.5, 1.5), radius + 1.5, radius + 1.5)
+
+    def paint_corner(self, p, sign: str, color: str):
+        """One small sign in the top right corner: "!" a number is missing here, "≈" a guess."""
+        b = self.box()
+        p.setFont(T.font(9.5, True))
+        p.setPen(T.qc(color))
+        p.drawText(QRectF(b.right() - 14, b.top() + 2, 11, 15), Qt.AlignmentFlag.AlignCenter, sign)
 
     def paint_mark(self, p, text: str, color: str, soft: str):
         """A small tab on the top edge of the box."""
@@ -256,9 +254,10 @@ class BoxItem(QGraphicsItem):
         b = self.box()
         w = fm.horizontalAdvance(text) + 12
         r = QRectF(b.right() - w - 8, b.top() - 12, w, 16)      # clear of the badges in the header
+        round_ = 3 if T.plain() else 8
         p.setPen(QPen(T.mix(color, soft, 0.35), 1))
         p.setBrush(T.qc(soft))
-        p.drawRoundedRect(r, 8, 8)
+        p.drawRoundedRect(r, round_, round_)
         p.setFont(f)
         p.setPen(T.qc(color))
         p.drawText(r, Qt.AlignmentFlag.AlignCenter, text)
@@ -342,6 +341,10 @@ class NodeItem(BoxItem):
             w += 15
         if n.target:
             w += 15
+        if self.nid not in self.ctx.net.evidence:           # the sign in the corner (see paint)
+            basis = S.basis_in(self.ctx.net, n)
+            if basis in (S.NOT_KNOWN, S.GUESS) or n.kind == CHANCE and basis != "input" and S.standing(self.ctx.doc, self.nid) == "unknown":
+                w += 8
         return w
 
     def state_row_at(self, pos: QPointF) -> int:
@@ -372,8 +375,9 @@ class NodeItem(BoxItem):
         header_bg = None
         basis = S.basis_in(self.ctx.net, n) if not kind else ""
         stand = S.standing(doc, self.nid) if n.kind == CHANCE and not kind else "known"
-        # a table can have some of its numbers and lack others: it is only "not known" while the answer needs those
-        hole = basis == S.NOT_KNOWN and stand == "unknown"
+        # "!" where a number is missing: red on the box that lacks it, grey on one whose answer waits for it
+        sign = ("!", T.MISSING) if basis == S.NOT_KNOWN else ("!", T.TEXT_3) if stand == "unknown" and basis != "input" \
+            else ("≈", T.TEXT_3) if basis == S.GUESS else None
         if kind in ("hard", "soft"):
             border, header_bg = T.EVIDENCE, T.EVIDENCE_SOFT
         elif kind == "do":
@@ -406,10 +410,7 @@ class NodeItem(BoxItem):
         if lod < 0.32:
             p.setPen(QPen(T.qc(border), 1.0 / max(lod, 0.05)))
             col = fill
-            if hole:
-                col = T.qc(T.MISSING_SOFT)
-                p.setPen(QPen(T.qc(T.MISSING), 2.0 / max(lod, 0.05), Qt.PenStyle.DashLine))
-            elif stand == "unknown":
+            if stand == "unknown":
                 pass
             elif marg is not None and n.kind == CHANCE and not heat and not n.color and not np.isnan(marg[0]):
                 col = T.heat(float(marg[0]) * 0.75)
@@ -426,6 +427,10 @@ class NodeItem(BoxItem):
                 p.setFont(f)
                 p.setPen(T.qc(T.TEXT))
                 p.drawText(b.adjusted(6, 2, -6, -2), int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap), n.name)
+                if sign and sign[1] == T.MISSING:
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.setBrush(T.qc(T.MISSING))
+                    p.drawEllipse(QPointF(b.right() - 2.6 / lod, b.top() + 2.6 / lod), 1.4 / lod, 1.4 / lod)
             if self.isSelected():
                 p.setPen(QPen(T.qc(T.SELECT), 2.2 / max(lod, 0.05)))
                 p.setBrush(Qt.BrushStyle.NoBrush)
@@ -434,9 +439,10 @@ class NodeItem(BoxItem):
         (fn, fmn), (fs, fms), (fsm, fmsm), _ = _fonts()
         self.paint_ring(p, radius, lod)
         # shadow + body
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(T.qc(T.SHADOW, 18))
-        p.drawRoundedRect(b.translated(0, 1.6), radius, radius)
+        if not T.plain():
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(T.qc(T.SHADOW, 18))
+            p.drawRoundedRect(b.translated(0, 1.6), radius, radius)
         path = QPainterPath()
         if n.kind == UTILITY:
             k = min(16.0, b.height() / 2)
@@ -447,10 +453,7 @@ class NodeItem(BoxItem):
         else:
             path.addRoundedRect(b, radius, radius)
         p.setBrush(fill)
-        if hole:
-            p.setPen(QPen(T.qc(T.MISSING), 1.6, Qt.PenStyle.DashLine))
-        else:
-            p.setPen(QPen(T.qc(border), 1.5 if kind else 1.0, Qt.PenStyle.DashLine if kind == "soft" else Qt.PenStyle.SolidLine))
+        p.setPen(QPen(T.qc(border), 1.5 if kind else 1.0, Qt.PenStyle.DashLine if kind == "soft" else Qt.PenStyle.SolidLine))
         p.drawPath(path)
         hdr = QRectF(b.left(), b.top(), b.width(), self.header_h)
         if header_bg and n.kind != UTILITY:
@@ -482,8 +485,10 @@ class NodeItem(BoxItem):
         else:
             p.drawText(name_rect, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextWordWrap),
                        _elide_lines(fmn, n.name, name_rect.width(), 2))
+        if sign:
+            self.paint_corner(p, *sign)
         # badges (right of the header)
-        bx = b.right() - 8
+        bx = b.right() - 8 - (8 if sign else 0)
         cy = b.top() + self.header_h / 2
         if n.target:
             bx -= 13
@@ -526,8 +531,11 @@ class NodeItem(BoxItem):
         elif self.mode == "bars":
             self._paint_bars(p, n, body, marg, ev, kind, stand)
         elif self.mode == "pie":
-            if stand == "unknown":
-                self._paint_question(p, body)
+            if stand == "unknown":              # an empty circle: there is no answer to divide
+                p.setPen(QPen(T.qc(T.BORDER), 1))
+                p.setBrush(T.qc(T.TRACK))
+                d = min(body.height() - 12, 64.0)
+                p.drawEllipse(QRectF(body.left() + 11, body.top() + 3, d, d))
             elif marg is not None and not np.isnan(marg[0]):
                 p.save()
                 paint_pie(p, body.adjusted(9, 2, -8, -6), n.state_names, [float(x) for x in marg], legend=True)
@@ -542,12 +550,6 @@ class NodeItem(BoxItem):
             else:
                 p.drawRoundedRect(b.adjusted(-2.5, -2.5, 2.5, 2.5), radius + 2.5, radius + 2.5)
         moved = self.ctx.changes.of(self.nid)
-        if basis == S.NOT_KNOWN and not hole:       # answered, but some of its numbers are still missing
-            S.paint_chip(p, b.left() + 8, b.top() - 12, "?", *_fonts()[3], False)
-        elif hole:
-            S.paint_chip(p, b.left() + 8, b.top() - 12, "? not known", *_fonts()[3], True)
-        elif basis == S.GUESS:
-            S.paint_chip(p, b.left() + 8, b.top() - 12, "≈ guess", *_fonts()[3], False)
         if moved is not None and not kind and stand != "unknown":          # (the node you set yourself shows that by its color)
             text = moved.text()
             if n.n > 2:
@@ -557,11 +559,6 @@ class NodeItem(BoxItem):
         if dim:
             p.setOpacity(1.0)
         self.paint_handles(p)
-
-    def _paint_question(self, p, body):
-        p.setFont(T.font(20, True))
-        p.setPen(T.qc(T.TEXT_3))
-        p.drawText(body, Qt.AlignmentFlag.AlignCenter, "?")
 
     def _paint_bars(self, p, n, body, marg, ev, kind, stand="known"):
         (fn, fmn), (fs, fms), (fsm, fmsm), _ = _fonts()
@@ -597,13 +594,14 @@ class NodeItem(BoxItem):
             ry = body.top() + i * ROW_H
             v = float(marg[i]) if marg is not None and i < len(marg) else float("nan")
             is_obs = obs_i == i
-            if stand == "unknown":              # no bar and no number is better than made-up ones; the words get the room
-                room = body.width() - 34
+            if stand == "unknown":              # an empty bar and no number is better than a made-up one
+                room = label_w
                 p.setPen(T.qc(T.TEXT))
                 p.drawText(QRectF(body.left() + 11, ry, room, ROW_H), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                            fms.elidedText(s.label or s.name, Qt.TextElideMode.ElideRight, room))
-                p.setPen(T.qc(T.MISSING if S.basis_in(self.ctx.net, n) == S.NOT_KNOWN else T.TEXT_2))
-                p.drawText(QRectF(body.right() - 30, ry, 20, ROW_H), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "?")
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(T.qc(T.TRACK))
+                p.drawRoundedRect(QRectF(x0, ry + 4.5, w, ROW_H - 9), 2, 2)
                 continue
             p.setPen(T.qc((T.EVIDENCE if kind != "do" else T.INTERVENE) if is_obs else T.TEXT))
             p.drawText(QRectF(body.left() + 11, ry, label_w, ROW_H), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
@@ -626,7 +624,7 @@ class NodeItem(BoxItem):
             if not math.isnan(v) and (v > 0 or length > 0.002):
                 col = T.BAR_CALM if i in quiet else T.BAR
                 if is_obs:
-                    col = T.EVIDENCE if kind != "do" else T.INTERVENE
+                    col = T.SET_BAR if kind != "do" else T.INTERVENE
                 p.setBrush(T.qc(col))
                 filled = QRectF(br.left(), br.top(), max(1.5, br.width() * length), br.height())
                 p.drawRoundedRect(filled, 2, 2)
@@ -635,16 +633,17 @@ class NodeItem(BoxItem):
                     p.drawRoundedRect(filled, 2, 2)
             if base is not None and i < len(base) and not is_obs and abs(base[i] - v) > 0.004:
                 px = br.left() + br.width() * float(base[i])
-                p.setPen(QPen(T.qc(T.TEXT_2), 1.1))
+                p.setPen(QPen(T.qc(T.TEXT_3), 1.0))
                 p.drawLine(QPointF(px, br.top() - 2), QPointF(px, br.bottom() + 2))
             if band is not None and not is_obs:
-                lo, hi = float(band["lo"][i]), float(band["hi"][i])
+                off = 0.0 if math.isnan(v) or math.isnan(length) else length - v          # they ride on the end of a moving bar
+                lo, hi = (max(0.0, min(1.0, float(band[k][i]) + off)) for k in ("lo", "hi"))
                 if hi - lo > 0.003:
                     cyy = br.center().y()
-                    p.setPen(QPen(T.qc(T.TEXT), 1.2))
+                    p.setPen(QPen(T.qc(T.TEXT), 1.1))
                     p.drawLine(QPointF(br.left() + br.width() * lo, cyy), QPointF(br.left() + br.width() * hi, cyy))
                     for xx in (lo, hi):
-                        p.drawLine(QPointF(br.left() + br.width() * xx, cyy - 2.6), QPointF(br.left() + br.width() * xx, cyy + 2.6))
+                        p.drawLine(QPointF(br.left() + br.width() * xx, cyy - 3.0), QPointF(br.left() + br.width() * xx, cyy + 3.0))
             p.setPen(T.qc(T.TEXT_2 if not is_obs else (T.EVIDENCE if kind != "do" else T.INTERVENE)))
             p.drawText(QRectF(br.right() + 3, ry, val_w, ROW_H), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
                        ("≈ " if stand == "guess" and not math.isnan(v) else "")
@@ -660,11 +659,8 @@ class NodeItem(BoxItem):
         if stand == "unknown":
             r = QRectF(body.left() + 11, body.bottom() - 9, body.width() - 22 - 36, 3.5)
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(S.hatch(T.BORDER_STRONG))
+            p.setBrush(T.qc(T.TRACK))
             p.drawRoundedRect(r, 1.7, 1.7)
-            p.setFont(fsm)
-            p.setPen(T.qc(T.TEXT_2))
-            p.drawText(QRectF(r.right() + 3, r.top() - 6, 34, 14), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "?")
             return
         if marg is None or n.kind != CHANCE or np.isnan(marg[0]):
             return
@@ -673,7 +669,7 @@ class NodeItem(BoxItem):
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(T.qc(T.TRACK))
         p.drawRoundedRect(r, 1.7, 1.7)
-        p.setBrush(T.qc(T.EVIDENCE if kind in ("hard", "soft") else (T.INTERVENE if kind == "do" else T.BAR)))
+        p.setBrush(T.qc(T.SET_BAR if kind in ("hard", "soft") else (T.INTERVENE if kind == "do" else T.BAR)))
         p.drawRoundedRect(QRectF(r.left(), r.top(), max(1.5, r.width() * self.ctx.changes.shown(self.nid, 0, v)), r.height()), 1.7, 1.7)
         p.setFont(fsm)
         p.setPen(T.qc(T.TEXT_2))
@@ -909,6 +905,21 @@ class SubmodelItem(BoxItem):
 
 # ------------------------------------------------------------------ arrows
 
+def square_path(pts: list, radius: float = 3.0) -> QPainterPath:
+    """A line through these points, its corners a touch rounded."""
+    path = QPainterPath(pts[0])
+    for a, m, b in zip(pts, pts[1:], pts[2:]):
+        u, v = QLineF(m, a), QLineF(m, b)
+        r = min(radius, u.length() / 2, v.length() / 2)
+        if r < 0.5:
+            path.lineTo(m)
+        else:
+            path.lineTo(u.pointAt(r / u.length()))
+            path.quadTo(m, v.pointAt(r / v.length()))
+    path.lineTo(pts[-1])
+    return path
+
+
 class ArcItem(QGraphicsItem):
     """One line between two boxes. Between a node and a submodel (or two submodels) it stands
     for every arrow that crosses that boundary."""
@@ -921,8 +932,9 @@ class ArcItem(QGraphicsItem):
         self.setAcceptHoverEvents(True)
         self.setZValue(5)
         self.hover = False
-        self.p1 = self.p2 = QPointF()
-        self.offset = 0.0
+        self.pts: list = [(0.0, 0.0), (0.0, 0.0)]       # the corners, from the box it leaves to the box it enters
+        self.length = 0.0
+        self.way = RT.Way()             # how it runs; the scene plans the arrows together (see plan_arrows)
         self._path = QPainterPath()
         self._shape = QPainterPath()
         self._label_rect = QRectF()
@@ -932,7 +944,6 @@ class ArcItem(QGraphicsItem):
         self._drawn = None
         src.arcs.append(self)
         dst.arcs.append(self)
-        self.update_geometry()
 
     @property
     def arc(self) -> Arc:
@@ -965,7 +976,7 @@ class ArcItem(QGraphicsItem):
             if a.width:
                 width = float(a.width)
             if S.basis_of(a) == S.NOT_KNOWN:
-                color, pen = T.qc(T.MISSING), Qt.PenStyle.DashLine
+                pen = Qt.PenStyle.DashLine
             elif S.basis_of(a) == S.GUESS:
                 pen = Qt.PenStyle.DashLine
             if a.color:
@@ -982,7 +993,7 @@ class ArcItem(QGraphicsItem):
         if self.aggregated:
             return str(len(self.arcs_)) if len(self.arcs_) > 1 else ""
         if S.basis_of(self.arc) == S.NOT_KNOWN:
-            return "?"
+            return "!"
         text = self.arc.auto_label(self.ctx.net) if self.ctx.setting("show_labels", True) else ""
         if len(text) > 20 and not self.arc.label:       # "Pooled odds ratio … · 22 studies": the number and the count
             text = self._short_label()
@@ -999,9 +1010,52 @@ class ArcItem(QGraphicsItem):
         k = len(self.arc.sources)
         return " ".join(t for t in (words, f"({k})" if words else f"{k} studies") if t) if k > 1 else words
 
+    @property
+    def p1(self) -> QPointF:
+        return QPointF(*self.pts[0])
+
+    @property
+    def p2(self) -> QPointF:
+        return QPointF(*self.pts[-1])
+
+    def point(self, at: float) -> QPointF:
+        """The point a share of the way along the arrow."""
+        left = max(0.0, min(1.0, at)) * self.length
+        for (x1, y1), (x2, y2) in zip(self.pts, self.pts[1:]):
+            ln = abs(x2 - x1) + abs(y2 - y1)
+            if left <= ln and ln > 0:
+                return QPointF(x1 + (x2 - x1) * left / ln, y1 + (y2 - y1) * left / ln)
+            left -= ln
+        return self.p2
+
+    def piece(self, a: float, b: float) -> list:
+        """The corners of the part between two shares of the way."""
+        out, gone = [self.point(a)], 0.0
+        for (x1, y1), (x2, y2) in zip(self.pts, self.pts[1:]):
+            gone += abs(x2 - x1) + abs(y2 - y1)
+            if a * self.length < gone < b * self.length:
+                out.append(QPointF(x2, y2))
+        out.append(self.point(b))
+        return out
+
+    def label_spots(self) -> tuple:
+        """Where the label could stand, best first: (shares of the way, x, y)."""
+        w, found, gone, total = self._label_rect.width() / 2 + 3, [], 0.0, self.length or 1.0
+        for k, ((x1, y1), (x2, y2)) in enumerate(zip(self.pts, self.pts[1:])):
+            ln, level = abs(x2 - x1) + abs(y2 - y1), abs(y2 - y1) < 0.01
+            room = ln / 2 - (w if level else 11.0)
+            if ln > 0:
+                n = max(2, min(25, int(ln // 6)))
+                for u in np.linspace(0.06, 0.94, n) if room <= 0 else [0.5 + room / ln * d for d in np.linspace(-1, 1, n | 1)]:
+                    off = abs(u - 0.5) * ln
+                    found.append((room <= 0, not level, round(off, 3), k, u, (gone + ln * u) / total, x1 + (x2 - x1) * u, y1 + (y2 - y1) * u))
+            gone += ln
+        found.sort(key=lambda f: f[:5])
+        return tuple(np.array([f[i] for f in found], dtype=float) for i in (5, 6, 7))
+
     def put_label(self, at: float, crowded: bool = False):
         """Move the label to a share of the way along the arrow."""
-        m = self.p1 + (self.p2 - self.p1) * float(at)
+        m = self.point(float(at))
         r = QRectF(m.x() - self._label_rect.width() / 2, m.y() - 8, self._label_rect.width(), 16)
         self._label_at = float(at)
         if r == self._label_rect and crowded == self._crowded:
@@ -1023,27 +1077,23 @@ class ArcItem(QGraphicsItem):
         return super().itemChange(change, value)
 
     def update_geometry(self):
-        c1, c2 = self.src.pos(), self.dst.pos()
-        dx, dy = c2.x() - c1.x(), c2.y() - c1.y()
-        ln = math.hypot(dx, dy) or 1.0
-        ox, oy = -dy / ln * self.offset, dx / ln * self.offset
-        a = self.src.border_point(QPointF(c2.x() + ox * 2, c2.y() + oy * 2))
-        b = self.dst.border_point(QPointF(c1.x() + ox * 2, c1.y() + oy * 2))
-        self.p1, self.p2 = QPointF(a.x() + ox, a.y() + oy), QPointF(b.x() + ox, b.y() + oy)
+        pts = self.way.points(self.src.place(), self.dst.place())
+        if len(pts) < 2:                # one box lies exactly on the other
+            pts = [pts[0], pts[0]]
         lab = self.label()
-        drawn = (self.p1.x(), self.p1.y(), self.p2.x(), self.p2.y(), lab, _fonts()[2][0].key())
+        drawn = (pts, lab, _fonts()[2][0].key())
         if drawn == self._drawn:
             return                      # nothing moved: in a web of thousands of arrows this is what keeps an edit quick
         self.prepareGeometryChange()
         self._drawn = drawn
-        path = QPainterPath(self.p1)
-        path.lineTo(self.p2)
-        self._path = path
+        self.pts = pts
+        self.length = sum(abs(x2 - x1) + abs(y2 - y1) for (x1, y1), (x2, y2) in zip(pts, pts[1:]))
+        self._path = square_path([QPointF(*q) for q in pts], 0)
         st = QPainterPathStroker()
-        st.setWidth(18)          # generous, so an arrow is easy to click
-        self._shape = self._line_shape = st.createStroke(path)
+        st.setWidth(16)          # generous, so an arrow is easy to click
+        self._shape = self._line_shape = st.createStroke(self._path)
         if lab:
-            self._label_rect = QRectF(0, 0, _fonts()[2][1].horizontalAdvance(lab) + 12, 16)
+            self._label_rect = QRectF(0, 0, _fonts()[2][1].horizontalAdvance(lab) + 8, 16)
             self.put_label(self._label_at, self._crowded)
         else:
             self._label_rect = QRectF()
@@ -1058,7 +1108,7 @@ class ArcItem(QGraphicsItem):
         return self._shape
 
     def paint(self, p, option, widget=None):
-        if QLineF(self.p1, self.p2).length() < 4:
+        if self.length < 4:
             return
         width, color, pen = self.style()
         hl = self.ctx.highlight_arcs
@@ -1085,37 +1135,39 @@ class ArcItem(QGraphicsItem):
             width = max(width, 2.2)
         elif self.hover:
             color = color.darker(125)
+        seen = p.opacity()
         lod = option.levelOfDetailFromTransform(p.worldTransform())
         qp = QPen(color, width, pen, Qt.PenCapStyle.RoundCap)
         if pen == Qt.PenStyle.DashLine:
             qp.setDashPattern([5, 4])
         p.setPen(qp)
-        line = QLineF(self.p1, self.p2)
-        ah = 7.0 + width * 1.6
-        ang = math.atan2(line.dy(), line.dx())
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        ah = 6.5 + width * 1.5
         tip = self.p2
+        last = QLineF(QPointF(*self.pts[-2]), tip)
+        ang = math.atan2(last.dy(), last.dx())
         back = QPointF(tip.x() - math.cos(ang) * ah * 0.8, tip.y() - math.sin(ang) * ah * 0.8)
-        p.drawLine(self.p1, back)
+        p.drawPath(square_path([QPointF(*q) for q in self.pts[:-1]] + [back]))
         spark = self.ctx.changes.pulse(self)
         if spark is not None:
             at, k = spark
             p.setPen(QPen(T.qc(T.ACCENT, int(230 * k)), max(3.2, width + 1.4), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            p.drawLine(line.pointAt(max(0.0, at - 0.13)), line.pointAt(min(0.97, at + 0.13)))
+            p.drawPath(square_path(self.piece(max(0.0, at - 0.13), min(0.97, at + 0.13))))
         if lod > 0.18:
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(color)
             p.drawPolygon(QPolygonF([tip,
-                                     QPointF(tip.x() - math.cos(ang - 0.42) * ah, tip.y() - math.sin(ang - 0.42) * ah),
-                                     QPointF(tip.x() - math.cos(ang + 0.42) * ah, tip.y() - math.sin(ang + 0.42) * ah)]))
+                                     QPointF(tip.x() - math.cos(ang - 0.36) * ah, tip.y() - math.sin(ang - 0.36) * ah),
+                                     QPointF(tip.x() - math.cos(ang + 0.36) * ah, tip.y() - math.sin(ang + 0.36) * ah)]))
         lab = self.label()
         if lab and lod > 0.45 and (not self._crowded or self.hover or self.isSelected()):
             (fsm, fmsm) = _fonts()[2]
             p.setFont(fsm)
             unknown = not self.aggregated and S.basis_of(self.arc) == S.NOT_KNOWN
-            p.setPen(QPen(T.qc(T.MISSING if unknown else T.BORDER), 1))
-            p.setBrush(T.qc(T.MISSING if unknown else T.PANEL))
-            p.drawRoundedRect(self._label_rect, 8, 8)
-            p.setPen(T.qc(T.PANEL if unknown else T.TEXT_2 if not self.isSelected() else T.SELECT))
+            p.setOpacity(1.0)               # the line does not show through the words
+            p.fillRect(self._label_rect, T.qc(T.CANVAS))
+            faint = T.qc(T.SELECT) if self.isSelected() else T.mix(T.TEXT_2, T.CANVAS, 0.55) if seen < 1 else T.qc(T.TEXT_2)
+            p.setPen(T.qc(T.MISSING) if unknown and seen == 1 else faint)
             p.drawText(self._label_rect, Qt.AlignmentFlag.AlignCenter, lab)
         p.setOpacity(1.0)
 
@@ -1261,6 +1313,7 @@ class CanvasScene(QGraphicsScene):
         self._label_timer = QTimer(self, singleShot=True, interval=120)
         self._label_timer.timeout.connect(self.settle_labels)
         self._loading = False
+        self._planned = None            # (boxes, arrows, boxes with a point for a side, how the arrows run): see plan_arrows
         self._link_src = None
         self._link_line = None
         self.changes = self.ctx.changes = Changes(self)
@@ -1339,11 +1392,8 @@ class CanvasScene(QGraphicsScene):
                 continue
             groups.setdefault((rp, rc), []).append(a)
         for (rp, rc), arcs in groups.items():
-            it = ArcItem(self.ctx, items[rp], items[rc], arcs)
-            if (rc, rp) in groups:
-                it.offset = 7.0
-                it.update_geometry()
-            self.addItem(it)
+            self.addItem(ArcItem(self.ctx, items[rp], items[rc], arcs))
+        self.plan_arrows()
         for t in net.textboxes:
             if t.submodel == view:
                 self.addItem(NoteItem(self.ctx, t))
@@ -1363,6 +1413,25 @@ class CanvasScene(QGraphicsScene):
         self.update_scene_rect()
         self.selectionChanged.emit()
 
+    def plan_arrows(self):
+        """Work out together how all arrows run (see route.py): beside each other, and around the boxes in between."""
+        arcs = [it for it in self.items() if isinstance(it, ArcItem)]
+        if not self._loading and len(arcs) > 4000:
+            for a in arcs:              # in a web this large the arrows keep to the way they had
+                a.update_geometry()
+            return
+        items = self.ctx.items
+        was, self._loading = self._loading, True
+        points = [k for k, it in items.items() if isinstance(it, NodeItem) and it.node.kind == UTILITY]
+        boxes, joins = {k: it.place() for k, it in items.items()}, [(a.src.key(), a.dst.key()) for a in arcs]
+        if self._planned is None or self._planned[:3] != (boxes, joins, points):
+            ways = RT.plan(boxes, joins, look_around=len(items) <= 150 and len(arcs) <= 250, narrow=points)
+            self._planned = (boxes, joins, points, ways)
+        for a, way in zip(arcs, self._planned[3]):
+            a.way = way
+            a.update_geometry()
+        self._loading = was
+
     def labels_later(self):
         """A box moved or a label changed: once things are still, the labels look for their spots again."""
         self._label_timer.start()
@@ -1370,6 +1439,8 @@ class CanvasScene(QGraphicsScene):
     def settle_labels(self):
         """In a very large network the labels stay in the middle of their arrows."""
         self._label_timer.stop()
+        if not self._loading:
+            self.plan_arrows()
         if len(self.ctx.items) <= 150:
             place_labels([it for it in self.items() if isinstance(it, ArcItem)], list(self.ctx.items.values()))
 
@@ -1385,9 +1456,8 @@ class CanvasScene(QGraphicsScene):
                 it.relayout(arrows=False)
             it.update()
         if relayout:
-            for it in self.items():
-                if isinstance(it, ArcItem):
-                    it.update_geometry()
+            self.plan_arrows()
+            self.labels_later()
         self.update()
 
     def node_item(self, nid: str):
@@ -1426,16 +1496,18 @@ class CanvasScene(QGraphicsScene):
     # ---- linking
     def start_link(self, src: BoxItem, pos: QPointF):
         self._link_src = src
-        self._link_line = self.addLine(QLineF(src.pos(), pos), QPen(T.qc(T.ACCENT), 2.0, Qt.PenStyle.DashLine))
+        self._link_line = self.addPath(QPainterPath(src.pos()), QPen(T.qc(T.ACCENT), 2.0, Qt.PenStyle.DashLine))
         self._link_line.setZValue(50)
 
     def mouseMoveEvent(self, ev):
         if self._link_src is not None and self._link_line is not None:
             over = next((i for i in self.items(ev.scenePos()) if isinstance(i, NodeItem) and i is not self._link_src), None)
             self._aim(over)
-            end = over.pos() if over is not None else ev.scenePos()       # over a node the line snaps to it
-            a = self._link_src.border_point(end)
-            self._link_line.setLine(QLineF(a, over.border_point(self._link_src.pos()) if over is not None else end))
+            at, start = ev.scenePos(), self._link_src.place()
+            end = over.place() if over is not None else (at.x(), at.y(), at.x(), at.y())      # over a node the line snaps to it
+            inside = start[0] <= at.x() <= start[2] and start[1] <= at.y() <= start[3]
+            pts = [start[:2], start[:2]] if inside else RT.Way().points(start, end)
+            self._link_line.setPath(square_path([QPointF(*q) for q in pts]))
             self._link_line.setPen(QPen(T.qc(T.ACCENT), 2.0, Qt.PenStyle.SolidLine if over is not None else Qt.PenStyle.DashLine))
             ev.accept()
             return
@@ -1881,7 +1953,7 @@ class CanvasView(QGraphicsView):
         sc.blockSignals(True)
         look = T.tokens() if T.dark() else None     # a picture is for a white page, whatever the theme
         if look is not None:
-            T.use(T.THEMES["lagoon"][1])
+            T.use(T.THEMES["plain"][1])
         sc.changes.hidden = True
         for i in sel:
             i.setSelected(False)

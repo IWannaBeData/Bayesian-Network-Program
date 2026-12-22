@@ -246,11 +246,9 @@ def test_an_arrow_is_easy_to_click(gui):
     w = window(app)
     a, b = two_nodes(app, w)
     arc = next(i for i in w.scene.items() if type(i).__name__ == "ArcItem")
-    mid = (arc.p1 + arc.p2) / 2
-    d = arc.p2 - arc.p1
-    ln = (d.x() ** 2 + d.y() ** 2) ** 0.5
-    off = QPointF(-d.y() / ln * 8, d.x() / ln * 8)      # 8 units to the side of the line
-    assert arc.shape().contains(mid + off)
+    for (x1, y1), (x2, y2) in zip(arc.pts, arc.pts[1:]):        # 7 units to the side of every piece
+        off = QPointF(0, 7) if y1 == y2 else QPointF(7, 0)
+        assert arc.shape().contains(QPointF((x1 + x2) / 2, (y1 + y2) / 2) + off)
     assert not errors, errors[0] if errors else ""
     w.doc.dirty = False
     w.close()

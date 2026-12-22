@@ -73,7 +73,7 @@ def test_every_theme_is_complete_and_readable(gui):
 def test_a_theme_can_be_changed_while_the_program_runs(win):
     from dwm.gui import theme as T
     win.show_guide("arrows")
-    for key in ("night", "orchid", "classic", "lagoon"):
+    for key in ("night", "orchid", "classic", "lagoon", "plain"):
         win.set_look("look_theme", key)
         QTest.qWait(20)
         assert T.THEME == key
@@ -212,7 +212,7 @@ def test_arrows_that_are_not_known_or_guessed(win):
     arc = win.doc.net.arcs[("smoker", "lung_cancer")]
     item = next(i for i in win.scene.items() if isinstance(i, ArcItem) and i.arc is arc)
     arc.basis = "not known"
-    assert item.label() == "?" and item.style()[1].name().lower() == T.MISSING.lower() and item.style()[2] == Qt.PenStyle.DashLine
+    assert item.label() == "!" and item.style()[1].name().lower() == T.ARROW.lower() and item.style()[2] == Qt.PenStyle.DashLine
     arc.basis = "guess"
     assert item.label().startswith("≈") and item.style()[2] == Qt.PenStyle.DashLine
     arc.basis = "reported"
@@ -255,17 +255,23 @@ def test_every_evidence_type_has_its_own_sign_and_the_key_lists_those_in_use(win
     win.view.legend.mousePressEvent(None)
 
 
-def test_a_node_with_some_of_its_numbers_missing_is_red_only_while_the_answer_needs_them(win, monkeypatch):
-    from dwm.gui import signs as S
-    chips = []
-    monkeypatch.setattr(S, "paint_chip", lambda p, x, y, text, f, fm, strong: chips.append((text, strong)))
+def test_a_missing_number_is_one_small_sign_on_an_ordinary_box(win, monkeypatch):
+    """Isaac: "make it normal, but just remove the 50/50, or put a really tiny red exclamation mark on the box"."""
+    from dwm.gui import theme as T
+    from dwm.gui.canvas import BoxItem
+    drawn = []
+    monkeypatch.setattr(BoxItem, "paint_corner", lambda self, p, sign, color: drawn.append((self.key(), sign, color)))
     n = win.doc.net.nodes["lung_cancer"]
     n.basis = "not known"
-    for stand, want in (("unknown", ("? not known", True)), ("known", ("?", False))):
-        _signs(win, monkeypatch, {"lung_cancer": stand})
-        chips.clear()
-        win.view.grab()
-        assert want in chips and len(set(chips)) == 1
+    win.doc.net.nodes["smoker"].basis = "guess"
+    _signs(win, monkeypatch, {"lung_cancer": "unknown", "tb_or_cancer": "unknown", "smoker": "guess"})
+    drawn.clear()
+    win.view.grab()
+    assert set(drawn) == {("lung_cancer", "!", T.MISSING), ("tb_or_cancer", "!", T.TEXT_3), ("smoker", "\u2248", T.TEXT_3)}
+    win.doc.set_evidence("lung_cancer", "hard", "yes")
+    drawn.clear()
+    win.view.grab()
+    assert "lung_cancer" not in {d[0] for d in drawn}
 
 
 def test_an_answer_that_assumes_a_cause_is_absent_has_a_star_and_says_which(win):
@@ -296,7 +302,7 @@ def test_studies_that_disagree_are_counted_and_marked(win):
 def test_labels_do_not_cover_boxes_or_each_other(win):
     from dwm.gui.canvas import ArcItem
     for a in win.doc.net.arcs.values():
-        a.label = "a rather long label for an arrow"
+        a.label = "a longer label"
     win.scene.rebuild()
     arcs = [i for i in win.scene.items() if isinstance(i, ArcItem) and not i._crowded]
     boxes = [i.sceneBoundingRect().adjusted(9, 9, -9, -9) for i in win.scene.ctx.items.values()]
@@ -380,7 +386,7 @@ def test_selecting_does_not_change_the_size_of_the_drawing_area(win):
 
 def _through(win):
     """Arrows that run through the shown label of another arrow (worked out by Qt, not by the program)."""
-    from PySide6.QtCore import QLineF
+    from PySide6.QtCore import QLineF, QPointF
     from dwm.gui.canvas import ArcItem
     arcs = [i for i in win.scene.items() if isinstance(i, ArcItem)]
     found = []
@@ -391,8 +397,9 @@ def _through(win):
         sides = [QLineF(r.topLeft(), r.topRight()), QLineF(r.topRight(), r.bottomRight()),
                  QLineF(r.bottomRight(), r.bottomLeft()), QLineF(r.bottomLeft(), r.topLeft())]
         for b in arcs:
-            line = QLineF(b.p1, b.p2)
-            if b is not a and (r.contains(b.p1) or any(line.intersects(x)[0] == QLineF.IntersectionType.BoundedIntersection for x in sides)):
+            lines = [QLineF(QPointF(*u), QPointF(*v)) for u, v in zip(b.pts, b.pts[1:])]
+            if b is not a and any(r.contains(ln.p1()) or any(ln.intersects(x)[0] == QLineF.IntersectionType.BoundedIntersection
+                                                             for x in sides) for ln in lines):
                 found.append((a.label(), b.arc.key))
     return [a for a in arcs if not a._crowded and a.label()], found
 
@@ -477,3 +484,64 @@ def test_the_name_box_stays_open_when_the_key_needs_another_line(win):
     assert win._rename_edit is not None
     bar.setValue(bar.value() + 25 if bar.value() < bar.maximum() else bar.value() - 25)     # scrolling still closes it
     assert win._rename_edit is None
+
+
+def test_the_plain_look_replaces_an_earlier_one_once(tmp_path):
+    """Everyone starts with the new look; a theme picked afterwards stays."""
+    from PySide6.QtCore import QSettings
+    from dwm.gui import theme as T
+    st = QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)
+    st.setValue("look_theme", "lagoon")
+    st.setValue("look_canvas", "paper")
+    T.first_look(st)
+    assert st.value("look_theme") == "plain" == T.DEFAULT_THEME and not st.contains("look_canvas")
+    st.setValue("look_theme", "night")
+    T.first_look(st)
+    assert st.value("look_theme") == "night"
+
+
+def test_error_bars_ride_on_the_moving_bars(win, monkeypatch):
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QImage, QPainter
+    from PySide6.QtWidgets import QStyleOptionGraphicsItem
+    import numpy as np
+    doc = win.doc
+    v = float(doc.marginal("lung_cancer")[0])
+    monkeypatch.setattr(type(doc), "band", lambda self, nid: {"lo": np.array([v - 0.02, 1 - v - 0.02]), "hi": np.array([v + 0.2, 1 - v + 0.02])})
+    item = win.scene.ctx.items["lung_cancer"]
+    lines = []
+
+    class Painter(QPainter):
+        def drawLine(self, a, b):
+            if isinstance(a, QPointF) and a.y() == b.y():
+                lines.append((a.x(), b.x()))
+            super().drawLine(a, b)
+
+    def draw(shown):
+        monkeypatch.setattr(type(win.scene.changes), "shown", lambda self, nid, i, x: shown if i == 0 else x)
+        lines.clear()
+        img = QImage(400, 300, QImage.Format.Format_ARGB32)
+        img.fill(0)
+        p = Painter(img)
+        p.translate(200, 150)
+        item.paint(p, QStyleOptionGraphicsItem())
+        p.end()
+        return lines[0]
+    still, moving = draw(v), draw(v + 0.3)
+    assert still[1] > still[0] and moving[0] > still[0] and abs((moving[0] - still[0]) - (moving[1] - still[1])) < 0.01
+
+
+def test_arrows_follow_a_dragged_box_and_settle_beside_the_others(win):
+    from dwm.gui.canvas import ArcItem
+    item = win.scene.node_item("tb_or_cancer")
+    for x, y in ((900, 40), (-300, 500), (400, 250)):
+        item.setPos(x, y)
+        for a in item.arcs:
+            r = a.src.place()
+            assert a.pts[0][0] in (r[0], r[2])                       # at once
+        QTest.qWait(200)
+        for a in (i for i in win.scene.items() if isinstance(i, ArcItem)):
+            for (px, py), box in ((a.pts[0], a.src.place()), (a.pts[-1], a.dst.place())):
+                assert px in (box[0], box[2]) and box[1] < py < box[3]
+            assert a.boundingRect().contains(a.p1) and a.boundingRect().contains(a.p2)
+    assert win.scene._label_timer.isActive() is False

@@ -582,7 +582,7 @@ class MainWindow(QMainWindow):
         self.a_labels = A_("Arrow labels", lambda on: self.set_setting("show_labels", on), None, None, True,
                            "Show each arrow's label (by default the reported measure of its first source)", "View")
         self.a_unsourced = A_("Dash arrows without a source", lambda on: self.set_setting("dash_unsourced", on), None, None, True, menu_path="View")
-        self.a_bands = A_("Error bands", self.toggle_bands, None, "sliders", True,
+        self.a_bands = A_("Error bars", self.toggle_bands, None, "sliders", True,
                           "Show how uncertain each answer is, from the 95% intervals on the numbers", "View")
         self.heats = QActionGroup(self)
         self.heat_actions = {}
@@ -621,7 +621,7 @@ class MainWindow(QMainWindow):
 
         self.a_group = A_("Group into section", self.group, "Ctrl+G", "submodel", tip="Put the selected nodes in a new section (a submodel)", menu_path="Network")
         self.a_ungroup = A_("Dissolve section", self.ungroup, "Ctrl+Shift+G", tip="Move the contents of the selected section up one level and remove the section (a submodel)", menu_path="Network")
-        self.a_layout = A_("Tidy layout", self.tidy, "Ctrl+L", "layout", tip="Arrange nodes in layers, parents above children", menu_path="Network")
+        self.a_layout = A_("Tidy layout", self.tidy, "Ctrl+L", "layout", tip="Arrange nodes in columns, parents to the left of children", menu_path="Network")
         self.a_clear_ev = A_("Clear all evidence", self.doc.clear_all_evidence, "Ctrl+E", "clear", tip="Remove every finding and intervention", menu_path="Network")
         self.a_target = A_("Target", lambda: self.toggle_flag("target"), None, "target", tip="Mark as a node you are trying to work out  (T)", menu_path="Network")
         self.a_watch = A_("Watch", lambda: self.toggle_flag("watch"), None, "eye", tip="Keep in the Watch panel  (W)", menu_path="Network")
@@ -1493,7 +1493,7 @@ class MainWindow(QMainWindow):
                          "Type one in a table cell as 0.10 (0.07-0.14), or see “Error in the numbers” in the guide.")
             else:
                 runs = (self.doc.bands or {}).get("_runs", 0)
-                self.say(f"Error bands are on: each answer shows the range it falls in when every uncertain number is redrawn from its interval ({runs} redraws).")
+                self.say(f"Error bars are on: each answer shows the range it falls in when every uncertain number is redrawn from its interval ({runs} redraws).")
         self.scene.refresh()
 
     def _toggle_grid(self, on):
@@ -1555,8 +1555,8 @@ class MainWindow(QMainWindow):
         runs = QSpinBox()
         runs.setRange(20, 5000)
         runs.setValue(int(net.settings.get("band_runs", 150)))
-        runs.setToolTip("How many times the uncertain numbers are redrawn to produce the error bands")
-        form.addRow("Redraws for error bands", runs)
+        runs.setToolTip("How many times the uncertain numbers are redrawn to produce the error bars")
+        form.addRow("Redraws for error bars", runs)
         measure = QComboBox()
         measure.addItem("Euclidean distance (default)", "euclidean")
         measure.addItem("Hellinger distance", "hellinger")
@@ -2509,6 +2509,7 @@ class MainWindow(QMainWindow):
         return not self.doc.dirty and self.doc.path is None and not self.doc.net.nodes
 
     def open_network(self, net: Network, path: str | None = None):
+        LY.make_room(net)
         if self._reuse():
             self.doc.load(net, path)
             return self

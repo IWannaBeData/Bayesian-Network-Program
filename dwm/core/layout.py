@@ -1,4 +1,4 @@
-"""Automatic layout: parents above children, in layers (a light Sugiyama-style pass)."""
+"""Automatic layout: causes on the left, what follows from them to the right, in columns (a light Sugiyama-style pass)."""
 from __future__ import annotations
 
 import heapq
@@ -7,9 +7,14 @@ import math
 from .model import Network
 
 
-def auto_layout(net: Network, ids=None, dx: float = 190.0, dy: float = 150.0, origin=(100.0, 80.0),
+WIDE = 178.0            # an ordinary box
+COLUMN = 294.0          # from one column to the next: room for the arrow, its corner and its label
+ROW = 110.0             # from one box with two states to the one below it
+
+
+def auto_layout(net: Network, ids=None, dx: float = COLUMN, dy: float = ROW, origin=(100.0, 80.0),
                 sizes: dict | None = None):
-    """Place boxes in layers, parents above children. With no `ids`, every level of the network is laid out
+    """Place boxes in columns, parents to the left of children. With no `ids`, every level of the network is laid out
     on its own: the nodes of a section together with the sections inside it. `ids` may name nodes and,
     written as "@id", sections; they must then belong to one level."""
     if ids is None:
@@ -38,7 +43,7 @@ def spread(net: Network) -> int:
         if len(boxes) < 2 or len(spots) == len(boxes):
             continue
         if len(spots) == 1:
-            _layout(net, [i for i, _b in boxes], 190.0, 150.0, (100.0, 80.0), None)
+            _layout(net, [i for i, _b in boxes], COLUMN, ROW, (100.0, 80.0), None)
             moved += len(boxes)
             continue
         if len(boxes) > 2000:
@@ -49,6 +54,35 @@ def spread(net: Network) -> int:
                 b.x, b.y = free_spot(net, b.x, b.y, up)
                 moved += 1
             seen.add((b.x, b.y))
+    return moved
+
+
+def make_room(net: Network) -> bool:
+    """Once in the life of a network: when joined boxes that stand side by side are too close for an arrow with its label
+    between them, everything moves apart sideways, in proportion. True when something moved."""
+    if net.settings.get("roomy"):
+        return False
+    net.settings["roomy"] = True
+    levels: dict[str, list] = {}
+    for n in net.nodes.values():
+        levels.setdefault(n.submodel, []).append(n)
+    for sub in net.submodels.values():
+        levels.setdefault(sub.parent, []).append(sub)
+    near: dict[str, float] = {}
+    for a in net.arcs.values():
+        p, c = net.nodes[a.parent], net.nodes[a.child]
+        if p.submodel == c.submodel:
+            far = abs(p.x - c.x)
+            if far >= WIDE + 8 and far < near.get(p.submodel, COLUMN):
+                near[p.submodel] = far
+    moved = False
+    for up, far in near.items():
+        k = min(1.5, COLUMN / far)
+        if k > 1.02:
+            left = min(b.x for b in levels[up])
+            for b in levels[up]:
+                b.x = round(left + (b.x - left) * k, 1)
+            moved = True
     return moved
 
 
@@ -170,11 +204,11 @@ def _layout(net, members, dx, dy, origin, sizes):
         return net.submodels[i[1:]] if i.startswith("@") else net.nodes[i]
 
     def layers(g, start):
-        _layers(net, g, {i: parents[i] for i in g}, dx, dy, start)
+        _layers(net, g, {i: parents[i] for i in g}, dx, dy, start, sizes)
         if parents is not used and len(g) > 40:
             across, down = max(box(i).x for i in g) - min(box(i).x for i in g), max(box(i).y for i in g) - min(box(i).y for i in g)
-            if down > 3 * across + 4 * dy:      # reference arrows every which way make one tall tower: leave them out
-                _layers(net, g, {i: used[i] for i in g}, dx, dy, start)
+            if across > 3 * down + 4 * dx:      # reference arrows every which way make one long snake: leave them out
+                _layers(net, g, {i: used[i] for i in g}, dx, dy, start, sizes)
     groups = _pieces(members, parents)
     if len(groups) == 1 or len(members) <= 12:
         layers(members, origin)
@@ -207,12 +241,36 @@ def _layout(net, members, dx, dy, origin, sizes):
         tall = max(tall, h)
     if blocks:
         y += tall + dy * 0.3
+    dx = min(dx, WIDE + 32)                                 # nothing joins these: they stand closer
     per = max(1, int(wide // dx))
     for k, i in enumerate(singles):
         box(i).x, box(i).y = origin[0] + (k % per) * dx, origin[1] + y + (k // per) * dy
 
 
-def _layers(net, members, parents, dx, dy, origin):
+def _tall(net, i, sizes) -> float:
+    if sizes and i in sizes:
+        return float(sizes[i][1])
+    return 62.0 if i.startswith("@") else 37.0 + 17.0 * min(10, max(1, net.nodes[i].n))
+
+
+def _settle(want: list, room: list) -> list:
+    """Places in this order, as near to the wanted ones as they get, each at least room[k] after the one before."""
+    shift, at = [0.0], 0.0
+    for r in room:
+        at += r
+        shift.append(at)
+    blocks: list = []                   # [sum, count]: boxes that push against each other move as one
+    for w, d in zip(want, shift):
+        blocks.append([w - d, 1])
+        while len(blocks) > 1 and blocks[-2][0] / blocks[-2][1] >= blocks[-1][0] / blocks[-1][1]:
+            s, c = blocks.pop()
+            blocks[-1][0] += s
+            blocks[-1][1] += c
+    out = [s / c for s, c in blocks for _ in range(c)]
+    return [v + d for v, d in zip(out, shift)]
+
+
+def _layers(net, members, parents, dx, dy, origin, sizes=None):
 
     def title(i):
         return (net.submodels[i[1:]].name if i.startswith("@") else net.nodes[i].name).lower()
@@ -271,70 +329,40 @@ def _layers(net, members, parents, dx, dy, origin):
             row.sort(key=bary)
             for k, i in enumerate(row):
                 order[i] = k
-    lines = []
     widest = max(len(r) for r in rows.values())
-    max_per_row = max(8, int(widest ** 0.5 * 2)) if widest > 16 else widest
-    y = origin[1]
+    most = max(8, int(widest ** 0.5 * 2)) if widest > 16 else widest
+    columns = []
     for d in sorted(rows):
-        row = rows[d]
-        chunks = [row[k:k + max_per_row] for k in range(0, len(row), max_per_row)]
-        for chunk in chunks:
-            width = (len(chunk) - 1) * dx
-            full = (min(widest, max_per_row) - 1) * dx
-            x0 = origin[0] + (full - width) / 2
-            for k, i in enumerate(chunk):
-                place(i, x0 + k * dx, y + (dy * 0.18 if len(chunk) > 6 and k % 2 else 0))
-            lines.append(chunk)
-            y += dy
-    _clear_long_arrows(net, members, parents, lines, dx)
-
-
-def _clear_long_arrows(net, members, parents, lines, dx):
-    """An arrow that skips a row can run straight through a box of that row (C -> A -> B with C -> B, all in
-    one column, looks like a plain chain). Rows are slid sideways by half a box until no arrow is hidden."""
-    if len(members) > 400 or len(lines) < 3:
-        return
-
-    def box(i):
-        return net.submodels[i[1:]] if i.startswith("@") else net.nodes[i]
-    row_of = {i: r for r, line in enumerate(lines) for i in line}
-    long_ = [(p, c) for c in members for p in parents[c] if abs(row_of[c] - row_of[p]) > 1]
-    if not long_:
-        return
-
-    def hidden():
-        n = 0
-        for p, c in long_:
-            a, b = box(p), box(c)
-            lo, hi = sorted((row_of[p], row_of[c]))
-            for r in range(lo + 1, hi):
-                for i in lines[r]:
-                    m = box(i)
-                    if b.y == a.y:
-                        continue
-                    x = a.x + (b.x - a.x) * (m.y - a.y) / (b.y - a.y)
-                    if abs(x - m.x) < dx * 0.42:
-                        n += 1
-        return n
-    now = hidden()
-    for _ in range(2 * len(lines)):
-        if not now:
-            return
-        best = None
-        for r, line in enumerate(lines):
-            for step in (dx / 2, -dx / 2):
-                for i in line:
-                    box(i).x += step
-                got = hidden()
-                for i in line:
-                    box(i).x -= step
-                if got < now and (best is None or got < best[0]):
-                    best = (got, r, step)
-        if best is None:
-            return
-        now = best[0]
-        for i in lines[best[1]]:
-            box(i).x += best[2]
+        parts = math.ceil(len(rows[d]) / most)
+        size = math.ceil(len(rows[d]) / parts)
+        columns += [rows[d][k:k + size] for k in range(0, len(rows[d]), size)]
+    tall = {i: _tall(net, i, sizes) for i in members}
+    air = dy - 71.0
+    room = [[(tall[a] + tall[b]) / 2 + air for a, b in zip(col, col[1:])] for col in columns]
+    at = {}
+    for col, gaps in zip(columns, room):            # every column centered on the same height
+        y = -sum(gaps) / 2
+        for i, g in zip(col, gaps + [0.0]):
+            at[i] = y
+            y += g
+    if len(columns) > 1:                            # then each box towards what it is joined to
+        for sweep in range(8):
+            for col, gaps in (zip(columns, room) if sweep % 2 == 0 else reversed(list(zip(columns, room)))):
+                want = []
+                for i in col:
+                    near = parents[i] if sweep % 2 == 0 else children[i]
+                    want.append(sum(at[k] for k in near) / len(near) if near else at[i])
+                for i, y in zip(col, _settle(want, gaps)):
+                    at[i] = y
+    top = min(at[i] - tall[i] / 2 for i in members) + 35.5         # a first box with two states has its middle on the origin
+    x, before = origin[0], None
+    for col in columns:
+        wide = max((float(sizes[i][0]) if sizes and i in sizes else WIDE) for i in col)
+        if before is not None:
+            x += dx + (wide + before) / 2 - WIDE
+        before = wide
+        for i in col:
+            place(i, round(x, 1), round(origin[1] + at[i] - top, 1))
 
 
 def spring_layout(ids: list[str], edges: list[tuple], dx: float = 230.0, dy: float = 130.0, origin=(120.0, 100.0),

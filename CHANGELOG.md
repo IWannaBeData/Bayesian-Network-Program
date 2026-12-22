@@ -1,5 +1,16 @@
 # Changelog
 
+## Next
+
+A plain look
+
+- New standard look, "Plain": white, thin gray lines, one blue, yellow only for what you set. The earlier looks stay under
+  View > Look > Theme.
+- Arrows run in straight pieces with corners, out of the side of one box and into the side of the next. Causes of one node
+  share the last stretch. An arrow goes around a box that is in its way. Tidy layout sets causes left and effects right.
+- Error bars are on from the start, drawn on the bars, and move with them.
+- A number nobody gave: an ordinary box with empty bars and a small red "!" in the corner.
+
 ## 1.4.0 (22 December 2026)
 
 Not known is not 50/50

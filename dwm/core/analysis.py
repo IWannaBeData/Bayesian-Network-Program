@@ -561,32 +561,50 @@ def uncertainty(net: Network, runs: int = 200, evidence=None, seed: int = 1, pro
     early on a large network, but never before `least` of them are done."""
     import time as _time
     t0 = _time.monotonic()
-    ev = dict(net.evidence if evidence is None else evidence)
-    unc = [n for n in net.nodes.values() if n.kind == CHANCE and n.has_uncertainty()]
-    if not unc:
+    redraws = Redraws(net, evidence, seed)
+    if not redraws.unc:
         return None
-    rng = np.random.default_rng(seed)
-    eng = net.engine()
-    acc = {nid: [] for nid, n in net.nodes.items() if n.kind != UTILITY}
     for i in range(runs):
-        ov = {n.id: D.perturbed(net, n, rng) for n in unc}
-        r = eng.infer(ev, node_overrides=ov)
-        if r.error:
+        if not redraws.step():
             continue
-        for nid in acc:
-            acc[nid].append(r[nid])
         if progress and progress(i + 1, runs) is False:
             break
         if budget is not None and i + 1 >= least and _time.monotonic() - t0 > budget:
             break
-    out = {}
-    for nid, lst in acc.items():
-        if not lst:
-            continue
-        a = np.array(lst)
-        out[nid] = {"mean": a.mean(axis=0), "lo": np.percentile(a, 2.5, axis=0), "hi": np.percentile(a, 97.5, axis=0)}
-    out["_runs"] = len(next(iter(acc.values()))) if acc else 0
-    return out
+    return redraws.result()
+
+
+class Redraws:
+    """The work of uncertainty(), one redraw at a time, so that a window can do other things in between."""
+
+    def __init__(self, net: Network, evidence=None, seed: int = 1):
+        self.net = net
+        self.ev = dict(net.evidence if evidence is None else evidence)
+        self.unc = [n for n in net.nodes.values() if n.kind == CHANCE and n.has_uncertainty()]
+        self.rng = np.random.default_rng(seed)
+        self.eng = net.engine() if self.unc else None
+        self.acc = {nid: [] for nid, n in net.nodes.items() if n.kind != UTILITY}
+        self.done = 0
+
+    def step(self) -> bool:
+        self.done += 1
+        r = self.eng.infer(self.ev, partial=True,
+                           node_overrides={n.id: D.perturbed(self.net, n, self.rng) for n in self.unc})
+        if r.error:
+            return False
+        for nid, got in self.acc.items():
+            got.append(r[nid])
+        return True
+
+    def result(self) -> dict:
+        out = {}
+        for nid, lst in self.acc.items():
+            if not lst:
+                continue
+            a = np.array(lst)
+            out[nid] = {"mean": a.mean(axis=0), "lo": np.percentile(a, 2.5, axis=0), "hi": np.percentile(a, 97.5, axis=0)}
+        out["_runs"] = len(next(iter(self.acc.values()))) if self.acc else 0
+        return out
 
 
 # ------------------------------------------------------------------ decisions

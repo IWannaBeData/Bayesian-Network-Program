@@ -110,7 +110,7 @@ else: in a spreadsheet, a folder of PDFs, or someone's memory. This program keep
 - **What to ask next**: unobserved nodes ranked by how much each would tell you about the target.
 - **Sensitivity analysis**, **goal seek**, **evidence impact** (how much each finding moved the target), a **conflict**
   measure for findings that do not fit together, and **why are these two connected?** (the open paths between two nodes).
-- **Error bands**: the intervals on the numbers are carried through to every answer as a band.
+- **Error bars**: the intervals on the numbers are carried through to every answer and drawn on its bar.
 
 ### Seeing what is going on
 
