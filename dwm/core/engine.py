@@ -7,13 +7,15 @@ and says so in the result.
 """
 from __future__ import annotations
 
+import copy
 import heapq
 import math
 
 import numpy as np
 
 from . import definitions as D
-from .model import CHANCE, DECISION, DEF_NOISY, UTILITY, ModelError, Network, Node
+from .gaps import assumed, evidence_waits, unknown_ids, waiting_words
+from .model import CHANCE, DECISION, DEF_EXPR, DEF_NOISY, UTILITY, ModelError, Network, Node
 from .sampling import InconsistentEvidence, SamplingRun, available_memory_bytes
 
 
@@ -505,6 +507,14 @@ class Compiled:
 
 # --------------------------------------------------------------------- engine
 
+def _hide(net: Network, res: Result, ev):
+    """An answer that rests on a number nobody gave was worked out from an even stand-in: it is no answer, and
+    nobody may take it for one. The same goes for a risk factor that only counts as absent."""
+    for i in unknown_ids(net, ev):
+        if i in res.marginals:
+            res.marginals[i] = np.full_like(np.asarray(res.marginals[i], dtype=float), np.nan)
+
+
 class Engine:
     def __init__(self, net: Network):
         self.net = net
@@ -562,6 +572,24 @@ class Engine:
         keep = {i for i in set(targets) | set(ev) if i in self.net.nodes}
         return keep | self.net.ancestors(keep)
 
+    def with_values(self, ev: dict, node_overrides=None):
+        """Findings given as an exact number (hemoglobin 9.5, not just "8 to 11"): the equations below such a node
+        work with that number instead of the middle of its range. -> the node overrides to calculate with."""
+        exact = {i: float(e["value"]) for i, e in ev.items()
+                 if i in self.net.nodes and e.get("kind", "hard") != "soft" and e.get("value") is not None}
+        if not exact:
+            return node_overrides
+        out = dict(node_overrides or {})
+        for i in exact:
+            for c in self.net.children(i):
+                n = out.get(c, self.net.nodes[c])
+                if n.kind == CHANCE and n.def_type == DEF_EXPR:
+                    n = copy.copy(n)
+                    n.invalidate()
+                    n._exact = {p: v for p, v in exact.items() if p in n.parents}
+                    out[c] = n
+        return out or None
+
     def infer(self, evidence: dict | None = None, node_overrides: dict | None = None,
               targets: set | None = None, samples: int | None = None, scope: str | None = None,
               tolerance: float | None = None, partial: bool = False) -> Result:
@@ -571,6 +599,7 @@ class Engine:
         that does not work only costs the nodes that depend on it (Result.problem says why); otherwise it raises."""
         net = self.net
         ev = net.evidence if evidence is None else evidence
+        asked, ev = ev, {**ev, **assumed(net, ev)}
         scope = scope or net.settings.get("scope", "all")
         cache_key = None
         if evidence is None and node_overrides is None and targets is None and samples is None \
@@ -581,6 +610,7 @@ class Engine:
             if self._last_key == cache_key:
                 return self._last
         try:
+            node_overrides = self.with_values(ev, node_overrides)
             res = self._infer(ev, node_overrides, targets, samples, scope, tolerance)
         except InconsistentEvidence:
             raise
@@ -588,7 +618,9 @@ class Engine:
             res = self._without_broken(ev, node_overrides, str(e)) if partial else None
             if res is None:
                 raise
+            _hide(net, res, asked)
             return res
+        _hide(net, res, asked)
         if cache_key is not None:
             self._last, self._last_key = res, cache_key
         return res
@@ -705,7 +737,8 @@ class Engine:
     def sampling_run(self, ev=None, node_overrides=None, ids=None, rng=None, targets=None) -> SamplingRun:
         """A resumable sampling run (see dwm.core.sampling)."""
         ev = self.net.evidence if ev is None else ev
-        return SamplingRun(self.net, ev, node_overrides, ids=ids, rng=rng or self.rng,
+        ev = {**ev, **assumed(self.net, ev)}
+        return SamplingRun(self.net, ev, self.with_values(ev, node_overrides), ids=ids, rng=rng or self.rng,
                            memory_bytes=min(0.5 * self.memory_limit_bytes(), 2 * 1024 ** 3), targets=targets)
 
     def _sample(self, ev, node_overrides, res: Result, m: int, ids=None, tolerance=None, targets=None):
@@ -739,12 +772,19 @@ class Engine:
         """Most likely joint state of all nodes given the evidence -> ({node: state}, log probability)."""
         net = self.net
         ev = net.evidence if evidence is None else evidence
+        gone = evidence_waits(net, ev, net.nodes)
+        if gone:
+            raise ModelError(waiting_words(net, "The most likely picture", gone))
+        ev = {**ev, **assumed(net, ev)}
         comp = self.compiled()
         if comp is None:
             raise ModelError("The most probable explanation needs exact inference, "
                              "and this network is too densely connected for it.")
         # utility variables have one state; aux variables are maximized too (they are deterministic links)
         like, overrides = comp.evidence_inputs(ev)
+        exact = self.with_values(ev)
+        if exact:
+            overrides = {**comp.node_overrides(exact), **overrides}
         psi, logz = comp.propagate(like, overrides, mode="max")
         assign = comp.decode_max(psi)
         out = {}

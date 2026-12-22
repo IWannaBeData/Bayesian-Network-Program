@@ -35,6 +35,8 @@ SETTINGS = ["", "General population", "Whole-population statistic", "Community s
             "Selected or referred cases",
             "Registry", "Trial", "Other"]      # where the people (or things) in a study came from
 CONFOUNDING = ["", "none", "possible"]                 # the arrow button: could something else explain this link?
+EVIDENCE_TYPES = ["", "Disease", "Complication", "Comorbidity", "Symptom", "Sign", "Test or biomarker", "Demographic",
+                  "Risk factor", "Behavior", "Treatment", "Genetic", "Prognosis", "Outcome", "Base rate", "Not sorted"]
 MEASURES = ["", "Prevalence", "Incidence", "OR", "RR", "HR", "Sensitivity", "Specificity",
             "LR+", "LR-", "PPV", "NPV", "Risk difference", "Correlation", "Other"]
 
@@ -138,12 +140,17 @@ class Source:
     corrections: str = ""   # one of ranking.CORRECTIONS; "" = nobody checked
     correction_note: str = ""   # link to or words of the notice
     rank: str = ""          # the person's own rank (1 = most important)
+    impact_estimate: str = ""   # somebody's guess of the impact factor; never shown as the real one
+    evidence_type: str = ""     # what it is evidence of (see EVIDENCE_TYPES); free text is kept
+    compare_group: str = ""     # studies with the same text measure the same thing and can be compared
+    why: str = ""           # why this study is the one in use
     custom: dict = field(default_factory=dict)    # fields of your own
 
     FIELDS = ["uid", "citation", "paper_id", "doi", "pmid", "url", "year", "study_type", "measure",
               "value", "ci_low", "ci_high", "p_value", "adjustment", "comparator", "population", "n",
               "followup", "setting", "location", "quote", "long_quote", "notes", "used", "row_id", "figures", "journal",
-              "impact_factor", "citations", "corrections", "correction_note", "rank", "custom"]
+              "impact_factor", "citations", "corrections", "correction_note", "rank", "impact_estimate",
+              "evidence_type", "compare_group", "why", "custom"]
 
     def to_dict(self):
         d = {}
@@ -287,6 +294,8 @@ class Attachment:
 class Info:
     """Embedded information shared by nodes, arcs, submodels and the network."""
 
+    _MORE = ("evidence_type", "missing", "agree", "basis", "basis_from", "basis_note")
+
     def _init_info(self):
         self.description = ""
         self.notes = ""
@@ -295,12 +304,18 @@ class Info:
         self.tags: list[str] = []
         self.status = ""
         self.grade = ""
+        self.evidence_type = ""     # what kind of thing it is (see EVIDENCE_TYPES); free text is kept
+        self.missing = ""           # what is still to be found out, in plain words, separated by semicolons
+        self.agree = ""             # what a person or a workbook says about its studies: agree, disagree, ...
+        self.basis = ""             # where its numbers stand: "", reported, worked out, guess, not known (see gaps.py)
+        self.basis_from = ""        # Source.uid of the study the number comes from
+        self.basis_note = ""        # who it was measured in
         self.custom: dict[str, str] = {}
 
     def __getstate__(self):
         """What makes up this object, without the caches (used to tell whether it changed)."""
         d = self.__dict__.copy()
-        for k in ("_cpt_cache", "_chain_cache", "_children", "_engine", "_t"):
+        for k in ("_exact", "_cpt_cache", "_chain_cache", "_children", "_engine", "_t"):
             d.pop(k, None)
         return d
 
@@ -326,6 +341,9 @@ class Info:
             d["status"] = self.status
         if self.grade:
             d["grade"] = self.grade
+        for k in self._MORE:
+            if getattr(self, k):
+                d[k] = getattr(self, k)
         if self.custom:
             d["custom"] = dict(self.custom)
         return d
@@ -338,6 +356,8 @@ class Info:
         self.tags = list(d.get("tags", []))
         self.status = d.get("status", "")
         self.grade = d.get("grade", "")
+        for k in self._MORE:
+            setattr(self, k, d.get(k, ""))
         self.custom = dict(d.get("custom", {}))
 
     def source_by_uid(self, uid):
@@ -348,7 +368,7 @@ class Info:
 
     def info_text(self) -> str:
         """All embedded text, for search."""
-        parts = [self.description, self.notes, " ".join(self.tags), self.status, self.grade]
+        parts = [self.description, self.notes, " ".join(self.tags), self.status, self.grade, self.evidence_type, self.missing]
         parts += [f"{k} {v}" for k, v in self.custom.items()]
         for s in self.sources:
             parts += [s.citation, s.paper_id, s.doi, s.pmid, s.quote, s.long_quote, s.notes, s.journal, s.population, s.measure,
@@ -405,6 +425,10 @@ class Node(Info):
         self.param_sources: dict[str, str] = {}   # parameter key -> Source.uid
         self.ordered = False        # states form a scale (ranked node)
         self.icd10 = ""
+        self.unit = ""              # of its numbers, for example "g/dL"
+        self.reference = ""         # the state that counts as the case while nobody knows and nobody has set it
+        self.given_even: list = []  # in a table that is only partly known: the rows that are truly even, as parent states
+        self.studied_range = ""     # the numbers the study covered, for example "7.2 to 16.8"
         self.target = False
         self.submodel = ""          # id of containing submodel ("" = top level)
         self.time = ""              # "" one value for the whole run; "each" a value at every time step
@@ -455,6 +479,29 @@ class Node(Info):
                 return None
         return np.array(vals)
 
+    def state_for(self, value: float) -> int | None:
+        """The state a number falls in: the range that holds it (the end ranges take what lies beyond them),
+        else the nearest state value. None when the states have no numbers of their own."""
+        ranges = [(float(s.lo), float(s.hi), i) for i, s in enumerate(self.states) if s.lo is not None and s.hi is not None]
+        if len(ranges) == self.n and self.n:
+            for lo, hi, i in ranges:
+                if lo <= value < hi:
+                    return i
+            return min(ranges, key=lambda r: (min(abs(value - r[0]), abs(value - r[1])), -r[0]))[2]
+        if not any(s.value is not None or s.lo is not None for s in self.states):
+            return None
+        vals = self.state_values()
+        return int(np.argmin(np.abs(vals - value))) if vals is not None else None
+
+    def studied(self) -> tuple[float, float] | None:
+        """The range of numbers the study behind this node covered (from what was typed), else what its states span."""
+        found = re.findall(r"(?<![\d.])-?\d+(?:\.\d+)?", str(self.studied_range or "").replace("\u2212", "-").replace("–", " to "))
+        if len(found) >= 2:
+            a, b = float(found[0]), float(found[1])
+            return min(a, b), max(a, b)
+        ends = [float(x) for s in self.states for x in (s.lo, s.hi) if x is not None]
+        return (min(ends), max(ends)) if ends else None
+
     def invalidate(self):
         self._cpt_cache = None
 
@@ -489,7 +536,7 @@ class Node(Info):
             d["expression"] = self.expression
         if self.param_sources:
             d["param_sources"] = dict(self.param_sources)
-        for k in ("ordered", "icd10", "target", "submodel", "time", "later_of", "w", "color", "display", "watch"):
+        for k in ("ordered", "icd10", "unit", "studied_range", "given_even", "reference", "target", "submodel", "time", "later_of", "w", "color", "display", "watch"):
             v = getattr(self, k)
             if v:
                 d[k] = v
@@ -507,7 +554,7 @@ class Node(Info):
         n.effects = copy.deepcopy(d.get("effects"))
         n.expression = d.get("expression", "")
         n.param_sources = dict(d.get("param_sources", {}))
-        for k in ("ordered", "icd10", "target", "submodel", "time", "later_of", "w", "color", "display", "watch"):
+        for k in ("ordered", "icd10", "unit", "studied_range", "given_even", "reference", "target", "submodel", "time", "later_of", "w", "color", "display", "watch"):
             if k in d:
                 setattr(n, k, d[k])
         n.x = float(d.get("x", 0))
@@ -887,6 +934,9 @@ class Network(Info):
         for m in self.nodes.values():
             if old in m.parents:
                 m.parents = [new if p == old else p for p in m.parents]
+                for said in m.given_even:
+                    if old in said:
+                        said[new] = said.pop(old)
                 for d in (m.noisy, m.effects):
                     if d:
                         for key in ("strengths", "ci", "factors", "ref"):
@@ -1100,6 +1150,8 @@ class Network(Info):
                 a = normalize_rows(a)
         n.table = a
         n.def_type = DEF_TABLE
+        if n.basis == "not known":
+            n.basis = ""
         self.touch_params(n)
 
     def _same_on_twin(self, id: str, do):
@@ -1508,6 +1560,8 @@ class Network(Info):
         if n.expression:
             n.expression = rename_state_in(n.expression, None, old, new)
         n.states[index].name = new
+        if n.reference == old:
+            n.reference = new
         for cid in self.children(id):
             c = self.nodes[cid]
             for d in (c.noisy, c.effects):
@@ -1517,6 +1571,9 @@ class Network(Info):
                             d[key][id][new] = d[key][id].pop(old)
                     if d.get("ref", {}).get(id) == old:
                         d["ref"][id] = new
+            for said in c.given_even:
+                if said.get(id) == old:
+                    said[id] = new
             if c.expression:
                 c.expression = rename_state_in(c.expression, id, old, new)
             c.invalidate()
@@ -1683,6 +1740,20 @@ class Network(Info):
         n = self.node(id)
         self.evidence[n.id] = {"kind": "hard", "state": n.states[n.state_index(state)].name}
         self.touch_evidence()
+
+    def observe_value(self, id: str, value: float, kind: str = "hard") -> str:
+        """Enter an exact number for a node whose states stand for numbers. The state it falls in is what the node
+        shows; equations below it work with the number itself. -> that state's name"""
+        n = self.node(id)
+        value = float(value)
+        if not math.isfinite(value):
+            raise ModelError("That is not a number.")
+        i = n.state_for(value)
+        if i is None:
+            raise ModelError(f"The states of {n.name} have no numbers. Give them numbers or ranges under States first.")
+        self.evidence[n.id] = {"kind": kind, "state": n.states[i].name, "value": value}
+        self.touch_evidence()
+        return n.states[i].name
 
     def observe_soft(self, id: str, likelihood):
         n = self.node(id)

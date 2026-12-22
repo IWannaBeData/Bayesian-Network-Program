@@ -270,6 +270,8 @@ def report_document(doc, ids, title: str | None = None) -> QTextDocument:
                 out.append(f"<tr><td>{_e(s.label or s.name)}</td><td align='right'>{pct(float(marg[j]), 2)}</td>"
                            + (f"<td align='right'>{pct(float(base[j]), 2)}</td>" if base is not None else "") + "</tr>")
             out.append("</table>")
+        elif n.kind == CHANCE and doc.standing(nid) == "unknown":
+            out.append("<p><b>Not known yet:</b> a number it needs is missing.</p>")
         # definition
         if n.kind != DECISION:
             parents = [net.nodes[p].name for p in n.parents if p in net.nodes]

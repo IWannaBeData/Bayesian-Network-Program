@@ -25,8 +25,10 @@ from urllib.parse import unquote
 
 import numpy as np
 
+from ..core import agree as AG
 from ..core import definitions as D
 from ..core import flow as F
+from ..core import gaps as G
 from ..core import measures as M
 from ..core import ranking as R
 from ..core.model import (CHANCE, DECISION, DEF_EFFECTS, DEF_EXPR, DEF_NOISY, DEF_TABLE, RELATIONS, STATUSES, UTILITY,
@@ -56,6 +58,17 @@ NODE_COLS = [
     ("grade", "Evidence grade", 14, ("grade",)),
     ("code", "Code", 12, ("icd 10", "icd10", "classification code")),
     ("target", "Target", 9, ()),
+    ("evidence_type", "Evidence type", 18, ("type of evidence", "node category")),
+    ("basis", "Baseline status", 14, ("number status", "numbers status")),
+    ("basis_from", "Baseline from", 14, ("number from",)),
+    ("basis_note", "Baseline population", 26, ()),
+    ("missing", "What is missing", 40, ("missing", "gaps")),
+    ("studies", "Studies", 8, ("number of studies",)),
+    ("papers", "Papers", 8, ("number of papers",)),
+    ("agree", "Studies agree", 13, ("agreement",)),
+    ("unit", "Unit", 9, ("units",)),
+    ("studied_range", "Studied range", 14, ("range studied", "range in the study")),
+    ("reference", "Reference state", 16, ("assumed state",)),
     ("time", "Over time", 22, ("changes over time", "time", "time step")),
     ("x", "X", 8, ()),
     ("y", "Y", 8, ()),
@@ -69,6 +82,7 @@ SOURCE_FIELDS = [
     ("url", "Link", 26, ("url", "web address")),
     ("journal", "Journal", 24, ("journal name",)),
     ("impact_factor", "Journal impact factor", 11, ("impact factor", "jif", "journal if")),
+    ("impact_estimate", "Impact factor (estimate)", 11, ("impact factor estimate", "estimated impact factor", "jif estimate")),
     ("citations", "Number of citations", 11, ("citation count", "citations", "times cited", "cited by", "no of citations")),
     ("year", "Publication year", 11, ("year", "year of publication", "published")),
     ("study_type", "Article type", 20, ("study type", "design", "study design", "type of study", "publication type")),
@@ -76,6 +90,10 @@ SOURCE_FIELDS = [
                                                     "retraction status", "corrections or retractions", "corrections and retractions")),
     ("correction_note", "Correction notice", 24, ("retraction notice", "correction note", "notice")),
     ("rank", "My rank", 9, ("rank", "importance")),
+    ("order", "Order", 7, ()),
+    ("evidence_type", "Evidence type", 16, ("type of evidence",)),
+    ("compare_group", "Compare group", 24, ()),
+    ("why", "Why this one", 30, ()),
     ("measure", "Measure", 13, ("measure type",)),
     ("value", "Value", 10, ("reported value",)),
     ("ci_low", "95% low", 9, ("95% ci low", "ci low", "lower", "low")),
@@ -102,6 +120,12 @@ CONN_COLS = [
     ("to", "To", 26, ("child", "effect", "outcome", "condition b", "condition b outcome", "to node")),
     ("used", "Used in calculation", 12, ("used", "in calculation", "use in the calculation")),
     ("relation", "Relationship", 22, ("relation", "how they relate")),
+    ("basis", "Number status", 14, ("baseline status",)),
+    ("basis_from", "Number from", 14, ()),
+    ("missing", "What is missing", 36, ("missing", "gaps")),
+    ("studies", "Studies", 8, ("number of studies",)),
+    ("papers", "Papers", 8, ("number of papers",)),
+    ("agree", "Studies agree", 13, ("agreement",)),
     ("confounding", "Could something else explain it", 18, ("something else", "other explanation", "confounding", "confounded")),
     ("description", "Description", 40, ()),
     ("label", "Label", 16, ("arrow label",)),
@@ -289,6 +313,7 @@ class Report:
         self.counts: dict[str, int] = {}
         self.notes: list[str] = []
         self._seen: dict[str, int] = {}
+        self.unknown = 0              # nodes nobody gave a number for
         self.plain_nodes = 0          # nodes made from names when the workbook has no Nodes sheet
 
     def add(self, what: str, k: int = 1):
@@ -414,11 +439,29 @@ def _node_refs(net: Network):
 def _source_row(s: Source, files: str = "", pdf: str = "") -> dict:
     return {"citation": s.citation, "paper_id": s.paper_id, "doi": s.doi, "pmid": s.pmid, "url": s.url, "year": s.year,
             "journal": s.journal, "impact_factor": s.impact_factor, "citations": s.citations, "corrections": s.corrections,
-            "correction_note": s.correction_note, "rank": s.rank, **{("custom", k): v for k, v in s.custom.items()},
+            "correction_note": s.correction_note, "rank": s.rank,
+            "impact_estimate": s.impact_estimate, "evidence_type": s.evidence_type, "compare_group": s.compare_group, "why": s.why, **{("custom", k): v for k, v in s.custom.items()},
             "study_type": s.study_type, "measure": s.measure, "value": s.value, "ci_low": s.ci_low, "ci_high": s.ci_high,
             "p_value": s.p_value, "adjustment": s.adjustment, "comparator": s.comparator, "population": s.population,
             "n": s.n, "followup": s.followup, "setting": s.setting, "location": s.location, "quote": s.quote, "long_quote": s.long_quote,
             "src_notes": s.notes, "src_used": "yes" if s.used else "", "files": files, "pdf": pdf, "row_id": s.row_id, "uid": s.uid}
+
+
+def _standing_row(h, net) -> dict:
+    """The columns that say where the numbers of a node or an arrow stand. The counts are for the reader only."""
+    info = AG.summary(h, net)
+    return {"evidence_type": h.evidence_type, "basis": h.basis, "basis_from": h.basis_from, "basis_note": h.basis_note,
+            "missing": h.missing, "studies": info["studies"] or "", "papers": info["papers"] or "", "agree": info["state"] or h.agree}
+
+
+def _read_standing(h, t, row):
+    for k in ("evidence_type", "basis_from", "basis_note", "missing"):
+        v = t.get(row, k)
+        if v:
+            setattr(h, k, v)
+    said = t.get(row, "agree").lower()
+    h.agree = said if said in (AG.AGREE, AG.DISAGREE) else ""       # the rest is worked out from the studies
+    h.basis = G.basis_from(t.get(row, "basis"))
 
 
 def _sheet(name, cols, dict_rows, extra_headers=(), wrap_keys=(), lists=None):
@@ -503,10 +546,11 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
              "scale": "yes" if n.ordered else "", "defined": DEFINED_LABEL.get(n.def_type, "") if n.kind == CHANCE else "",
              "equation": n.expression if n.def_type == DEF_EXPR else "", "description": n.description, "notes": n.notes,
              "tags": "; ".join(n.tags), "status": n.status, "grade": n.grade, "code": n.icd10,
+             "unit": n.unit, "studied_range": n.studied_range, "reference": n.reference, **_standing_row(n, net),
              "target": "yes" if n.target else "", "x": _n(n.x), "y": _n(n.y), "color": n.color,
              "time": (f"next step of {nref(n.later_of)}" if n.later_of in net.nodes
                       else ("every step" if n.time == "each" else ""))}
-        if n.kind == CHANCE and n.def_type == DEF_TABLE and not n.parents and n.table is not None:
+        if n.kind == CHANCE and n.def_type == DEF_TABLE and not n.parents and n.table is not None and n.basis != G.NOT_KNOWN:
             d["baseline"] = _n(n.table[0]) if n.n == 2 else "; ".join(str(_n(v)) for v in n.table)
         for k, v in n.custom.items():
             d[("custom", k)] = v
@@ -517,7 +561,7 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
     conn_rows = []
     for a in net.arcs.values():
         d = {"from": nref(a.parent), "to": nref(a.child), "used": "yes" if a.used else "no",
-             "relation": a.relation, "confounding": CONFOUNDING_WORDS.get(a.confounding, ""),
+             **_standing_row(a, net), "relation": a.relation, "confounding": CONFOUNDING_WORDS.get(a.confounding, ""),
              "description": a.description, "label": a.label, "notes": a.notes,
              "tags": "; ".join(a.tags), "status": a.status, "grade": a.grade, "color": a.color,
              "width": _n(a.width) if a.width else "", "style": a.style}
@@ -560,10 +604,15 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
             if total * n.n > 200_000:
                 skipped.append(n.name)
                 continue
+            if n.basis == G.NOT_KNOWN and G.even_rows(net, n)[0] == total:
+                continue                    # nobody gave these numbers; an empty cell says so
             if not n.parents and (n.table_lo is None or not np.any(~np.isnan(n.table_lo))) and not n.param_sources:
                 continue                    # already on the Nodes sheet as the baseline chance
+            blank = G.blank_rows(net, n) if n.basis == G.NOT_KNOWN else None
             for flat in range(total):
                 idx = tuple(int(i) for i in np.unravel_index(flat, cards)) if cards else ()
+                if blank is not None and blank[flat]:
+                    continue
                 for j, s in enumerate(n.states):
                     lo = hi = ""
                     if n.table_lo is not None and n.table_lo.shape == n.table.shape:
@@ -594,7 +643,7 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
             word = "odds ratio" if d.get("scale", "odds") == "odds" else "relative risk"
             base = list(d.get("baseline") or D.default_effects(net, n)["baseline"])
             bci = d.get("baseline_ci") or [None, None]
-            for j, s in enumerate(n.states[:-1]):
+            for j, s in enumerate(n.states[:-1] if n.basis != G.NOT_KNOWN else []):
                 model_rows.append({"node": nref(n), "what": "baseline chance", "state": s.name if n.n > 2 else "",
                                    "value": _n(base[j]), "lo": _n(bci[0]) if n.n == 2 else "", "hi": _n(bci[1]) if n.n == 2 else ""})
             for pid in n.parents:
@@ -902,6 +951,14 @@ def load(path: str) -> Network:
                 n.expression = t.get(row, "equation")
             d = _norm(t.get(row, "defined"))
             defined[n.id] = next((k for k, words in DEFINED_WORDS.items() if d in words), DEF_TABLE) if d else ""
+            _read_standing(n, t, row)
+            n.unit, n.studied_range = t.get(row, "unit"), t.get(row, "studied_range")
+            if t.get(row, "reference"):
+                i = _state_of(n, t.get(row, "reference"))
+                if i is None:
+                    rep.note(f"{n.name} has no state “{t.get(row, 'reference')}”, so its Reference state was left out.", "reference")
+                else:
+                    n.reference = n.states[i].name
             if t.get(row, "baseline"):
                 baseline[n.id] = t.get(row, "baseline")
             for i, title in t.extra:
@@ -948,6 +1005,7 @@ def load(path: str) -> Network:
                 arc.description, arc.label, arc.notes = t.get(row, "description"), t.get(row, "label"), t.get(row, "notes")
                 arc.tags = _items(t.get(row, "tags"))
                 arc.status, arc.grade = t.get(row, "status"), t.get(row, "grade")
+                _read_standing(arc, t, row)
                 arc.color, arc.style = t.get(row, "color"), t.get(row, "style")
                 arc.width = float(_num(t.get(row, "width")) or 0.0)
                 for i, title in t.extra:
@@ -1046,6 +1104,8 @@ def load(path: str) -> Network:
     if "probabilities" in found:
         _read_probabilities(net, _Table(*found["probabilities"], PROB_COLS), find_node, rep)
 
+    _tell_unknown(net, "nodes" in found, set(baseline), has_rows, model_rows, rep)
+
     # ---- sources
     by_uid: dict[str, tuple] = {}
     for h in [net] + list(net.nodes.values()) + list(net.arcs.values()) + list(net.submodels.values()):
@@ -1137,6 +1197,16 @@ def load(path: str) -> Network:
         if n.kind == CHANCE:
             try:
                 msgs = D.validate(net, n)
+                if msgs and n.def_type == DEF_EXPR:         # written with the parents' names instead of their IDs?
+                    was, n.expression = n.expression, _names_to_ids(net, n)
+                    n.invalidate()
+                    if n.expression != was:
+                        again = D.validate(net, n)
+                        if again:
+                            n.expression = was
+                            n.invalidate()
+                        else:
+                            msgs = again
             except Exception as e:      # noqa: BLE001
                 msgs = [str(e)]
             works = not msgs
@@ -1151,10 +1221,12 @@ def load(path: str) -> Network:
                 n.notes = (n.notes + "\n" if n.notes else "") + f"Equation from the workbook (not in use): {n.expression}"
                 n.expression = ""
                 n.def_type = DEF_TABLE
+                n.basis = G.NOT_KNOWN
+                n.missing = "; ".join(x for x in (n.missing, "Its equation could not be used, see the notes") if x)
                 n.table_lo = n.table_hi = None
                 net._reset_table(n)
                 n.invalidate()
-                rep.note(f"{n.name}: its equation could not be used ({msgs[0]}). The node has an even table for now and "
+                rep.note(f"{n.name}: its equation could not be used ({msgs[0]}). Its numbers are not known for now and "
                          "the equation text is in its notes.", "bad-equation")
             elif msgs:
                 rep.note(f"{n.name}: {msgs[0]}", "validate")
@@ -1163,13 +1235,55 @@ def load(path: str) -> Network:
         p, c = (net.nodes[i].name for i in waiting[0])
         rep.note(f"{len(waiting)} arrow{'s have' if len(waiting) != 1 else ' has'} a study marked “Used in the model”, but no "
                  f"number in the calculation yet (for example {p} → {c}). Open the arrow and press “Use this number”.")
+    for h in (*net.nodes.values(), *net.arcs.values()):     # keep only what the studies themselves do not already say
+        said, h.agree = h.agree, ""
+        if said and AG.summary(h, net)["state"] != said:
+            h.agree = said
     if rep.plain_nodes:
         rep.note(f"There is no Nodes sheet, so {'each of the ' + str(rep.plain_nodes) + ' names' if rep.plain_nodes > 1 else 'the one name'} "
-                 "on the connections became a yes/no node with an even table.")
+                 "on the connections became a yes/no node whose numbers are not known yet.")
     if rest:
         rep.note("These sheets were not used: " + ", ".join(rest) + ".")
     net.import_report = rep
     return net
+
+
+def _names_to_ids(net, n) -> str:
+    """The equation with the names of the node's parents replaced by their identifiers."""
+    text = n.expression
+    for p in sorted((net.nodes[i] for i in n.parents), key=lambda p: -len(p.name)):
+        text = re.sub(rf"(?<!\w){re.escape(p.name)}(?!\w)", p.id, text, flags=re.I)
+    return text
+
+
+def _tell_unknown(net, listed: bool, baseline: set, has_rows: set, model_rows: list, rep: Report):
+    """A number the workbook does not give is not known. It never becomes an even chance without a word."""
+    base = baseline | {r[0] for r in model_rows if r[1] == "baseline"}
+    own = has_rows | {r[0] for r in model_rows}
+    for n in net.nodes.values():
+        if n.kind != CHANCE or n.later_of:
+            continue
+        if n.def_type == DEF_EXPR:
+            given = bool(n.expression)
+        elif n.def_type == DEF_EFFECTS:
+            given = n.id in base
+        elif n.def_type == DEF_NOISY:
+            given = n.id in own
+        else:
+            left, rows = G.even_rows(net, n)
+            given = n.id in base and not n.parents or n.id in has_rows and not (left and _unnamed_rows(n))
+        if not given:
+            n.basis = G.NOT_KNOWN
+        elif n.basis == G.NOT_KNOWN:
+            n.basis = G.REPORTED if n.basis_from else ""
+            rep.note(f"{n.name} is marked “not known” but has a number, so the number was used.", "known-after-all")
+    k = sum(1 for n in net.nodes.values() if n.basis == G.NOT_KNOWN)
+    if k and listed:
+        rep.unknown = k
+
+
+def _unnamed_rows(n) -> bool:
+    return bool(getattr(n, "_open_rows", False))
 
 
 MAX_CELLS = 1 << 22          # the largest table a workbook may ask for in so many words
@@ -1217,7 +1331,7 @@ def _source_from(t: _Table, row, need_content: bool = True) -> Source | None:
         elif key == "src_used":
             s.used = bool(_yes(v, False))
             continue
-        elif key in ("files", "pdf"):
+        elif key in ("files", "pdf", "order"):      # the order is worked out here, by the person's own rules
             continue
         elif key == "uid":
             s.uid = v
@@ -1489,6 +1603,8 @@ def _read_probabilities(net, t: _Table, find_node, rep: Report):
         n = net.nodes[nid]
         # a row with one state left out gets the remainder there; a row never mentioned keeps its even split
         given = mask.sum(axis=-1)
+        n._open_rows = bool(np.any(given == 0))
+        full = given > 0
         part = np.where(mask, n.table, 0.0).sum(axis=-1)
         one_missing = (given == n.n - 1) & (part <= 1 + 1e-9)
         if np.any(one_missing):
@@ -1498,6 +1614,9 @@ def _read_probabilities(net, t: _Table, find_node, rep: Report):
         if np.any(some):
             rest = np.clip(1.0 - part, 0.0, 1.0) / np.maximum(1, n.n - given)
             n.table = np.where(~mask & some[..., None], rest[..., None], n.table)
+        if n._open_rows and n.parents:          # a row that is reported as even is not an empty one
+            even = full & np.all(np.abs(n.table - 1.0 / n.n) < G.STAND_IN, axis=-1)
+            n.given_even = [{p: net.nodes[p].states[i].name for p, i in zip(n.parents, idx)} for idx in np.argwhere(even)]
         n.invalidate()
         net.touch_params(n)
 

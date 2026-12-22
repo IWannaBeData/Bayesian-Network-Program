@@ -84,6 +84,17 @@ def _replace(tmp: str, path: str):
     raise OSError(f"Windows would not let the file be replaced (another program is using it): {last}")
 
 
+def _tell_blanks(net: Network, d: dict):
+    """Before 1.4 a node without numbers was saved as an even table. Say of those that nobody gave them numbers."""
+    by = tuple(int(x) for x in re.findall(r"\d+", str(d.get("saved_by") or ""))[:2])
+    if by < (1, 4):
+        from ..core.gaps import flag_blank
+        k = flag_blank(net)
+        if k:
+            net.notices.append(f"{k:,} node{'s have' if k != 1 else ' has'} no numbers yet and {'are' if k != 1 else 'is'} now shown as "
+                               "not known instead of 50/50. Where an even chance is right, select the node and say so.")
+
+
 def load(path: str) -> Network:
     if not zipfile.is_zipfile(path):
         return load_json(path)
@@ -91,6 +102,7 @@ def load(path: str) -> Network:
         d = json.loads(z.read("model.json").decode("utf-8"))
         net = Network.from_dict(d)
         net.newer = _newer(d)
+        _tell_blanks(net, d)
         names = z.namelist()
         for name in names:
             if name.startswith("blobs/") and len(name) > 6:
@@ -113,6 +125,7 @@ def load_json(path: str) -> Network:
         d = json.load(f)
     net = Network.from_dict(d)
     net.newer = _newer(d)
+    _tell_blanks(net, d)
     return net
 
 

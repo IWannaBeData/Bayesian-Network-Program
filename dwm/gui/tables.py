@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
                                QTableView, QToolTip, QVBoxLayout, QWidget)
 
 from ..core import definitions as D
+from ..core import gaps as G
 from ..core import measures as M
 from ..core.model import CHANCE, DEF_TABLE, UTILITY, ModelError, Source
 from . import theme as T
@@ -241,6 +242,16 @@ class CptModel(QAbstractTableModel):
             return fmt(v * 100, 3) + "%"
         return fmt(v, 5)
 
+    def _blank(self, r: int) -> bool:
+        """Is this a row nobody gave a number for?"""
+        n = self.node
+        if n is None or n.basis != G.NOT_KNOWN or n.kind != CHANCE or not self._current():
+            return False
+        key = (self.doc.net.param_rev, self.doc.net.struct_rev)
+        if getattr(self, "_blank_key", None) != key:
+            self._blank_key, self._blank_rows = key, G.blank_rows(self.doc.net, n)
+        return self._blank_rows is not None and r < len(self._blank_rows) and bool(self._blank_rows[r])
+
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
         if not index.isValid() or self._table is None:
             return None
@@ -258,6 +269,10 @@ class CptModel(QAbstractTableModel):
                 return "parent"
             return None
         j = c - P
+        if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.EditRole, VALUE_ROLE, KIND_ROLE, Qt.ItemDataRole.ToolTipRole) \
+                and self._blank(r):
+            return {Qt.ItemDataRole.DisplayRole: "not known", Qt.ItemDataRole.EditRole: "", VALUE_ROLE: None, KIND_ROLE: "blank",
+                    Qt.ItemDataRole.ToolTipRole: "Nobody has given this number yet. Type it here."}[role]
         if role == Qt.ItemDataRole.DisplayRole:
             return self.text(self._value(r, j))
         if role == Qt.ItemDataRole.EditRole:
@@ -492,7 +507,7 @@ class CptDelegate(QStyledItemDelegate):
                         p.setPen(QColor(T.TEXT_3))
                         p.setFont(T.font(7))
                         p.drawText(r.adjusted(5, 1, -4, -5), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, ci_text)
-            p.setPen(QColor(T.BAD if kind == "bad" else T.TEXT))
+            p.setPen(QColor(T.BAD if kind == "bad" else T.TEXT_3 if kind == "blank" else T.TEXT))
             p.setFont(T.font(9))
             p.drawText(r.adjusted(4, 0, -7, -3), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, str(index.data()))
         p.setPen(QColor(T.GRID))

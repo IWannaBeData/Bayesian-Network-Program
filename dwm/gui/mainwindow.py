@@ -16,6 +16,7 @@ from .. import APP_NAME, FULL_NAME, __version__, examples
 from .. import io as IO
 from ..core import analysis as A
 from ..core import flow as F
+from ..core import gaps as G
 from ..core import layout as LY
 from ..core import linknumbers as K
 from ..core import ranking as RK
@@ -39,6 +40,7 @@ from ..core import timesteps as TS
 from .inspector import Inspector, soft_evidence_dialog
 from .trace import note, watch_keys
 from .outline import CommandPalette, LibraryPanel, MiniMap, OutlinePanel, Welcome
+from .knowledge import GapsPanel
 from .panels import AskNextPanel, ConsolePanel, ImpactPanel, ScenariosPanel, SensitivityPanel, WatchPanel
 from .charts import pct, set_decimals, set_small_style
 from .widgets import HelpButton, natural_key, ask_text, bus, button, confirm, info, link, row, run_dialog, tool
@@ -347,6 +349,7 @@ class MainWindow(QMainWindow):
         self.dock_insp.raise_()
         self.watch = WatchPanel(self.doc)
         self.asknext = AskNextPanel(self.doc)
+        self.gaps = GapsPanel(self.doc)
         self.sens = SensitivityPanel(self.doc)
         self.impact = ImpactPanel(self.doc)
         self.scenarios = ScenariosPanel(self.doc)
@@ -354,6 +357,7 @@ class MainWindow(QMainWindow):
         self.bottom = QTabWidget()
         self.bottom.setDocumentMode(True)
         for w, title, tip in ((self.watch, "Watch", "Your targets and watched nodes"),
+                              (self.gaps, "Gaps", "What is missing or a guess, the most useful to fix first"),
                               (self.asknext, "What to ask next", "Which finding would tell you most"),
                               (self.sens, "Sensitivity", "Which numbers matter most"),
                               (self.impact, "Evidence impact", "What each finding did"),
@@ -362,6 +366,7 @@ class MainWindow(QMainWindow):
             i = self.bottom.addTab(w, title)
             self.bottom.setTabToolTip(i, tip)
             w.select_node.connect(self.go_to_node)
+        self.gaps.open_arc.connect(self.go_to_arc)
         self.dock_bottom = self._dock("Analysis", self.bottom, Qt.DockWidgetArea.BottomDockWidgetArea)
         self.resizeDocks([self.dock_left, self.dock_insp], [250, 420], Qt.Orientation.Horizontal)
         self.resizeDocks([self.dock_bottom], [310], Qt.Orientation.Vertical)
@@ -600,6 +605,7 @@ class MainWindow(QMainWindow):
         self.a_settings = A_("Calculation settings…", self.calc_settings, menu_path="Network")
         self.a_save_lib = A_("Save selection to library", self.save_to_library, None, "star", menu_path="Network")
 
+        self.a_gaps = A_("Gaps: what is missing or a guess", lambda: self.show_panel(self.gaps), None, "question", menu_path="Analyze")
         self.a_ask = A_("What to ask next", lambda: self.show_panel(self.asknext), None, "question", menu_path="Analyze")
         self.a_sens = A_("Sensitivity analysis", lambda: self.show_panel(self.sens), None, "chart", menu_path="Analyze")
         self.a_impact = A_("Evidence impact", lambda: self.show_panel(self.impact), None, "impact", menu_path="Analyze")
@@ -766,7 +772,7 @@ class MainWindow(QMainWindow):
         m.addActions([self.a_add_test, self.a_save_lib, self.a_settings])
 
         m = mb.addMenu("&Analyze")
-        m.addActions([self.a_ask, self.a_sens, self.a_impact, self.a_scen, self.a_run_tests])
+        m.addActions([self.a_gaps, self.a_ask, self.a_sens, self.a_impact, self.a_scen, self.a_run_tests])
         m.addSeparator()
         m.addActions([self.a_path, self.a_mpe, self.a_time])
         m.addSeparator()
@@ -842,13 +848,13 @@ class MainWindow(QMainWindow):
         tb.addWidget(spacer)
         sb = QToolButton()
         sb.setIcon(T.icon("search", T.TEXT_3, 16))
-        sb.setText("Search nodes and commands    Ctrl+K")
+        sb.setText("Find a node or enter a finding    Ctrl+K")
         sb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         sb.setStyleSheet(f"QToolButton {{ border: 1px solid {T.BORDER_STRONG}; border-radius: 6px; padding: 5px 12px; color: {T.TEXT_3}; background: {T.BG}; }}"
                          f"QToolButton:hover {{ border-color: {T.ACCENT}; }}")
         sb.clicked.connect(self.palette.open_at)
         sb.setMinimumWidth(270)
-        sb.setToolTip("Search nodes and commands (Ctrl+K)")
+        sb.setToolTip("Find a node, or type a finding: its name and a state or a number, such as “heavy traffic yes” (Ctrl+K)")
         tb.addWidget(sb)
         tb.addSeparator()
         a = self.dock_bottom.toggleViewAction()
@@ -1152,7 +1158,9 @@ class MainWindow(QMainWindow):
             self.method_label.setToolTip("The network changed and is being recalculated. The numbers on screen belong to "
                                          "the state before the change until the new ones arrive.")
         obs = [e for e in net.evidence.values() if e.get("kind") != "do"]
-        if obs:
+        if obs and G.evidence_waits(self.doc.net):
+            self.pe_label.setText("")           # how likely the findings are together needs a number nobody gave
+        elif obs:
             p = math.exp(r.log_pe) if r.log_pe > -700 else 0.0
             self.pe_label.setText(f"These findings together: {pct(p)}")
             self.pe_label.setToolTip("How likely this combination of findings is under the model, before knowing anything else.")
@@ -1341,6 +1349,16 @@ class MainWindow(QMainWindow):
             self.go_to_node(a.child)
             self.inspector.show_arc(key)
         self.dock_insp.raise_()
+
+    def enter_finding(self, nid: str, state=None, value=None):
+        """Go to a node and say what is the case there (the search box). Neither state nor value: take it back."""
+        if nid not in self.doc.net.nodes:
+            return
+        self.go_to_node(nid)
+        if value is not None:
+            self.doc.set_value(nid, value)
+        else:
+            self.doc.set_evidence(nid, None if state is None else "hard", state)
 
     def _view_center(self) -> QPointF:
         return self.view.mapToScene(self.view.viewport().rect().center())

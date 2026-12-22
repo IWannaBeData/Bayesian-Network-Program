@@ -173,7 +173,7 @@ yourself.
 You need Python 3.11 or newer.
 
 ```
-git clone https://github.com/IWannaBeData/Open-Source-Bayesian-Network.git
+git clone https://github.com/IWannaBeData/Bayesian-Network-Program.git
 cd Open-Source-Bayesian-Network
 python -m venv .venv
 .venv/bin/pip install -r requirements.txt        # on Windows: .venv\Scripts\pip install -r requirements.txt

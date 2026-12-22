@@ -207,6 +207,8 @@ def apply_update(net: Network, proposal: dict, nodes=None):
         if nid.startswith("_") or (nodes is not None and nid not in nodes):
             continue
         net.nodes[nid].table = np.array(p["new"], dtype=float)
+        if net.nodes[nid].basis == "not known":
+            net.nodes[nid].basis = "worked out"
         net.touch_params(net.nodes[nid])
 
 
@@ -225,6 +227,10 @@ def score_cases(net: Network, data: dict[str, np.ndarray], target: str, state=No
         probs[k] = res[target] if not res.error else np.full(t.n, 1.0 / t.n)
         if progress and k % 50 == 0 and progress(k, len(rows)) is False:
             break
+    told = ~np.isnan(probs).any(axis=1)
+    if len(rows) and not told.any():
+        raise ModelError(f"{t.name} is not known for any of these cases: the network still lacks numbers it needs.")
+    rows, probs = rows[told], probs[told]
     y = truth[rows]
     pred = probs.argmax(axis=1)
     conf = np.zeros((t.n, t.n), dtype=int)

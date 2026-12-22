@@ -388,6 +388,35 @@ TOPICS = [
             "When nothing moves, a line above the canvas says why, with a button that fixes it. The thin gray tick on each bar shows where the value was before any evidence."),
      "backward", "Show me backward reasoning"),
 
+    ("notknown", "Asking questions", "Not known, guesses and gaps",
+     "A number nobody gave is shown as not known. It never becomes 50/50.",
+     "<p>A new node has no numbers, so it says <b>not known</b>, and so does every answer that needs its number. Type the number and "
+     "they all fill in. Answers that do not need it are shown as usual.</p>"
+     "<p><b>These numbers are</b> (under Probabilities) says where a number stands: reported in a study, worked out from studies, a guess, "
+     "or not known. Every answer that rests on a guess says so, with the node the guess is in.</p>"
+     "<p><b>Assumes.</b> When nobody knows how common a cause is, the chance of its effect without that cause can still be known. "
+     "Until you set the cause, it counts as absent, and the answer says <i>Assumes: no …</i>. The cause itself stays not known. Pick another state "
+     "under <i>Until it is set, assume</i>, or switch the rule off in the Gaps list.</p>"
+     "<p><b>Gaps</b> (Analyze menu) lists everything that is missing or a guess. The lines at the top unlock the most answers.</p>"
+     + ex("Made-up numbers. <i>Late delivery</i> is 5% without heavy traffic and the odds are 3 times higher with it, but nobody knows how "
+          "often traffic is heavy. <i>Heavy traffic</i> shows <i>not known</i>; <i>Late delivery</i> shows 5% and <i>Assumes: no Heavy traffic</i>. "
+          "Set <i>Heavy traffic = yes</i> and it shows 13.6%: odds of 5% are 0.0526, times 3 is 0.158, and 0.158 / 1.158 = 13.6%. No rate of heavy traffic was needed for either.")
+     + here("Click a node that is not known: the page on the right says which number is missing, offers <b>Enter its number</b>, and, when it can be "
+            "told, between which two chances the answer must lie. If the states really are equally likely, like a coin, click <b>50/50 is right</b>."), "", ""),
+
+    ("values", "Asking questions", "Typing an exact value",
+     "Type a number such as 42.5 and see the chance and odds that follow.",
+     "<p>A node whose states are numbers or ranges has a box <b>Exact value</b>. The node shows the range the number falls in; an equation "
+     "below it works with the number itself, not with the middle of the range.</p>"
+     "<p>On a node with an equation, <b>Type the values it depends on</b> puts all its inputs in one place, with the answer under them: the chance, "
+     "about 1 in how many, the odds, and the equation with your numbers in it.</p>"
+     + ex("Made-up numbers. <i>Breakdown</i> has the equation <i>logistic(-6 + 0.05*mileage)</i>, with mileage in thousands. Type 90: "
+          "-6 + 0.05 × 90 = -1.5, and logistic(-1.5) = 18.2%, about 1 in 5, odds 0.223. Type 100: 26.9%, odds 0.368. Each extra 10 multiplies the odds by e^0.5 = 1.65.")
+     + here("Click the node and type under <b>What do you know about it?</b>, or press Ctrl+K and type the name and the number, such as "
+            "<i>mileage 90</i>. A value outside the range the study covered is accepted with a warning, because the equation was never tested there. "
+            "Empty the box to take the value back.")
+     + note("The unit and the studied range come from the Excel columns <i>Unit</i> and <i>Studied range</i>."), "", ""),
+
     ("soft", "Asking questions", "Uncertain evidence",
      "For findings you are not sure about.",
      "<p>Sometimes a finding is not certain: a borderline reading, a second-hand report, a vague recollection. Uncertain (soft) "
@@ -511,6 +540,10 @@ TOPICS = [
      "counts and put the most important at the top. Two studies are compared by the first one; only a tie goes on to the next.</p>"
      "<p>For <b>article type</b> you keep your own list, best first (systematic review and meta-analysis, meta-analysis, cohort and "
      "so on), and can add any type you come across.</p>"
+     "<p>To begin with, the order is: corrections, then journal impact factor, then publication year. An impact factor you only "
+     "guessed goes in its own box and is always shown as an estimate; it is used when the real one is missing.</p>"
+     "<p>Every node and arrow says how many papers it has, whether they agree, and which one is in use. Two studies <b>disagree</b> when "
+     "they report the same kind of number and their 95% intervals do not overlap.</p>"
      "<p><b>My rank</b> on a study (1 = first) goes before the automatic order. A study that does not give a fact comes after those "
      "that do. A <b>retracted</b> paper is marked in red wherever it is shown.</p>"
      + ex("Made-up papers on one arrow: X is a cohort from 2022, Y a meta-analysis from 2019, Z a trial from 2021 that was retracted. "
@@ -734,10 +767,11 @@ TOPICS = [
      "path", "Show me explaining away"),
 
     ("find", "Seeing what is going on", "Search and commands",
-     "One box finds nodes, text inside them, and every command.",
-     "<p>Press <b>Ctrl+K</b> and start typing. Results include nodes by name or identifier, text inside descriptions, notes, tags and "
+     "One box finds nodes, enters findings, and runs every command.",
+     "<p>Press <b>Ctrl+K</b> and start typing. The first nodes found have a button for each state: click one to enter it. Or type the "
+     "finding: a name and a state, or a name and a number. Put commas between several to enter them all at once.</p><p> Results include nodes by name or identifier, text inside descriptions, notes, tags and "
      "sources, and commands by name.</p>"
-     + ex("Type “traffic” to jump to <i>Heavy traffic</i>. Type a first author’s name to find every node and arrow citing that study. "
+     + ex("Type “traffic yes” and press Enter: <i>Heavy traffic</i> is set to yes and you are taken to it. Type “traffic yes, rush hour no” to set two. Type “traffic” to jump to <i>Heavy traffic</i>. Type a first author’s name to find every node and arrow citing that study. "
           "Type “export” to see every export command.")
      + here("Enter jumps to the first result, wherever it lives, and opens its section if needed."), "", ""),
 
@@ -943,7 +977,9 @@ TOPICS = [
      "<p>A workbook holds the whole network as plain tables, one sheet per kind of thing, so you can build or change a network in "
      "Excel and bring it in with everything attached: the nodes, how they connect, the numbers, and where each number comes from.</p>"
      "<table cellpadding='4' cellspacing='0'>"
-     "<tr><td><b>Nodes</b></td><td>one row per node: name, section, states, how it is defined, its equation, notes, tags, your own columns</td></tr>"
+     "<tr><td><b>Nodes</b></td><td>one row per node: name, section, states, how it is defined, its equation, notes, tags, your own columns. "
+     "<i>Evidence type</i>, <i>Baseline status</i> (reported, worked out, guess, not known), <i>What is missing</i>, <i>Unit</i> and <i>Studied range</i> "
+     "fill in what the program shows about each node. An empty baseline is not known</td></tr>"
      "<tr><td><b>Connections</b></td><td>one row per arrow: From, To, whether it is used in the calculation, how the two relate</td></tr>"
      "<tr><td><b>Sources</b></td><td>one row per study, filed on a node (Node) or on a link (From and To), values exactly as typed, "
      "with the facts for <a href=\"guide:ranking\">ranking</a>: journal, impact factor, citations, year, article type, "

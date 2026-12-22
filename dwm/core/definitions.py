@@ -857,6 +857,10 @@ def _expr_dist(net, n: Node, cfg):
     code, names = compile_expression(n.expression)
     parents = [net.nodes[p] for p in n.parents]
     pvals = [p.state_values() for p in parents]
+    for i, p in enumerate(parents):             # a finding given as an exact number (see Engine.with_values)
+        v = (getattr(n, "_exact", None) or {}).get(p.id)
+        if v is not None:
+            pvals[i] = [v] * p.n
     unknown = names - set(n.parents) - set(FUNCTIONS) - {"normal", "True", "False", "None"}
     if unknown:
         raise ModelError(f"{n.id}: the formula mentions {', '.join(sorted(unknown))}, "

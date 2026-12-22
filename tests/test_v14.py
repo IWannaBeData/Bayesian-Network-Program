@@ -1,0 +1,282 @@
+"""Version 1.4: numbers nobody gave, exact values, search, counted papers. All numbers here are made up."""
+import math
+
+import numpy as np
+import pytest
+
+from dwm.core import agree as AG
+from dwm.core import analysis as A
+from dwm.core import find as FD
+from dwm.core import gaps as G
+from dwm.core.model import DEF_EFFECTS, DEF_EXPR, ModelError, Network, Source
+from dwm.io import excel, native
+from dwm.io import tabular as TB
+
+
+def random_net(rng, n=6):
+    net = Network("t")
+    ids = [f"n{i}" for i in range(n)]
+    for i, x in enumerate(ids):
+        net.add_node(x, x, "chance", ("a", "b", "c")[:int(rng.integers(2, 4))])
+        for p in ids[:i]:
+            if rng.random() < 0.4 and len(net.nodes[x].parents) < 3:
+                net.add_arc(p, x)
+    for x in ids:
+        fill(net, x, rng)
+    return net
+
+
+def fill(net, x, rng, rows=None):
+    n = net.nodes[x]
+    t = np.array(n.table, dtype=float).reshape(-1, n.n)
+    r = rng.dirichlet(np.ones(n.n), size=len(t))
+    keep = np.ones(len(t), bool) if rows is None else rows
+    t[keep] = r[keep]
+    n.table = t.reshape(np.shape(n.table))
+    net.touch_params(n)
+
+
+def test_what_is_called_known_never_depends_on_a_missing_number():
+    """Fill the missing numbers in at random, many times: an answer that is not called unknown must not move, and one
+    that is called unknown must."""
+    rng = np.random.default_rng(5)
+    moved = held = 0
+    for _ in range(140):
+        net = random_net(rng)
+        net.settings["assume_absent"] = False
+        ids = list(net.nodes)
+        blank = {}
+        for x in rng.choice(ids, size=int(rng.integers(1, 3)), replace=False):
+            n = net.nodes[x]
+            rows = rng.random(np.asarray(n.table).reshape(-1, n.n).shape[0]) < 0.6
+            if not rows.any():
+                rows[0] = True
+            t = np.array(n.table).reshape(-1, n.n)
+            t[rows] = 1.0 / n.n
+            n.table = t.reshape(n.table.shape)
+            net.touch_params(n)
+            n.basis = G.NOT_KNOWN
+            blank[x] = rows
+        for x in rng.choice(ids, size=int(rng.integers(0, 4)), replace=False):
+            n, how = net.nodes[x], rng.random()
+            if how < 0.55:
+                net.observe(x, int(rng.integers(n.n)))
+            elif how < 0.75:
+                net.intervene(x, int(rng.integers(n.n)))
+            else:
+                net.observe_soft(x, list(rng.uniform(0.1, 1, n.n)))
+        said = G.standing(net)
+        shown = net.engine().infer()
+        answers = []
+        for _k in range(4):
+            trial = net.copy()
+            for x, rows in blank.items():
+                fill(trial, x, rng, rows)
+                trial.nodes[x].basis = ""
+            answers.append(trial.engine().infer())
+        for x in ids:
+            spread = np.ptp(np.array([a[x] for a in answers]), axis=0).max()
+            if said.get(x) == G.UNKNOWN:
+                assert np.isnan(shown[x]).all()
+                moved += spread > 1e-9
+                held += spread <= 1e-9
+            else:
+                assert spread < 1e-9, (x, said)
+                assert np.allclose(shown[x], answers[0][x], atol=1e-9)
+        pe = np.ptp([a.log_pe for a in answers])
+        if not G.evidence_waits(net):
+            assert pe < 1e-9
+        some = next((x for x in ids if said.get(x) == G.UNKNOWN), None)
+        b = G.bounds(net, some) if some else None
+        if b:
+            for a in answers:
+                for (lo, hi), v in zip(b, a[some]):
+                    assert lo - 1e-6 <= v <= hi + 1e-6
+    assert moved > 200 and held < moved * 0.02
+
+
+def disease_net():
+    net = Network("t")
+    net.add_node("cause", "Cause", "chance", ("yes", "no"))
+    net.add_node("effect", "Effect", "chance", ("yes", "no"))
+    net.add_arc("cause", "effect")
+    net.set_def_type("effect", DEF_EFFECTS)
+    e = net.nodes["effect"]
+    e.effects["baseline"] = [0.05, 0.95]
+    e.effects["scale"] = "odds"
+    e.effects.setdefault("factors", {})["cause"] = {"yes": {"v": 3.0}}
+    net.nodes["cause"].basis = G.NOT_KNOWN
+    net.touch_params(e)
+    return net
+
+
+def test_a_cause_without_a_rate_counts_as_absent_and_says_so():
+    net = disease_net()
+    r = net.engine().infer()
+    assert r["effect"][0] == pytest.approx(0.05) and np.isnan(r["cause"]).all()
+    assert G.standing(net) == {"cause": "unknown", "effect": "assumes"}
+    assert G.assumed_words(net, "cause") == "no Cause"
+    net.observe("cause", "yes")
+    assert net.engine().infer()["effect"][0] == pytest.approx(3 / 19 / (1 + 3 / 19))        # the odds of 5% are 1/19
+    assert G.standing(net) == {}
+    net.clear_evidence()
+    net.observe("effect", "yes")                                      # how likely the cause is now needs its rate
+    assert np.isnan(net.engine().infer()["cause"]).all()
+    net.clear_evidence()
+    net.settings["assume_absent"] = False
+    net.touch_params()
+    assert np.isnan(net.engine().infer()["effect"]).all()
+    lo, hi = G.bounds(net, "effect")[0]
+    assert lo == pytest.approx(0.05, abs=1e-6) and hi == pytest.approx(3 / 22, abs=1e-6)
+
+
+def test_nothing_is_worked_out_from_a_stand_in():
+    net = disease_net()
+    net.settings["assume_absent"] = False
+    net.touch_params()
+    for f in (A.value_of_information, A.sensitivity):
+        with pytest.raises(ModelError, match="not known yet.*Cause"):
+            f(net, "effect")
+    net.observe("effect", "yes")
+    assert math.isnan(A.conflict(net)["conflict"])
+    with pytest.raises(ModelError, match="Cause"):
+        net.engine().mpe()
+    from dwm.core import linknumbers as K
+    with pytest.raises(ModelError, match="How common Cause is"):
+        K.chance_without(net, "cause", {"yes": (3.0, None, None)}, "odds", 0.1)
+
+
+def test_typing_the_number_makes_it_known():
+    net = disease_net()
+    before = G.marks(net)
+    net.nodes["cause"].table = np.array([0.2, 0.8])
+    net.touch_params(net.nodes["cause"])
+    assert G.settle(net, before) == {} and G.standing(net) == {}
+
+
+def equation_net():
+    net = Network("t")
+    n = net.add_node("level", "Level", "chance", ("low", "middle", "high"))
+    for s, (lo, hi) in zip(n.states, ((7, 10), (10, 13), (13, 17))):
+        s.lo, s.hi = lo, hi
+    n.basis, n.unit, n.studied_range = G.NOT_KNOWN, "g/dL", "7.2 to 16.8"
+    net.add_node("out", "Outcome", "chance", ("yes", "no"))
+    net.add_arc("level", "out")
+    net.set_def_type("out", DEF_EXPR)
+    net.nodes["out"].expression = "logistic(2.1 - 0.31*level)"
+    net.touch_params()
+    return net
+
+
+def test_an_exact_value_goes_into_the_equation_as_it_is(tmp_path):
+    net = equation_net()
+    assert np.isnan(net.engine().infer()["out"]).all()
+    for v, state in ((9.5, "low"), (9.99, "low"), (10, "middle"), (16, "high"), (5, "low"), (20, "high")):
+        assert net.observe_value("level", v) == state
+        want = 1 / (1 + math.exp(-(2.1 - 0.31 * v)))
+        assert net.engine().infer()["out"][0] == pytest.approx(want, abs=1e-12)
+    p = str(tmp_path / "x.dwm")
+    native.save(net, p)
+    back = native.load(p)
+    assert back.evidence["level"]["value"] == 20 and back.nodes["level"].studied() == (7.2, 16.8)
+    net.observe("level", "low")                                      # only the range is known: its middle
+    assert net.engine().infer()["out"][0] == pytest.approx(1 / (1 + math.exp(-(2.1 - 0.31 * 8.5))))
+
+
+def test_search_reads_findings():
+    net = equation_net()
+    net.add_node("type_2_diabetes", "Type 2 diabetes", "chance", ("yes", "no"))
+    net.add_node("diabetes_type", "Diabetes type", "chance", ("one", "two"))
+
+    def best(text):
+        return [FD.words_for(h[0]) if h else None for h in FD.read(net, text)]
+    assert best("level 9.5") == ["Level = 9.5 g/dL"] and best("LEVEL = 9.5 g/dl") == ["Level = 9.5 g/dL"]
+    assert best("level 9.5g/dL") == ["Level = 9.5 g/dL"]
+    assert best("level 9.5 kg") == [None]                             # another unit is not taken for this one
+    assert best("type 2 diabetes yes, level high") == ["Type 2 diabetes = yes", "Level = high"]
+    assert best("type 2 diabetes positive") == ["Type 2 diabetes = yes"]
+    assert best("type 2 diabetes") == [None] and best("diabetes") == [None]
+    assert best("outcome maybe") == [None] and FD.read(net, "") == []
+    assert [n.id for n in FD.nodes_named(net, "diabetes")][:2] == ["diabetes_type", "type_2_diabetes"]
+
+
+def study(c, v, lo="", hi="", m="OR", **k):
+    return Source(citation=c, paper_id=c, measure=m, value=str(v), ci_low=str(lo), ci_high=str(hi), **k)
+
+
+def test_papers_are_counted_and_compared():
+    net = disease_net()
+    a = net.arcs[("cause", "effect")]
+    a.sources = [study("A", 1.9, 1.5, 2.4, impact_factor="12.1", year="2020"), study("B", 1.1, 0.9, 1.3, impact_estimate="3", year="2023"),
+                 study("A", 1.8, 1.4, 2.3), study("C", 0.4, 0.3, 0.6, m="Prevalence")]
+    s = AG.summary(a, net)
+    assert (s["papers"], s["studies"], s["state"], s["top"].citation) == (3, 4, "disagree", "A")
+    assert s["used"] is None
+    a.sources = [study("A", 1.9, 1.5, 2.4), study("B", 1.7, 1.2, 2.2, used=True, why="Largest study")]
+    s = AG.summary(a, net)
+    assert s["state"] == "agree" and s["why"] == "Largest study"
+    a.sources = [study("A", 1.9), study("B", 1.7)]
+    assert AG.summary(a, net)["state"] == "not compared"
+
+
+def test_a_workbook_says_what_is_not_known(tmp_path):
+    p = str(tmp_path / "w.xlsx")
+    TB.write_xlsx(p, [{"name": n, "rows": r} for n, r in (
+        ("Nodes", [["Node", "ID", "States", "Baseline chance", "Baseline status", "Reference state", "Evidence type", "Unit",
+                    "State numbers", "Defined by", "Equation"],
+                   ["Group", "", "Worldwide; East; West", "", "not known", "Worldwide", "Demographic", "", "", "", ""],
+                   ["Sugar", "", "yes, no", "", "", "", "Disease", "", "", "", ""],
+                   ["Eyes", "", "yes, no", "", "", "", "", "", "", "", ""],
+                   ["Coin", "", "yes, no", 0.5, "", "", "", "", "", "", ""],
+                   ["Blood level", "", "low, high", "", "", "", "", "g/dL", "7 to 11; 11 to 17", "", ""],
+                   ["Mood", "", "yes, no", "", "", "", "", "", "", "equation", "logistic(2.1 - 0.31*Blood level)"]]),
+        ("Connections", [["From", "To", "Used in calculation"], ["Group", "Sugar", "yes"], ["Sugar", "Eyes", "yes"],
+                         ["Blood level", "Mood", "yes"]]),
+        ("Probabilities", [["Node", "When", "State", "Probability"], ["Sugar", "Group = Worldwide", "yes", 0.105],
+                           ["Sugar", "Group = East", "yes", 0.5], ["Eyes", "Sugar = yes", "yes", 0.27]]))])
+    for net in (excel.load(p), None):
+        if net is None:
+            again = str(tmp_path / "again.xlsx")
+            excel.save(excel.load(p), again)
+            net = excel.load(again)
+        assert net.import_report.lines() == []
+        r = net.engine().infer()
+        assert r["sugar"][0] == pytest.approx(0.105) and np.isnan(r["eyes"]).all() and r["coin"][0] == 0.5
+        assert G.standing(net) == {"group": "unknown", "sugar": "assumes", "eyes": "unknown", "blood_level": "unknown", "mood": "unknown"}
+        assert G.assumed_words(net, "group") == "Group = Worldwide"
+        net.observe("group", "East")
+        assert net.engine().infer()["sugar"][0] == 0.5 and "sugar" not in G.standing(net)     # a reported 50% stays one
+        net.observe("group", "West")
+        assert np.isnan(net.engine().infer()["sugar"]).all()
+        net.observe("sugar", "yes")
+        assert net.engine().infer()["eyes"][0] == pytest.approx(0.27)
+        net.observe_value("blood_level", 9.5)
+        assert net.engine().infer()["mood"][0] == pytest.approx(1 / (1 + math.exp(0.845)))
+        kinds = {(g["kind"], g["name"]) for g in G.gaps(net)}
+        assert ("number", "Eyes") in kinds and ("number", "Coin") not in kinds
+
+
+def test_renaming_and_reordering_keep_the_even_row_that_was_reported():
+    net = Network("t")
+    for i in ("a", "b", "c"):
+        net.add_node(i, i, "chance", ("yes", "no"))
+    net.add_arc("a", "c")
+    net.add_arc("b", "c")
+    c = net.nodes["c"]
+    c.basis, c.given_even = G.NOT_KNOWN, [{"a": "yes", "b": "no"}]
+    net.reorder_parents("c", ["b", "a"])
+    assert list(G.blank_rows(net, c)) == [True, True, False, True]            # b = no, a = yes
+    net.rename_state("b", 1, "never")
+    assert list(G.blank_rows(net, c)) == [True, True, False, True]
+    back = Network.from_dict(net.to_dict())
+    assert list(G.blank_rows(back, back.nodes["c"])) == [True, True, False, True]
+
+
+def test_old_files_with_even_numbers_open_as_not_known():
+    net = Network("t")
+    net.add_node("x", "X", "chance", ("yes", "no"))
+    net.add_node("y", "Y", "chance", ("yes", "no"))
+    net.set_table("y", [0.2, 0.8])
+    assert G.flag_blank(net) == 1 and net.nodes["x"].basis == G.NOT_KNOWN and net.nodes["y"].basis == ""
+
+

@@ -21,7 +21,7 @@ CRITERIA = {
     "citations": ("Number of citations", "most cited first"),
     "sample_size": ("Sample size", "largest first"),
 }
-DEFAULT_ORDER = ["corrections", "article_type", "year", "citations", "impact_factor", "sample_size"]
+DEFAULT_ORDER = ["corrections", "impact_factor", "year", "citations", "article_type", "sample_size"]
 DEFAULT_OFF = ["sample_size"]
 DEFAULT_TYPES = ["Systematic review and meta-analysis", "Meta-analysis", "Systematic review", "Randomized trial",
                  "Cohort", "Case-control", "Cross-sectional", "Survey", "Registry", "Case series", "Case report",
@@ -113,6 +113,8 @@ def _place(source, key, types):
         return type_place(source.study_type, types)
     text = {"year": source.year, "impact_factor": source.impact_factor, "citations": source.citations,
             "sample_size": source.n}[key]
+    if key == "impact_factor" and number(text) is None:
+        text = source.impact_estimate           # better than nothing, and always shown as an estimate
     if key == "year":
         m = re.search(r"\b(1[5-9]|20|21)\d\d\b", str(text or ""))
         return -float(m.group(0)) if m else None
@@ -160,6 +162,8 @@ def reason(first, second, net) -> str:
 
 
 def _shown(s, key) -> str:
+    if key == "impact_factor" and number(s.impact_factor) is None and number(s.impact_estimate) is not None:
+        return f"about {s.impact_estimate} (estimate)"
     v = {"corrections": correction_state(s.corrections) or "not checked", "article_type": s.study_type, "year": s.year,
          "impact_factor": s.impact_factor, "citations": s.citations, "sample_size": s.n}[key]
     return str(v).strip() or "not given"

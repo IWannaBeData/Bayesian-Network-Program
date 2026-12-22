@@ -8,13 +8,15 @@ import time
 
 from PySide6.QtCore import QEvent, QEventLoop, QMimeData, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QStyle, QStyledItemDelegate, QListWidgetItem,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDialog, QHBoxLayout, QLabel, QPushButton, QLineEdit, QListWidget, QStyle, QStyledItemDelegate, QListWidgetItem,
                                QMenu, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
+from ..core import find as FD
 from ..core.model import CHANCE, DECISION, UTILITY
 from .. import APP_NAME, FULL_NAME
 from . import theme as T
 from .document import CLIP_MIME, app_data_dir
+from .knowledge import outside
 from .widgets import HelpButton, natural_key, ask_text, button, hint, row
 
 ID_ROLE = Qt.ItemDataRole.UserRole
@@ -42,6 +44,11 @@ class OutlinePanel(QWidget):
         self.filter.setClearButtonEnabled(True)
         self.filter.textChanged.connect(lambda _t: self.rebuild())
         lay.addWidget(self.filter)
+        self.kind = QComboBox()             # shown once something says what type it is
+        self.kind.setToolTip("Show one evidence type only")
+        self.kind.activated.connect(lambda _i: self._timer.start())
+        self.kind.hide()
+        lay.addWidget(self.kind)
         self.tree = QTreeWidget()
         self.tree.setHeaderHidden(True)
         self.tree.setIndentation(14)
@@ -85,6 +92,7 @@ class OutlinePanel(QWidget):
     def rebuild(self):
         net = self.doc.net
         words = self.filter.text().lower().split()
+        only = self._fill_kinds()
         expanded = {it.data(0, ID_ROLE) for it in self._all_items() if it.data(0, KIND_ROLE) == "sub" and it.isExpanded()}
         first = not self._items and not self._pending
         lazy = len(net.nodes) >= LAZY_NODES
@@ -95,9 +103,11 @@ class OutlinePanel(QWidget):
         self._pending = {}
 
         def match(n):
+            if only is not None and not (n.evidence_type.lower() == only or only == "\0" and self._weak(n.id)):
+                return False
             if not words:
                 return True
-            blob = f"{n.name} {n.id} {' '.join(n.tags)} {n.status} {n.icd10}".lower()
+            blob = f"{n.name} {n.id} {' '.join(n.tags)} {n.status} {n.icd10} {n.evidence_type}".lower()
             return all(w in blob for w in words)
         kids: dict[str, list] = {}
         for s in net.submodels.values():
@@ -121,7 +131,7 @@ class OutlinePanel(QWidget):
                 f.setBold(True)
                 it.setFont(0, f)
                 cnt = add(it, s.id)
-                if cnt == 0 and words:
+                if cnt == 0 and (words or only is not None):
                     continue
                 it.setText(0, f"{s.name}  ({cnt})")
                 (parent_item.addChild(it) if parent_item is not None else self.tree.addTopLevelItem(it))
@@ -143,8 +153,33 @@ class OutlinePanel(QWidget):
         self.tree.setUpdatesEnabled(True)
         self._ev_marks = {nid: ev.get("kind", "hard") for nid, ev in net.evidence.items()}
         total = len(net.nodes)
-        self.count.setText(f"{shown:,} of {total:,} nodes" if words else f"{total:,} node{'s' if total != 1 else ''}"
+        self.count.setText(f"{shown:,} of {total:,} nodes" if words or only is not None else f"{total:,} node{'s' if total != 1 else ''}"
                            + (f" in {len(net.submodels)} section{'s' if len(net.submodels) != 1 else ''}" if net.submodels else ""))
+
+    def _weak(self, nid) -> bool:
+        return self.doc.standing(nid) in ("unknown", "guess")
+
+    def _fill_kinds(self) -> str | None:
+        """The evidence types there are, with how many nodes each has. -> the chosen one in small letters, or None."""
+        counts: dict[str, int] = {}
+        names: dict[str, str] = {}
+        for n in self.doc.net.nodes.values():
+            t = n.evidence_type.strip()
+            if t:
+                names.setdefault(t.lower(), t)
+                counts[t.lower()] = counts.get(t.lower(), 0) + 1
+        was = self.kind.currentData()
+        self.kind.blockSignals(True)
+        self.kind.clear()
+        self.kind.addItem("Every evidence type", None)
+        for t in sorted(counts):
+            self.kind.addItem(f"{names[t]} ({counts[t]:,})", t)
+        self.kind.addItem("Not known or a guess", "\0")
+        i = self.kind.findData(was)
+        self.kind.setCurrentIndex(max(0, i))
+        self.kind.blockSignals(False)
+        self.kind.setVisible(bool(counts))
+        return self.kind.currentData() if counts else None
 
     def _list_nodes(self, parent_item, nodes):
         nodes = sorted(nodes, key=lambda n: natural_key(n.name))
@@ -154,7 +189,7 @@ class OutlinePanel(QWidget):
             it.setData(0, ID_ROLE, n.id)
             it.setData(0, KIND_ROLE, "node")
             it.setIcon(0, self._icon(n))
-            tip = n.id + (f"\n{n.description}" if n.description else "") + (f"\nTags: {', '.join(n.tags)}" if n.tags else "")
+            tip = n.id + (f"\n{n.evidence_type}" if n.evidence_type else "") + (f"\n{n.description}" if n.description else "") + (f"\nTags: {', '.join(n.tags)}" if n.tags else "")
             it.setToolTip(0, tip)
             (parent_item.addChild(it) if parent_item is not None else self.tree.addTopLevelItem(it))
             self._items[n.id] = it
@@ -430,6 +465,7 @@ class MiniMap(QWidget):
 # ------------------------------------------------------------------ search and commands
 
 RIGHT_ROLE = Qt.ItemDataRole.UserRole + 31
+BUTTONS_ROLE = Qt.ItemDataRole.UserRole + 32
 
 
 class TwoLineDelegate(QStyledItemDelegate):
@@ -465,6 +501,7 @@ class TwoLineDelegate(QStyledItemDelegate):
             p.drawText(QRectF(r.right() - rw, r.top(), rw - 8, r.height()),
                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, right)
         title, _, sub = (idx.data() or "").partition("\n")
+        rw += int(idx.data(BUTTONS_ROLE) or 0)          # room for the state buttons that lie on top
         w = r.right() - x - rw - 6
         if sub:
             p.setFont(T.font(9.5, True))
@@ -486,7 +523,9 @@ class TwoLineDelegate(QStyledItemDelegate):
         p.restore()
 
 class CommandPalette(QDialog):
-    """Ctrl+K: find nodes, text inside them, and commands."""
+    """Ctrl+K: find nodes, text inside them, and commands. "Diabetes yes" or "hemoglobin 9.5" enters it right away,
+    and the first nodes found have a button for each of their states."""
+    WITH_BUTTONS = 8
 
     def __init__(self, main):
         super().__init__(main, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
@@ -496,7 +535,8 @@ class CommandPalette(QDialog):
         lay.setContentsMargins(8, 8, 8, 8)
         lay.setSpacing(6)
         self.edit = QLineEdit()
-        self.edit.setPlaceholderText("Search nodes, sources, notes and commands")
+        self.edit.setPlaceholderText("Find a node, or enter a finding: its name and a state or number")
+        self.setObjectName("searchPanel")
         self.edit.setMinimumHeight(32)
         self._wait = QTimer(self)                   # on a very large network, search once typing pauses
         self._wait.setSingleShot(True)
@@ -560,6 +600,7 @@ class CommandPalette(QDialog):
         self.list.clear()
         n_hits = 0
         if q:
+            self._offer(text)
             exact, deep = [], []
             for n in net.nodes.values():
                 head = f"{n.name} {n.id} {n.icd10}".lower()
@@ -568,9 +609,13 @@ class CommandPalette(QDialog):
                 elif all(w in (head + " " + n.info_text().lower()) for w in q):
                     deep.append(n)
             exact.sort(key=lambda n: (not n.name.lower().startswith(q[0]), len(n.name)))
-            for n in exact[:40]:
+            for i, n in enumerate(exact[:40]):
                 where = net.submodels[n.submodel].name if n.submodel in net.submodels else ""
+                if n.evidence_type:
+                    where = f"{where}  ·  {n.evidence_type}" if where else n.evidence_type
                 self._add(T.icon("target" if n.target else "chance", T.ACCENT, 16), n.name, (where + "  ·  " if where else "") + n.id, ("node", n.id))
+                if i < self.WITH_BUTTONS:
+                    self._state_buttons(n)
             for n in deep[:25]:
                 blob = n.info_text()
                 i = blob.lower().find(q[0])
@@ -607,6 +652,56 @@ class CommandPalette(QDialog):
         if self.list.count():
             self.list.setCurrentRow(0)
 
+    def _offer(self, text):
+        """What was typed can be a finding ("diabetes yes"), or several with commas between: offer to enter it."""
+        phrases = FD.read(self.main.doc.net, text)
+        if not phrases or not all(phrases):
+            return
+        icon = T.icon("play", T.EVIDENCE, 16)
+        if len(phrases) > 1:
+            best = [hits[0] for hits in phrases]
+            self._add(icon, "Enter " + ", ".join(FD.words_for(h) for h in best), "Press Enter to set all of them", ("set", best))
+            return
+        for h in phrases[0]:
+            n = h["node"]
+            note = outside(n, h["value"]) if h["value"] is not None else ""
+            self._add(icon, "Enter " + FD.words_for(h), note or n.description or n.id, ("set", [h]))
+
+    def _state_buttons(self, n):
+        """The states of a node found, each a click away from being entered."""
+        if n.kind == UTILITY or not 0 < n.n <= 4:
+            return
+        ev = self.main.doc.net.evidence.get(n.id) or {}
+        now = ev.get("state") if ev.get("kind", "hard") != "soft" else None
+        w = QWidget()
+        w.setObjectName("searchHit")
+        lay = QHBoxLayout(w)
+        lay.setContentsMargins(0, 0, 8, 0)
+        lay.setSpacing(4)
+        lay.addStretch(1)
+        for s in n.states:
+            b = QPushButton((s.label or s.name).replace("&", "&&"))
+            b.setObjectName("searchState")
+            b.setCheckable(True)
+            b.setChecked(s.name == now)
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setToolTip(f"Take back {n.name} = {s.label or s.name}" if s.name == now else f"Enter {n.name} = {s.label or s.name}")
+            b.clicked.connect(lambda _on=False, nid=n.id, st=s.name, off=s.name == now: self._set_state(nid, None if off else st))
+            lay.addWidget(b)
+        w.setStyleSheet("QWidget#searchHit { background: transparent; }")
+        need = lay.sizeHint().width()
+        if need > 330:
+            w.deleteLater()                 # long state names: the page of the node is the place for them
+            return
+        it = self.list.item(self.list.count() - 1)
+        it.setData(BUTTONS_ROLE, need)
+        self.list.setItemWidget(it, w)
+
+    def _set_state(self, nid, state):
+        self.close()
+        self.main.enter_finding(nid, state=state)
+
     def _activate(self, it):
         kind, data = it.data(ID_ROLE)
         self.close()
@@ -614,6 +709,10 @@ class CommandPalette(QDialog):
         QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
         if kind == "node":
             self.main.go_to_node(data)
+        elif kind == "set":
+            for h in data:
+                n = h["node"]
+                self.main.enter_finding(n.id, state=None if h["state"] is None else n.states[h["state"]].name, value=h["value"])
         elif kind == "arc":
             self.main.go_to_arc(data)
         elif kind == "sub":

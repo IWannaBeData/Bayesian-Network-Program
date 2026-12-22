@@ -20,6 +20,7 @@ from . import theme as T
 from .charts import DistributionChart, pct
 from . import charts as CH
 from .document import settings
+from .knowledge import BasisRow, PapersLine, PatientValues, StandingNote, TypePicker, ValueRow, risk_words
 from .definition import DefinitionEditor, StatesEditor
 from .infotabs import FiguresTab, NotesTab, SourcesTab
 from .relation import RelationTab
@@ -185,7 +186,11 @@ class NodePage(QWidget):
         self.ident.editingFinished.connect(self._reident)
         kind = QLabel(KIND_NAMES[n.kind])
         kind.setProperty("role", "hint")
-        hl.addWidget(row(kind, None, QLabel("id"), self.ident, HelpButton("code"), spacing=5))
+        self.kind_of_thing = None
+        if n.kind == CHANCE:
+            self.kind_of_thing = TypePicker(self.doc, lambda: self.doc.net.nodes.get(self.nid))
+            self.kind_of_thing.setMinimumWidth(120)
+        hl.addWidget(row(self.kind_of_thing or kind, None, QLabel("id"), self.ident, HelpButton("code"), spacing=5))
         lay.addWidget(head)
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
@@ -204,9 +209,20 @@ class NodePage(QWidget):
                                              "(an intervention)")] if n.kind == CHANCE else None))
             self.known = StateButtons(self)
             bl.addWidget(self.known)
+            self.value = ValueRow(self.doc, nid)
+            bl.addWidget(self.value)
             self.chart = DistributionChart()
             self.chart.clicked.connect(lambda i: self.doc.toggle_evidence(self.nid, i))
             bl.addWidget(self.chart)
+            self.stands = StandingNote(self.doc, nid, self.insp.select_node.emit, self._enter_number)
+            bl.addWidget(self.stands)
+            self.patient_fold = self._fold("patient", "Type the values it depends on",
+                                           True, self._patient_summary, "values")
+            self.patient = PatientValues(self.doc, nid)
+            self.patient_fold.add(self.patient)
+            bl.addWidget(self.patient_fold)
+            self.papers = PapersLine(self.doc, lambda: self.doc.net.nodes.get(self.nid), lambda: self.tabs.setCurrentWidget(self.sources))
+            bl.addWidget(self.papers)
             self.still = hint("")
             self.still_fix = link("Fix this…", self._fix_still)
             self.still_row = row(self.still, self.still_fix, spacing=6)
@@ -230,7 +246,7 @@ class NodePage(QWidget):
             bl.addWidget(fo)
         else:
             self.states = None
-            self.known = None
+            self.known = self.value = self.stands = self.patient = self.patient_fold = self.papers = None
             self.still_row = None
             self.change_fold = None
             self.util_label = reading("")
@@ -252,6 +268,8 @@ class NodePage(QWidget):
                         True, self._numbers_summary, "table" if n.kind == CHANCE else "decision")
         self.defn = DefinitionEditor(self.doc, nid)
         fo.add(self.defn)
+        self.basis = BasisRow(self.doc, nid)
+        fo.add(self.basis)
         self.response = ResponsePanel(self.doc, nid)
         fo.add(self.response)
         bl.addWidget(fo)
@@ -299,6 +317,43 @@ class NodePage(QWidget):
     def node(self):
         return self.doc.net.nodes.get(self.nid)
 
+    def _enter_number(self):
+        """Open the numbers and put the cursor in the first box that takes one."""
+        self.tabs.setCurrentIndex(0)
+        self.folds["numbers"].set_open(True)
+        QTimer.singleShot(0, self._to_numbers)
+
+    def _to_numbers(self):
+        area = self.tabs.widget(0)
+        area.ensureWidgetVisible(self.defn, 0, 60)
+        view = self.defn.table
+        if view is not None:
+            view.setFocus()
+            view.setCurrentIndex(view.model().index(0, max(0, view.model().columnCount() - self.node.n)))
+        else:
+            box = next((e for e in self.defn.findChildren(QLineEdit) if e.isVisible()), None)
+            if box is not None:
+                box.setFocus()
+
+    def _patient_summary(self) -> str:
+        n = self.node
+        m = self.doc.marginal(self.nid) if n is not None else None
+        if m is None or not len(m) or m[0] != m[0]:
+            return ""
+        s = n.states[0]
+        return f"{s.label or s.name}: {risk_words(float(m[0]))}"
+
+    def _refresh_knowledge(self):
+        if self.stands is None:
+            return
+        self.value.refresh()
+        self.stands.refresh()
+        fits = PatientValues.fits(self.doc.net, self.node)
+        self.patient_fold.setVisible(fits)
+        if fits:
+            self.patient.refresh()
+            self.patient_fold.refresh_summary()
+
     # ---- parts that open when asked for
     def _fold(self, key: str, title: str, open_: bool, summary, topic=None) -> Fold:
         """A part of the page that is one line until it is clicked. Whether it is open is remembered for
@@ -345,7 +400,9 @@ class NodePage(QWidget):
         if not rows:
             return ""
         name, was, now = max(rows, key=lambda r: abs(r[2] - r[1]))
-        if was != was or now != now or abs(now - was) < 5e-5:
+        if was != was or now != now:
+            return "not known"
+        if abs(now - was) < 5e-5:
             return "what you entered does not change this node"
         return f"{name}: {pct(was)} before the findings, {pct(now)} now"
 
@@ -461,6 +518,7 @@ class NodePage(QWidget):
         if n is None:
             return
         doc = self.doc
+        self._refresh_knowledge()
         self.response.refresh()
         self._refresh_change()
         if self.chart is not None:
@@ -562,6 +620,11 @@ class NodePage(QWidget):
         n = self.node
         if n is None:
             return
+        self.basis.refresh()
+        if self.papers is not None and kind in ("info", "all", "structure", "params"):
+            self.papers.refresh()
+        if self.kind_of_thing is not None:
+            self.kind_of_thing.refresh()
         if kind in ("structure", "all"):
             if origin is not self.states and self.states is not None:
                 self.states.build()
@@ -619,6 +682,8 @@ class ArcPage(QWidget):
         hl.addWidget(row(self.used, HelpButton("reference"), None, spacing=3))
         self.reading = reading("")
         hl.addWidget(self.reading)
+        self.papers = PapersLine(self.doc, lambda: self.doc.net.arcs.get(self.key), lambda: self.tabs.setCurrentWidget(self.sources))
+        hl.addWidget(self.papers)
         lay.addWidget(head)
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
@@ -684,6 +749,7 @@ class ArcPage(QWidget):
         for w in (self.used, self.label, self.width, self.color, self.style):
             w.blockSignals(False)
         p, c = net.nodes[a.parent], net.nodes[a.child]
+        self.papers.refresh()
         k = len(a.sources)
         holds = f"It holds {k} stud{'y' if k == 1 else 'ies'}." if k else "It holds no study yet."
         if a.relation:

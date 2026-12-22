@@ -411,18 +411,19 @@ def test_studies_are_listed_in_the_chosen_order_and_retracted_ones_stand_out(gui
         uid = {s.uid: s.citation for s in w.doc.net.arcs[(a, b)].sources}
         return [uid[tab.cards.itemAt(i).widget().uid] for i in range(tab.cards.count())
                 if isinstance(tab.cards.itemAt(i).widget(), SourceCard)]
-    assert shown() == ["Y", "X", "Z"]
+    assert shown() == ["X", "Y", "Z"]                       # no impact factors here, so the newest first, retracted last
     marks = [x.text() for x in w.inspector.page.sources.findChildren(QLabel) if x.isVisible()]
     assert "RETRACTED" in marks and any("retracted paper" in t for t in marks)
     dlg = RankDialog(w.doc.net, w)
     assert not dlg.apply()                                  # opened and closed: nothing changes
-    dlg.criteria.setCurrentRow(2)
-    assert dlg.order()[2] == "year"
-    dlg._move(dlg.criteria, -1)
+    dlg.criteria.setCurrentRow(4)
+    assert dlg.order()[4] == "article_type"
+    for _ in range(3):
+        dlg._move(dlg.criteria, -1)
     dlg.add_type("Umbrella review")
     assert dlg.apply()
     w.doc.commit("Rank studies", "info")
-    assert shown() == ["X", "Y", "Z"]
+    assert shown() == ["Y", "X", "Z"]
     assert "Umbrella review" in RK.settings(w.doc.net)["types"]
     dlg._reset()
     assert dlg.order() == [k for k in RK.DEFAULT_ORDER if k not in RK.DEFAULT_OFF] and dlg.type_names() == RK.DEFAULT_TYPES

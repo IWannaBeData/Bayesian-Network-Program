@@ -3,6 +3,7 @@ interface performs on it. Every view listens to `changed` and `resultsChanged`."
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import json
 import os
@@ -11,9 +12,11 @@ import shutil
 import time
 import zlib
 
+import numpy as np
 from PySide6.QtCore import QObject, QSettings, Qt, QTimer, Signal
 
 from ..core import analysis as A
+from ..core import gaps as G
 from ..core.definitions import rename_names
 from ..core.model import (CHANCE, DECISION, UTILITY, Arc, ModelError, Network, Node, Submodel, unique_id)
 
@@ -27,6 +30,9 @@ _OLD_SETTINGS_KEY = "DiagnosticWebModeler"      # the program's first name
 
 
 def settings() -> QSettings:
+    own = os.environ.get("DWM_SETTINGS")        # a folder: the tests must never touch a person's own settings
+    if own:
+        return QSettings(os.path.join(own, SETTINGS_KEY + ".ini"), QSettings.Format.IniFormat)
     s = QSettings(SETTINGS_KEY, SETTINGS_KEY)
     if not s.contains("_carried_over"):
         _carry_over_settings(s)
@@ -121,6 +127,8 @@ class Document(QObject):
         self._job_timer = QTimer(self)
         self._job_timer.setSingleShot(True)
         self._job_timer.timeout.connect(self._start_job)
+        self._marks = G.marks(self.net)
+        self._standing = None
         if not self._use_kept():          # a file that carries its answers opens showing them
             self.recompute()
 
@@ -312,6 +320,8 @@ class Document(QObject):
         """Record the current state as an undo step and tell every view what changed. `full` asks for
         every object to be looked at even on a very large network (after a script, an import or a merge)."""
         now = time.time()
+        if kind in ("structure", "params", "all"):
+            self._marks = G.settle(self.net, self._marks)       # a missing number that was typed is no longer missing
         snap = self._snapshot(full=full or kind == "all")
         at = getattr(self, "_saved_at", -1)     # how long the undo list was when the file was saved or opened
         if merge and self._last_commit[0] == label and now - self._last_commit[1] < 2.0 and len(self._undo) > 1:
@@ -371,6 +381,7 @@ class Document(QObject):
         self._after_history()
 
     def _after_history(self):
+        self._marks = G.marks(self.net)
         self._last_commit = ("", 0.0)
         # back at the state that was saved or opened, there is nothing to save
         self.dirty = len(self._undo) != getattr(self, "_saved_at", -1)
@@ -389,8 +400,38 @@ class Document(QObject):
         recalculations (bands, before-and-after marks, colouring by target) are left out."""
         return len(self.net.nodes) >= HEAVY_NODES
 
+    def _take(self, res):
+        """Keep new answers. An answer that rests on a number nobody gave has no value to show. The engine blanks those
+        itself; answers that come from a long run, or were kept in the file, are blanked here."""
+        self._standing = None
+        self.results = res if res is None else self._blanked(res, self._standings())
+
+    def _blanked(self, res, standing):
+        gone = [i for i, s in standing.items() if s == G.UNKNOWN and i in res.marginals]
+        if not gone:
+            return res
+        res = copy.copy(res)
+        res.marginals = dict(res.marginals)
+        for i in gone:
+            res.marginals[i] = np.full(len(res.marginals[i]), np.nan)
+        return res
+
+    def _standings(self) -> dict:
+        if self._standing is None:
+            try:
+                self._standing = G.standing(self.net)
+            except Exception:       # noqa: BLE001 - never let this take the window down
+                self._standing = {}
+        return self._standing
+
+    def standing(self, nid: str) -> str:
+        """What the shown answer of a node rests on: "known", "unknown" (a number nobody gave), "guess", or "assumes"
+        (right when a risk factor nobody has a rate for is absent)."""
+        return self._standings().get(nid, "known")
+
     def recompute(self, keep_precise: bool = False):
         net = self.net
+        self._standing = None
         if not keep_precise:
             self.precise = None
             self.saved_run = None
@@ -407,7 +448,7 @@ class Document(QObject):
         self._cancel_job()
         self.stale = False
         try:
-            self.results = net.engine().infer(partial=True)
+            self._take(net.engine().infer(partial=True))
             if self.results.problem:
                 self.message.emit(self.results.problem)
         except ModelError as e:
@@ -472,7 +513,7 @@ class Document(QObject):
     def _job_partial(self, res):
         if self.sender() is not self.job:
             return
-        self.results = res
+        self._take(res)
         self.stale = False
         self.resultsChanged.emit()
 
@@ -484,7 +525,7 @@ class Document(QObject):
         self._old_jobs.append(j)
         self.calc_info = None
         if res is not None:
-            self.results = res
+            self._take(res)
             self.stale = False
             if not j.finished_goal and j.run_obj is not None and not j.run_obj.broken:
                 self.saved_run = j.run_obj.get_state()      # stopped early: can be continued
@@ -571,8 +612,9 @@ class Document(QObject):
                                                            for k, v in net.evidence.items() if v.get("kind") == "do")))
         if self._baseline_key != key:
             try:
-                r = net.engine().infer({k: v for k, v in net.evidence.items() if v.get("kind") == "do"})
-                self._baseline = r.marginals if not r.error else {}
+                do = {k: v for k, v in net.evidence.items() if v.get("kind") == "do"}
+                r = net.engine().infer(do)
+                self._baseline = self._blanked(r, G.standing(net, do)).marginals if not r.error else {}
             except Exception:       # noqa: BLE001
                 self._baseline = {}
             self._baseline_key = key
@@ -657,6 +699,8 @@ class Document(QObject):
             name = f"{base} {i}"
         states = ("yes", "no") if kind == CHANCE else (("option_1", "option_2") if kind == DECISION else ())
         n = net.add_node(unique_id(name, net.nodes), name, kind, states, x=x, y=y, submodel=submodel)
+        if kind == CHANCE:
+            n.basis = G.NOT_KNOWN           # until someone types a number
         self.commit(f"Add {base.lower()}")
         return n
 
@@ -736,6 +780,8 @@ class Document(QObject):
         self._baseline = self._infl = self.bands = None
         self._baseline_key = self._infl_key = self._bands_key = None
         self.show_bands = bool(net.settings.get("show_bands", False))
+        self._marks = G.marks(net)
+        self._standing = None
         self._undo = [("Open", self._snapshot())]
         self._saved_at = 1 if path else -1
         self._redo = []
@@ -764,7 +810,7 @@ class Document(QObject):
         except Exception:       # noqa: BLE001
             return False
         self._cancel_job()
-        self.results = res
+        self._take(res)
         self.stale = False
         self.precise = kept.get("precise")
         self.saved_run = kept.get("run")
@@ -850,6 +896,33 @@ class Document(QObject):
         self.commit("Set evidence", "evidence")
         if kind is not None:
             self.found.emit(nid)
+
+    def set_value(self, nid: str, value: float | None) -> bool:
+        """Enter an exact number (hemoglobin = 9.5), None to take it back."""
+        try:
+            if value is None:
+                self.net.clear_evidence(nid)
+            else:
+                self.net.observe_value(nid, value)
+        except ModelError as e:
+            self.message.emit(str(e))
+            return False
+        self.commit("Set evidence", "evidence")
+        if value is not None:
+            self.found.emit(nid)
+        return True
+
+    def set_basis(self, nid: str, basis: str, note: str | None = None):
+        """Say where a node's number stands: reported, worked out, a guess, or not known."""
+        n = self.net.nodes[nid]
+        if n.basis == basis and note in (None, n.basis_note):
+            return
+        n.basis = basis
+        if note is not None:
+            n.basis_note = note
+        self.net.touch_params(n)
+        self._marks = G.marks(self.net)
+        self.commit("Say where the number stands", "params")
 
     def clear_all_evidence(self):
         if self.net.evidence:

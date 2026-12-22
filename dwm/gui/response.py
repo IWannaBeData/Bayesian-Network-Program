@@ -170,6 +170,11 @@ class ResponsePanel(QWidget):
         self.pick.setVisible(len(n.parents) > 1)
         pid = self.pick.currentData()
         p = net.nodes[pid]
+        if n.basis == "not known":
+            self.chart.set_data([], None, [])
+            self.text.setText("Not known yet: some of its numbers are missing.")
+            self.note.setText("")
+            return
         try:
             weights = {q: self.doc.marginal(q) for q in n.parents}
             res = A.response(net, n.id, pid, weights=weights)
@@ -214,8 +219,12 @@ class ResponsePanel(QWidget):
         others = len(n.parents) - 1
         bits = []
         if others:
-            bits.append(f"The other {'parent is' if others == 1 else str(others) + ' parents are'} averaged at "
-                        f"{'its' if others == 1 else 'their'} current probabilities.")
+            free = others - len(res["held"])
+        if others and free:
+            bits.append(f"The other {'parent is' if free == 1 else str(free) + ' parents are'} averaged at "
+                        f"{'its' if free == 1 else 'their'} current probabilities.")
+        for q, s in res["held"] if others else ():
+            bits.append(f"{net.nodes[q].name} is kept at “{s}”, because how common it is, is not known.")
         if curve:
             bits.append("The line follows the equation between the states; the dots are the states themselves.")
         self.note.setText(" ".join(bits))

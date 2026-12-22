@@ -1,5 +1,10 @@
 """Shared set-up: choices of appearance are kept per computer, so a test must not inherit them from another."""
+import os
+import tempfile
+
 import pytest
+
+os.environ.setdefault("DWM_SETTINGS", tempfile.mkdtemp(prefix="osbayn-test-settings-"))      # before any window: never the person's own
 
 
 @pytest.fixture(autouse=True)

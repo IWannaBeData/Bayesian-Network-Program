@@ -54,6 +54,8 @@ def starting_chance(net: Network, child: str) -> float | None:
     yes = outcome(net, child)
     if is_blank(net, child):
         return None
+    if c.def_type == DEF_EFFECTS and c.basis == "not known":
+        return None
     if c.def_type == DEF_EFFECTS and c.effects and c.effects.get("baseline"):
         b = c.effects["baseline"]
         return float(b[yes]) / float(sum(b)) if sum(b) > 0 else None
@@ -103,6 +105,9 @@ def chance_without(net: Network, parent: str, ratios: dict, scale: str, overall:
     p = net.nodes[parent]
     absent = D.absent_state(p)
     prior = shares_of(net, parent) if prior is None else prior
+    if np.isnan(np.asarray(prior, dtype=float)).any():
+        raise ModelError(f"How common {p.name} is, is not known, so the chance without it cannot be worked out from the "
+                         "chance in everybody. Give that rate first, or type the chance without it.")
     shares = [(float(prior[i]), (ratios.get(s.name) or (1.0,))[0] if i != absent else 1.0) for i, s in enumerate(p.states)]
 
     def total(p0):
@@ -255,6 +260,8 @@ def set_ratio(net: Network, parent: str, child: str, ratios: dict, scale: str, b
     if now is None or abs(now - chance) > 1e-15:
         e["baseline"] = [float(base), 1.0 - float(base)]
         e.pop("baseline_ci", None)
+        c.basis = c.basis_from = c.basis_note = ""
+    arc.basis = arc.basis_from = ""
     e.setdefault("ref", {})[parent] = p.states[D.absent_state(p)].name
     fs = e.setdefault("factors", {}).setdefault(parent, {})
     for st, (v, lo, hi) in ratios.items():
@@ -296,6 +303,7 @@ def set_chance(net: Network, nid: str, value: float, lo=None, hi=None) -> list[s
         if ok:
             n.table_lo, n.table_hi = np.array([lo, 1 - hi]), np.array([hi, 1 - lo])
         said = []
+    n.basis = n.basis_from = n.basis_note = ""
     n.param_sources = {}
     net.touch_structure()
     n.invalidate()
@@ -317,7 +325,9 @@ def set_accuracy(net: Network, parent: str, child: str, kind: str, value: float,
     t[row, neg], t[row, 1 - neg] = 1.0 - pos, pos
     was_blank = is_blank(net, child)
     los, his = c.table_lo, c.table_hi
+    was = c.basis
     net.set_table(child, t)
+    c.basis = was if was == "not known" and bool(np.any(np.all(np.abs(t - 0.5) < 1e-12, axis=1))) else ""
     shape = t.shape
     los = np.full(shape, np.nan) if los is None or los.shape != shape else los
     his = np.full(shape, np.nan) if his is None or his.shape != shape else his
@@ -370,4 +380,9 @@ def use_study(net: Network, where, source, base: float | None = None, overall: b
         if kind_of(s.measure) == kind or {kind, kind_of(s.measure)} == {"odds", "risk"}:
             s.used = False
     source.used = True
+    source.why = ""
+    if where[0] == "arc":
+        holder.basis, holder.basis_from = "reported", source.uid
+    else:
+        holder.basis, holder.basis_from, holder.basis_note = "reported", source.uid, source.population
     return said

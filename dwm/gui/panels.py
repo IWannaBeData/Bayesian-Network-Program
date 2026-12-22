@@ -683,13 +683,19 @@ class ImpactPanel(Panel):
                                           tip="Above 1: the finding supports the target state. Below 1: it counts against it."))
         if f:
             top = f[0]
+            known = res["prior"] == res["prior"] and top["delta"] == top["delta"]
             verb = "raised" if top["delta"] > 0 else "lowered"
             self.reading.setText(f"P({t.name} = {st}) went from {pct(res['prior'])} before any finding to <b>{pct(res['posterior'])}</b>. "
                                  f"The finding with the largest effect is <b>{top['label']}</b>: it {verb} the result by "
                                  f"{fmt(abs(top['delta']) * 100, 3)} points (without it: {pct(top['without'])}).")
+            if not known:
+                self.reading.setText(f"P({t.name} = {st}) is <b>{pct(res['posterior'])}</b> with these findings. Without them it is "
+                                     "not known, so what each one did cannot be told.")
         c = con["conflict"]
         if con["n"] >= 2:
-            if c > 1.0:
+            if c != c:
+                self.conflict.setText("Whether the findings fit together cannot be told: how common some of them are is not known.")
+            elif c > 1.0:
                 self.conflict.setText(f"<span style='color:{T.BAD}'><b>The findings conflict</b></span> (score {fmt(c, 3)}). "
                                       "Together they are much less likely than each is separately: a rare case, a wrong finding, or a gap in the model.")
             elif c > 0:

@@ -11,6 +11,7 @@ import math
 import numpy as np
 
 from . import definitions as D
+from . import gaps as G
 from .model import CHANCE, DECISION, DEF_EFFECTS, DEF_NOISY, DEF_TABLE, UTILITY, ModelError, Network
 
 
@@ -32,6 +33,13 @@ def _infer(net: Network, evidence):
     if res.error:
         raise ModelError(res.error)
     return res
+
+
+def _known(net: Network, target: str, p, evidence):
+    """Stop with a plain sentence when the answer of the target rests on a number nobody gave."""
+    if np.isnan(p).any():
+        ids = G.rests_on(net, target, evidence)[G.UNKNOWN] or [target]
+        raise ModelError(G.waiting_words(net, net.nodes[target].name, ids))
 
 
 # ------------------------------------------------------------------ structure
@@ -146,7 +154,7 @@ def influence(net: Network, parent: str, child: str, measure: str = "euclidean",
 
     Returns (strength 0..1, sign) where sign is +1 (raises), -1 (lowers), 0 (mixed or none)."""
     c = net.nodes[child]
-    if c.kind != CHANCE or parent not in c.parents:
+    if c.kind != CHANCE or parent not in c.parents or c.basis == G.NOT_KNOWN:
         return 0.0, 0
     pi = c.parents.index(parent)
     cards = D.parent_cards(net, c)
@@ -221,6 +229,7 @@ def value_of_information(net: Network, target: str, state=None, evidence=None, c
         raise ModelError("Pick a chance node as the target")
     base = _infer(net, ev)
     pt = base[target]
+    _known(net, target, pt, ev)
     ti = t.state_index(state) if state is not None else 0
     h = entropy(pt)
     cond = {}
@@ -231,8 +240,9 @@ def value_of_information(net: Network, target: str, state=None, evidence=None, c
     cand = candidates if candidates is not None else list(net.nodes)
     for nid in cand:
         n = net.nodes[nid]
-        if nid == target or nid in ev or n.kind == UTILITY:
-            continue
+        if nid == target or nid in ev or n.kind == UTILITY or np.isnan(base[nid]).any() \
+                or any(np.isnan(r[nid]).any() for r in cond.values()):
+            continue                            # (a node whose rate nobody knows has no average to work with)
         joint = np.zeros((t.n, n.n))
         for k, r in cond.items():
             joint[k] = pt[k] * r[nid]
@@ -267,9 +277,13 @@ def evidence_impact(net: Network, target: str, state=None, evidence=None) -> dic
     ti = t.state_index(state) if state is not None else 0
     do_only = {k: v for k, v in ev.items() if v.get("kind") == "do"}
     prior = float(_infer(net, do_only)[target][ti])
-    post = float(_infer(net, ev)[target][ti])
+    now = _infer(net, ev)[target]
+    _known(net, target, now, ev)
+    post = float(now[ti])
 
     def odds(p):
+        if p != p:
+            return p
         p = min(1 - 1e-15, max(1e-15, p))
         return p / (1 - p)
 
@@ -289,7 +303,7 @@ def evidence_impact(net: Network, target: str, state=None, evidence=None) -> dic
         if e.get("kind") != "do":
             running[nid] = e
             steps.append({"label": label, "p": float(_infer(net, running)[target][ti])})
-    findings.sort(key=lambda f: -abs(f["delta"]))
+    findings.sort(key=lambda f: -abs(f["delta"]) if f["delta"] == f["delta"] else 0.0)
     return {"prior": prior, "posterior": post, "findings": findings, "steps": steps,
             "target": target, "state": t.states[ti].name}
 
@@ -302,6 +316,8 @@ def conflict(net: Network, evidence=None) -> dict:
     obs = {k: v for k, v in ev.items() if v.get("kind") != "do"}
     if not obs:
         return {"conflict": 0.0, "log_pe": 0.0, "n": 0}
+    if G.evidence_waits(net, ev):
+        return {"conflict": float("nan"), "log_pe": float("nan"), "n": len(obs)}
     base = _infer(net, do_only)
     full = _infer(net, ev)
     s = 0.0
@@ -312,6 +328,8 @@ def conflict(net: Network, evidence=None) -> dict:
             pe = float(np.dot(p, np.array(e["likelihood"], dtype=float)))
         else:
             pe = float(p[n.state_index(e["state"])])
+        if pe != pe:
+            return {"conflict": float("nan"), "log_pe": float("nan"), "n": len(obs)}
         s += math.log2(max(pe, 1e-300))
     lp = (full.log_pe - base.log_pe) / math.log(2)
     return {"conflict": s - lp, "log_pe": full.log_pe - base.log_pe, "n": len(obs)}
@@ -339,6 +357,7 @@ def sensitivity(net: Network, target: str, state=None, evidence=None, spread: fl
     if target in ev and ev[target].get("kind") != "soft":
         return []
     r_e = _infer(net, ev)
+    _known(net, target, r_e[target], ev)
     f0 = float(r_e[target][ti])
     if f0 <= 0:
         return []
@@ -588,8 +607,8 @@ def expected_utilities(net: Network, evidence=None) -> dict:
             e2 = dict(ev)
             e2[d.id] = {"kind": "hard", "state": s.name}
             r = eng.infer(e2)
-            if r.error or r._comp is None:
-                row[s.name] = float("nan")
+            if r.error or r._comp is None or set(G.unknown_ids(net, e2)) & {u.id for u in utils}:
+                row[s.name] = float("nan")          # (no score without the numbers it needs)
                 continue
             total = 0.0
             for u in utils:
@@ -669,6 +688,7 @@ def response(net: Network, child: str, parent: str, weights: dict | None = None,
       x_values  their numbers, or None when the parent's states carry none
       dist      array (parent states, child states): the child's probabilities at each parent state
       expected  the child's average value at each parent state, or None when its states carry no numbers
+      held      [(parent, state)] for other parents whose chances are not known, kept at one state instead
       curve     {"x": [...], "y": [...], "what": "p" | "expected"} for an equation node whose parent is numeric:
                 the equation followed between and beyond the parent's states; else None."""
     c, p = net.nodes[child], net.nodes[parent]
@@ -680,9 +700,15 @@ def response(net: Network, child: str, parent: str, weights: dict | None = None,
     if weights is None:
         res = _infer(net, {})
         weights = {pid: res[pid] for pid in c.parents}
-    w_list = []
+    w_list, held = [], []
     for k in others:
         w = np.asarray(weights.get(c.parents[k]) if weights.get(c.parents[k]) is not None else np.ones(cards[k]), dtype=float)
+        if len(w) == cards[k] and np.isnan(w).any():        # nobody knows how common it is: hold it at one state
+            q = net.nodes[c.parents[k]]
+            at = G.absent_level(net, q)
+            at = cards[k] // 2 if at is None else at
+            held.append((q.id, q.states[at].name))
+            w = np.eye(cards[k])[at]
         if len(w) != cards[k] or not np.isfinite(w).all() or w.sum() <= 0:
             w = np.ones(cards[k])
         w_list.append(w / w.sum())
@@ -707,7 +733,7 @@ def response(net: Network, child: str, parent: str, weights: dict | None = None,
     cv = c.state_values() if c.n > 2 or any(s.value is not None or s.lo is not None for s in c.states) else None
     xv = p.state_values() if any(s.value is not None or s.lo is not None for s in p.states) else None
     out = {"x_names": [s.label or s.name for s in p.states], "x_values": None if xv is None else [float(v) for v in xv],
-           "dist": dist, "expected": None if cv is None else dist @ cv, "curve": None}
+           "dist": dist, "expected": None if cv is None else dist @ cv, "curve": None, "held": held}
     if c.def_type == "expression" and xv is not None and len(set(xv)) > 1 and not D.formula_compares(c, parent):
         lo, hi = float(min(xv)), float(max(xv))
         edges = [float(s.lo) for s in p.states if s.lo is not None] + [float(s.hi) for s in p.states if s.hi is not None]

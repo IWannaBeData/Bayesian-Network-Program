@@ -189,6 +189,10 @@ def check_case(net: Network, case: Case, engine=None) -> list[dict]:
             i = n.state_index(row["state"])
             got = float(res.marginals[n.id][i])
             se = float(res.se[n.id][i]) if n.id in res.se and n.id not in res.exact_ids else 0.0
+            if got != got:
+                row["ok"], row["why"] = None, "not known: the network lacks a number it needs"
+                out.append(row)
+                continue
             row["got"], row["se"] = got, se
             diff = abs(got - row["value"])
             if diff <= row["tol"] + ROUNDING:
@@ -218,7 +222,7 @@ def expect_from_result(net: Network, result, node_ids, tol: float = DEFAULT_TOLE
     for nid in node_ids:
         n = net.nodes.get(nid)
         m = result.marginals.get(nid) if result is not None else None
-        if n is None or m is None or not n.states:
+        if n is None or m is None or not n.states or m[0] != m[0]:
             continue
         out.append({"node": nid, "state": n.states[0].name, "value": float(m[0]), "tol": tol})
     return out

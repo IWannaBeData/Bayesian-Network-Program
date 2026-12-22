@@ -1,5 +1,43 @@
 # Changelog
 
+## 1.4.0 (22 December 2026)
+
+Not known is not 50/50
+
+- A number nobody gave is shown as "not known", and so is every answer that needs it. It used to be an even split that
+  looked like a result. Each such answer says what it waits for and, where it can be told, between which chances it lies.
+  A table can be partly known: how common something is with a cause, but not without it.
+- Every number can say where it stands: reported, worked out, a guess, or not known. Answers that rest on a guess say so.
+- A cause nobody has a rate for counts as absent until it is set, and the answers below it say "Assumes: no ...". The
+  state that is assumed can be chosen per node, and the rule can be switched off.
+- Analyze > Gaps lists everything that is missing or a guess, the most useful to fix first.
+
+Entering findings
+
+- Type an exact number on a node with numeric states (42.5). Equations use the number itself. A value outside the
+  studied range is accepted with a warning.
+- A node that depends on such values has a place to type them, with the chance, about 1 in how many, the odds, and the
+  equation with the numbers filled in.
+- The search box enters findings: "heavy traffic yes", "mileage 90", several with commas between. The nodes it finds
+  have a button for each state.
+
+Studies
+
+- Every node and arrow says how many papers it has, whether they agree, and which one is in use and why.
+- The first order for ranking is corrections, impact factor, publication year. An estimated impact factor has its own box
+  and is always shown as an estimate.
+- Pictures of a study show on its card. Evidence type can be set on nodes and studies; the Outline and the Sources tab
+  can show one type at a time.
+- New Excel columns: Evidence type, Baseline status, Baseline from, Baseline population, What is missing, Unit, Studied
+  range, Reference state (Nodes); Number status and the like (Connections); Impact factor (estimate), Compare group,
+  Why this one (Sources). An equation may name its parents by name as well as by ID.
+
+Fixed
+
+- The number on a closed study card could be cut off at the right edge.
+- Files saved by 1.3 and earlier did not tell missing numbers from even ones. Nodes that hold only even numbers open as
+  not known, with a notice; "50/50 is right" sets that straight.
+
 ## 1.3.0 (22 December 2026)
 
 Simpler to use

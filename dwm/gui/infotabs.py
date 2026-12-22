@@ -11,7 +11,7 @@ import re
 import tempfile
 import zipfile
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QMimeData, QSize, Qt, QUrl, Signal
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QMimeData, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QCursor, QDesktopServices, QGuiApplication, QIcon, QImage, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QCompleter, QDialog, QDialogButtonBox, QFileDialog,
                                QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListView,
@@ -19,11 +19,12 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QComplet
                                QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
 from ..core import ranking as RK
-from ..core.model import MEASURES, SETTINGS, STATUSES, Arc, Attachment, ModelError, Source, file_type, new_uid
+from ..core.model import EVIDENCE_TYPES, MEASURES, SETTINGS, STATUSES, Arc, Attachment, ModelError, Source, file_type, new_uid
 from ..core import flow as F
 from ..io.tabular import xlsx_member
 from . import theme as T
 from .arrownumbers import usable, use_study
+from .knowledge import impact_words, papers_text
 from .rankdialog import RankDialog, summary
 from .studyview import StudyView, open_label
 from .widgets import (Card, ElidedLabel, FlowLayout, Fold, HelpButton, TagBar, ask_text, button, clear_layout, heading, hint,
@@ -488,7 +489,7 @@ class SourceDialog(QDialog):
         k = 4 if about else 3
 
         # ---- what decides how much it counts next to other papers
-        rank_keys = ("study_type", "impact_factor", "citations", "rank")
+        rank_keys = ("study_type", "impact_factor", "impact_estimate", "citations", "rank")
 
         def weight_text():
             t = self.f["impact_factor"].text().strip()
@@ -511,6 +512,8 @@ class SourceDialog(QDialog):
         names.setFilterMode(Qt.MatchFlag.MatchContains)
         e.setCompleter(names)
         field(gw, "impact_factor", "Journal impact factor", 1, 0, placeholder="number")
+        field(gw, "impact_estimate", "or your estimate", 3, 1, placeholder="used when the real one is empty")
+        self.f["impact_estimate"].setToolTip("A guess at the impact factor. It is always shown as an estimate, and the real one wins.")
         field(gw, "citations", "Number of citations", 1, 1, placeholder="number")
         gw.addWidget(QLabel("Corrections/retractions"), 2, 0)
         self.corrections = QComboBox()
@@ -527,7 +530,7 @@ class SourceDialog(QDialog):
         fo.body.addLayout(gw)
 
         # ---- how the study was done
-        done_keys = ("n", "population", "followup", "comparator", "adjustment")
+        done_keys = ("n", "evidence_type", "population", "followup", "comparator", "adjustment")
 
         def done_text():
             parts = [self.setting.currentText().strip()] + [self.f[x].text().strip() for x in done_keys]
@@ -536,6 +539,11 @@ class SourceDialog(QDialog):
         fo = fold("done", f"{k}. How the study was done", filled, done_text, "setting")
         g3 = grid()
         field(g3, "n", "N", 0, 0)
+        e = field(g3, "evidence_type", "Evidence type", 0, 1, placeholder="what kind of thing it is about")
+        kinds = QCompleter([x for x in EVIDENCE_TYPES if x], e)
+        kinds.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        kinds.setFilterMode(Qt.MatchFlag.MatchContains)
+        e.setCompleter(kinds)
         g3.addWidget(QLabel("Setting"), 1, 0)
         self.setting = QComboBox()
         self.setting.setEditable(True)
@@ -850,6 +858,12 @@ class SourceCard(Card):
             mark.setStyleSheet(f"background: {c}; color: white; border-radius: 8px; padding: 1px 8px; font-weight: 600;")
             mark.setToolTip(src.corrections + (f"\n{src.correction_note}" if src.correction_note else ""))
             top.addWidget(mark)
+        if src.used:
+            pill = QLabel("in use")
+            pill.setObjectName("inUse")
+            pill.setStyleSheet(f"background: {T.GOOD}; color: white; border-radius: 8px; padding: 1px 8px;")
+            pill.setToolTip("The network goes with this study's number." + (f"\n{src.why}" if src.why else ""))
+            top.addWidget(pill)
         if src.short():
             wide = len(src.short()) > 24        # a long measure gets a line of its own, so the name stays readable
             chip = ElidedLabel(src.short(), pad=20)
@@ -857,7 +871,8 @@ class SourceCard(Card):
             chip.setStyleSheet(f"background: {T.ACCENT_SOFT}; color: {T.ACCENT_DARK}; border-radius: 8px; padding: 1px 8px;")
             chip.setMaximumWidth(chip.fontMetrics().horizontalAdvance(src.short()) + 24)
             if not wide:
-                chip.setMinimumWidth(chip.maximumWidth())
+                chip.setFixedWidth(chip.maximumWidth())
+                chip.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)     # (else it gets no room at all)
                 top.addWidget(chip)
         if not self.open:
             top.addWidget(link("Edit", lambda: tab.edit(self.uid, self.key)))
@@ -868,7 +883,17 @@ class SourceCard(Card):
             line.addWidget(chip, 1)
             line.addStretch(0)
             self.lay.addLayout(line)
+        holder = tab.holder(key)
+        files = source_files(holder, src) if holder is not None else []
+        pdfs = [a for a in files if a.is_pdf]
+        files = [a for a in files if not a.is_pdf]
         if not self.open:
+            seen = [a for a in files if a.is_image]
+            if seen and tab.small_pictures():
+                self.lay.addWidget(self._strip(seen, 44))
+            elif seen:
+                self.lay.addWidget(row(link(f"{len(seen)} picture{'s' if len(seen) != 1 else ''}", lambda: tab.toggle_card(self.uid)),
+                                       None, margins=(22, 0, 0, 0)))
             return
         if src.citation and src.citation.strip() != src.label().strip():     # no need to say the same words twice
             c = QLabel(src.citation)
@@ -881,7 +906,7 @@ class SourceCard(Card):
         can = usable(src, where)
         if state == "Retracted" and src.used:
             self.lay.addWidget(warn("The model's numbers are marked as coming from this retracted paper."))
-        about = [x for x in (src.study_type, src.journal, src.year, f"impact factor {src.impact_factor}" if src.impact_factor else "",
+        about = [x for x in (src.evidence_type, src.study_type, src.journal, src.year, impact_words(src),
                              f"{src.citations} citations" if src.citations else "") if x]
         if about:
             m = ElidedLabel(" · ".join(about))
@@ -897,16 +922,10 @@ class SourceCard(Card):
             q.setWordWrap(True)
             q.setStyleSheet(f"color: {T.TEXT_2}; font-style: italic; border-left: 2px solid {T.BORDER_STRONG}; padding-left: 7px;")
             self.lay.addWidget(q)
-        holder = tab.holder(key)
-        files = source_files(holder, src) if holder is not None else []
-        pdfs = [a for a in files if a.is_pdf]
-        files = [a for a in files if not a.is_pdf]
+        if src.used and src.why:
+            self.lay.addWidget(hint("In use because: " + src.why))
         if files:
-            strip = QWidget()
-            fl = FlowLayout(strip, 6)
-            for a in files:
-                fl.addWidget(Thumb(tab, key, src.uid, a))
-            self.lay.addWidget(strip)
+            self.lay.addWidget(self._strip(files, 132 if len(files) <= 4 else 84))
         everything = button("Show everything", lambda: tab.show_study(self.uid, self.key),
                             tip="The whole quote, the pictures with their captions, the PDF and every other detail, in one window")
         self.lay.addWidget(row(everything, *[button(open_label(a, pdfs), lambda _=False, u=a.uid: tab.open_file(self.key, u),
@@ -943,6 +962,16 @@ class SourceCard(Card):
                  link("Edit", lambda: tab.edit(self.uid, self.key)), link("Remove", lambda: tab.remove(self.uid, self.key))]
         self.lay.addWidget(row(*btns, spacing=6))
 
+    def _strip(self, files, size: int) -> QWidget:
+        """The pictures of the study, on the card itself. Click one to see it at full size."""
+        strip = QWidget()
+        fl = FlowLayout(strip, 6)
+        for a in files[:12]:
+            fl.addWidget(Thumb(self.tab, self.key, self.uid, a, size if a.is_image else min(size, 60)))
+        if len(files) > 12:
+            fl.addWidget(link(f"and {len(files) - 12} more", lambda: self.tab.show_study(self.uid, self.key)))
+        return strip
+
     def mouseDoubleClickEvent(self, ev):
         self.tab.edit(self.uid, self.key)
 
@@ -976,6 +1005,7 @@ class SourcesTab(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.card_open: dict[str, bool] = {}     # sources opened or closed by hand
         self.group_closed: set = set()           # arrow groups folded away
+        self.only_type = ""                      # show the studies of one evidence type only
         lay = QVBoxLayout(self)
         lay.setContentsMargins(10, 8, 10, 10)
         lay.setSpacing(8)
@@ -995,6 +1025,10 @@ class SourcesTab(QWidget):
         self.scroll.setWidget(self.holder_w)
         lay.addWidget(self.scroll, 1)
         self.build()
+
+    def small_pictures(self) -> bool:
+        """Closed cards show their pictures too, unless there are so many that the page would be slow to open."""
+        return self.total() <= 40
 
     # ---- where things live
     def holder(self, key=None):
@@ -1025,6 +1059,17 @@ class SourcesTab(QWidget):
             return
         own = groups[0][1]
         arrows = groups[1:]
+        types = sorted({s.evidence_type for _k, h, _t in groups for s in h.sources if s.evidence_type}, key=str.lower)
+        if self.only_type not in types:
+            self.only_type = ""
+        if len(types) > 1:
+            pick = QComboBox()
+            pick.addItem("Every evidence type", "")
+            for t in types:
+                pick.addItem(t, t)
+            pick.setCurrentIndex(max(0, pick.findData(self.only_type)))
+            pick.activated.connect(lambda _i, p=pick: self._show_type(p.currentData()))
+            self.cards.addWidget(row(QLabel("Show"), pick, None))
         if not own.sources and not any(a.sources for _k, a, _t in arrows):
             self.cards.addWidget(hint("No sources yet. Add what this is based on: the citation, the measure exactly as "
                                       "reported, where it is written, a quote, and pictures or files (a screenshot of the "
@@ -1047,10 +1092,23 @@ class SourcesTab(QWidget):
                 self._add_cards(a.sources, key)
         self.cards.addStretch(1)
 
+    def _show_type(self, t: str):
+        self.only_type = t or ""
+        QTimer.singleShot(0, self.build)        # (the list that was just used is rebuilt too)
+
     def _add_cards(self, sources, key):
         """The studies of one place, in the order the person chose for studies."""
         net = self.doc.net
+        h = self.holder(key)
+        if len(sources) > 1 and h is not None:
+            text, more = papers_text(h, net)
+            if text:
+                lab = hint(text)
+                lab.setToolTip(more)
+                self.cards.addWidget(lab)
         ranked = RK.ranked(sources, net)
+        if self.only_type:
+            ranked = [s for s in ranked if s.evidence_type == self.only_type]
         many = len(ranked) > 1 and self.where_of(key) is not None
         if many:
             self.cards.addWidget(row(hint("Order: " + summary(net)), link("Change…", self.rank_dialog,

@@ -162,7 +162,8 @@ def after_finding(net: Network, nid: str) -> dict | None:
     arrows = net.arcs_of(nid)
     near = [(a.parent, a.child) for a in arrows[:60] if a.used and net.nodes[a.child].kind == CHANCE]
     near.sort(key=lambda k: k[0] != nid)            # what it leads to comes first
-    flat = [k for k in near if matters(net, k[1], k[0]) is False
+    from .gaps import NOT_KNOWN
+    flat = [k for k in near if net.nodes[k[1]].basis != NOT_KNOWN and matters(net, k[1], k[0]) is False
             and net.evidence.get(k[0] if k[1] == nid else k[1], {}).get("kind", "soft") == "soft"
             and not (k[1] == nid and net.evidence.get(nid, {}).get("kind") == "do")]
     if flat:
