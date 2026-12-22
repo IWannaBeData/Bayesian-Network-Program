@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QFormLayo
 
 from ..core import definitions as D
 from ..core import measures as M
+from ..core.ranking import correction_state, ranked
 from ..core.model import CHANCE, DECISION, DEF_EFFECTS, DEF_EXPR, DEF_NOISY, DEF_TABLE, UTILITY, Source
 from . import theme as T
 from .charts import pct
@@ -152,7 +153,8 @@ def _source_html(s: Source) -> str:
     if s.short():
         bits.append(_e(s.short()))
     for label, v in (("p", s.p_value), ("", s.adjustment), ("compared with", s.comparator), ("population:", s.population),
-                     ("N", s.n), ("follow-up:", s.followup), ("study:", s.study_type), ("found in", s.location)):
+                     ("N", s.n), ("follow-up:", s.followup), ("article type:", s.study_type), ("found in", s.location), ("journal:", s.journal),
+                     ("published", s.year), ("journal impact factor", s.impact_factor), ("citations:", s.citations)):
         if v:
             bits.append((f"{label} " if label else "") + _e(v))
     ids = []
@@ -164,7 +166,11 @@ def _source_html(s: Source) -> str:
         ids.append("PMID " + _e(s.pmid))
     if s.url and not s.doi:
         ids.append(_e(s.url))
+    state = correction_state(s.corrections)
     out = f"<p><b>{head}</b>"
+    if state not in ("", "None found"):
+        out = (f"<p><b style='color: #C0392B'>{'RETRACTED' if state == 'Retracted' else state}</b>"
+               f"{' (' + _e(s.correction_note) + ')' if s.correction_note else ''}<br><b>{head}</b>")
     if bits:
         out += "<br>" + " &nbsp;·&nbsp; ".join(bits)
     if ids:
@@ -273,12 +279,12 @@ def report_document(doc, ids, title: str | None = None) -> QTextDocument:
             out.append("<h3>Options</h3><p>" + ", ".join(_e(s.label or s.name) for s in n.states) + "</p>")
         # sources
         if n.sources:
-            out.append("<h3>Sources</h3>" + "".join(_source_html(s) for s in n.sources))
+            out.append("<h3>Sources</h3>" + "".join(_source_html(s) for s in ranked(n.sources, net)))
         arcs = [net.arcs[k] for k in net.arcs if k[1] == nid and net.arcs[k].sources]
         for a in arcs:
             kind = "" if a.used else " (reference only)"
             out.append(f"<h3>Sources on the arrow from {_e(net.nodes[a.parent].name)}{kind}</h3>"
-                       + "".join(_source_html(s) for s in a.sources))
+                       + "".join(_source_html(s) for s in ranked(a.sources, net)))
         if not n.sources and not arcs:
             out.append("<p class='meta'>No source is recorded for this node or the arrows into it.</p>")
         if n.notes:

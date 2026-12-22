@@ -8,12 +8,16 @@ from PySide6.QtGui import QPen
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHeaderView, QLabel, QRadioButton, QScrollArea, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
+from ..core import flow as F
+from ..core import linknumbers as K
+from ..core import ranking as RK
 from ..core import review as R
 from ..core.model import CHANCE, RELATIONS, ModelError
 from . import theme as T
 from .charts import ChartWidget, num, pct
+from .arrownumbers import open_arrow_numbers
 from .infotabs import TextBox
-from .widgets import ElidedLabel, ask_text, button, clear_layout, fmt, heading, hint, link, reading, row
+from .widgets import ElidedLabel, ask_text, button, clear_layout, fmt, heading, hint, link, reading, row, warn
 
 RATIO_MEASURES = {"or", "rr", "hr", "lr+", "lr-", "lr−", "irr", "pr", "smr", "odds ratio", "relative risk", "risk ratio",
                   "hazard ratio", "rate ratio", "likelihood ratio", "prevalence ratio"}
@@ -25,7 +29,7 @@ def is_ratio(measure: str) -> bool:
 
 
 def study_groups(sources) -> list:
-    """Group the studies of one arrow by the measure they report, keeping the order they were added in.
+    """Group the studies of one arrow by the measure they report, keeping the order they are given in.
 
     -> [(measure, [(source, value, low, high)])]; value/low/high are numbers or None when the text is not a number."""
     groups: dict[str, list] = {}
@@ -191,6 +195,12 @@ class RelationTab(QWidget):
         lay = QVBoxLayout(w)
         lay.setContentsMargins(10, 8, 10, 10)
         lay.setSpacing(6)
+        lay.addWidget(heading("What the model uses", "strength"))
+        self.model = QWidget()
+        self.model_lay = QVBoxLayout(self.model)
+        self.model_lay.setContentsMargins(0, 0, 0, 0)
+        self.model_lay.setSpacing(6)
+        lay.addWidget(self.model)
         lay.addWidget(heading("How the two relate", "arrowinfo"))
         self.first, self.second = ElidedLabel(""), ElidedLabel("")
         for lab in (self.first, self.second):
@@ -234,12 +244,6 @@ class RelationTab(QWidget):
         self.studies_lay.setContentsMargins(0, 0, 0, 0)
         self.studies_lay.setSpacing(6)
         lay.addWidget(self.studies)
-        lay.addWidget(heading("What the model uses", "strength"))
-        self.model = QWidget()
-        self.model_lay = QVBoxLayout(self.model)
-        self.model_lay.setContentsMargins(0, 0, 0, 0)
-        self.model_lay.setSpacing(6)
-        lay.addWidget(self.model)
         lay.addStretch(1)
         self.build()
 
@@ -318,11 +322,15 @@ class RelationTab(QWidget):
         n = len(a.sources)
         text = f"{n} stud{'y' if n == 1 else 'ies'} on this arrow" + (f", {used} used for the model's numbers." if used else ". None is marked as used in the model.")
         self.studies_lay.addWidget(_caption(text))
-        for measure, items in study_groups(a.sources):
+        gone = [s for s in a.sources if RK.is_retracted(s)]
+        if gone:
+            self.studies_lay.addWidget(warn(("One study here is RETRACTED: " if len(gone) == 1 else f"{len(gone)} studies here are RETRACTED: ")
+                                            + "; ".join(s.label() for s in gone[:4]) + ("…" if len(gone) > 4 else "") + "."))
+        for measure, items in study_groups(RK.ranked(a.sources, self.doc.net)):
             rows = []
             for s, v, lo, hi in items:
                 text = s.value + (f" ({s.ci_low}–{s.ci_high})" if s.ci_low or s.ci_high else "")
-                rows.append((s.label(), v, lo, hi, bool(s.used), text))
+                rows.append((("RETRACTED: " if RK.is_retracted(s) else "") + s.label(), v, lo, hi, bool(s.used), text))
             plain = [r for r in rows if r[1] is not None]
             if plain:
                 fp = ForestPlot()
@@ -331,7 +339,8 @@ class RelationTab(QWidget):
             rest = [r for r in rows if r[1] is None]
             if rest:
                 self.studies_lay.addWidget(hint(f"{measure}: " + "; ".join(f"{r[0]} {r[5]}".strip() for r in rest)))
-        self.studies_lay.addWidget(hint("Values are shown exactly as reported. Nothing is pooled or converted."))
+        self.studies_lay.addWidget(hint("Values are shown exactly as reported, most important first. Nothing is pooled or converted. To put one into "
+                                        "the calculation, open the list and click “Use this number”."))
 
     # ---- the model
     def build_model(self):
@@ -351,6 +360,16 @@ class RelationTab(QWidget):
         if c.kind != CHANCE:
             self.model_lay.addWidget(reading(f"{p.name} is an input to {c.name}."))
             return
+        if not K.why_not(net, a.parent, a.child):
+            flat = F.matters(net, a.child, a.parent) is False
+            if flat:
+                self.model_lay.addWidget(warn(f"This arrow has no effect yet: {c.name} has the same chances whatever {p.name} is."))
+            self.model_lay.addWidget(row(button("Set the numbers…" if flat else "Change the numbers…",
+                                                lambda: open_arrow_numbers(self.doc, self.key, parent=self), primary=flat,
+                                                tip=f"Two numbers: how common {c.name} is without {p.name}, and how much {p.name} changes that"),
+                                         None))
+            if flat:
+                return
         st, sign = self.doc.influences().get(self.key, (0.0, 0))
         word = "very weak" if st < 0.02 else "weak" if st < 0.1 else "moderate" if st < 0.3 else "strong" if st < 0.6 else "very strong"
         lab = reading(f"A {word} influence (strength {fmt(st, 2)} on a scale from 0 to 1). {direction_text(p, c, sign)}")

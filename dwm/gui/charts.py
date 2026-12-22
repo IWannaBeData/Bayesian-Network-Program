@@ -167,10 +167,16 @@ class ChartWidget(QWidget):
         self.setToolTip("")
 
     def mousePressEvent(self, ev):
+        if ev.button() != Qt.MouseButton.LeftButton:
+            return
         for rect, idx, tip in self._hit:
             if rect.contains(ev.position()):
                 self.clicked.emit(idx)
                 return
+
+    def mouseDoubleClickEvent(self, ev):
+        """The second press of a double-click is not a second click: it would take back what the first one did."""
+        ev.accept()
 
     def contextMenuEvent(self, ev):
         m = QMenu(self)

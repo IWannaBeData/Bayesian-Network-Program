@@ -144,9 +144,10 @@ def _bar_chart_png(values, colors, width=360, height=220) -> bytes:
             chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
 
 
-def _made_up(title, measure="", value="", lo="", hi="", where="", used=False, **more) -> Source:
+def _made_up(title, measure="", value="", lo="", hi="", where="", used=False, study_type="example",
+             **more) -> Source:
     return Source(citation=f"Example entry (not a real study): {title}", measure=measure, value=value, ci_low=lo, ci_high=hi,
-                  location=where, study_type="example", used=used, **more)
+                  location=where, study_type=study_type, used=used, **more)
 
 
 def late_delivery() -> Network:
@@ -212,12 +213,17 @@ def late_delivery() -> Network:
     arc.description = "Slow roads leave less slack in the delivery window."
     arc.custom = {"Mechanism": "longer driving time"}
     used = _made_up("depot records 2024", "OR", "3.2", "2.1", "4.9", "Table 2", used=True, adjustment="distance, driver",
-                    quote="Example excerpt: the sentence copied from the study goes here.", **depot)
+                    quote="Example excerpt: the sentence copied from the study goes here.", study_type="Cohort",
+                    journal="Example journal A", impact_factor="5.2", citations="140", corrections="None found", **depot)
     arc.sources.append(used)
     arc.sources.append(_made_up("courier survey", "OR", "2.6", "1.8", "3.7", "Table 4", paper_id="EX-2", year="2022",
-                                population="Self-reported by couriers", n="830"))
+                                population="Self-reported by couriers", n="830", study_type="Survey",
+                                journal="Example journal B", impact_factor="2.1", citations="35", corrections="Corrected",
+                                correction_note="Example notice, 2023"))
     arc.sources.append(_made_up("city pilot", "RR", "1.9", "1.4", "2.6", "Figure 3", paper_id="EX-3", year="2023",
-                                population="One city, six weeks", n="2,150"))
+                                population="One city, six weeks", n="2,150", study_type="Randomized trial",
+                                journal="Example journal C", impact_factor="8.4", citations="61", corrections="Retracted",
+                                correction_note="Example notice, 2024"))
     chart = Attachment(name="late by traffic (made-up figure).png", mime="image/png",
                        blob=net.add_blob(_bar_chart_png([0.14, 0.05], [(76, 120, 168), (160, 170, 182)])),
                        caption="Made-up figure: share of parcels late with heavy traffic (left) and without (right).",

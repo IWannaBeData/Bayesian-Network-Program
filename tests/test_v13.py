@@ -645,3 +645,56 @@ def test_a_regression_read_from_text_keeps_every_term():
     n.expression = D.regression_formula(D.plain_terms(net, n, D.parse_regression(n.expression)))
     net.touch_params(n)
     assert np.allclose(D.full_cpt(net, n), want)
+
+
+@pytest.mark.parametrize("kind", ["odds", "risk"])
+def test_a_ratio_is_about_the_outcome_whichever_state_comes_first(kind):
+    from dwm.core import linknumbers as K
+    got = []
+    for states in (["yes", "no"], ["no", "yes"]):
+        net = Network("t")
+        net.add_node("a", "A", cpt=[0.2, 0.8])
+        net.add_node("b", "B", states=states, parents=["a"])
+        K.set_ratio(net, "a", "b", {"yes": (3.0, 2.0, 4.0)}, kind, base=0.1)
+        assert K.starting_chance(net, "b") == pytest.approx(0.1)
+        assert net.query("b", {"a": "no"})["yes"] == pytest.approx(0.1)
+        got.append(net.query("b", {"a": "yes"})["yes"])
+        f = net.nodes["b"].effects["factors"]["a"]["yes"]
+        assert f["lo"][0] < f["v"][0] < f["hi"][0]
+        K.set_chance(net, "a", 0.3)
+        assert net.query("a")["yes"] == pytest.approx(0.3)
+    assert got[0] == pytest.approx(got[1]) and got[0] > 0.2
+
+
+@pytest.mark.parametrize("states", [["yes", "no"], ["no", "yes"]])
+def test_plain_chances_on_an_arrow(states):
+    from dwm.core import linknumbers as K
+    net = Network("t")
+    net.add_node("a", "A", cpt=[0.2, 0.8])
+    net.add_node("b", "B", states=states, parents=["a"])
+    assert K.offer(net, "a", "b")
+    K.set_chances(net, "a", "b", {"yes": 0.4}, 0.1)
+    assert not K.offer(net, "a", "b")
+    assert net.query("b", {"a": "yes"})["yes"] == pytest.approx(0.4)
+    assert net.query("b", {"a": "no"})["yes"] == pytest.approx(0.1)
+    net.add_node("c", "C", cpt=[0.5, 0.5])
+    net.add_arc("c", "b")
+    K.set_chances(net, "c", "b", {"yes": 0.2}, 0.1)         # on top of the first cause, as the same change
+    assert net.query("b", {"a": "no", "c": "yes"})["yes"] == pytest.approx(0.2)
+    assert net.query("b", {"a": "yes", "c": "no"})["yes"] == pytest.approx(0.4)
+
+
+def test_what_is_said_after_a_finding_that_reaches_nothing():
+    from dwm.core import flow as F
+    net = Network("t")
+    net.add_node("a", "A", cpt=[0.2, 0.8])
+    net.add_node("b", "B", cpt=[0.3, 0.7])
+    net.observe("a", "yes")
+    assert "not connected" in F.after_finding(net, "a")["text"]
+    net.add_arc("a", "b", used=False)
+    assert "reference" in F.after_finding(net, "a")["text"]
+    net.set_arc_used("a", "b", True)
+    w = F.after_finding(net, "a")
+    assert w["arrow"] == ("a", "b") and w["text"].startswith("B does not move")
+    net.set_table("b", [[0.6, 0.4], [0.1, 0.9]])
+    assert F.after_finding(net, "a") is None

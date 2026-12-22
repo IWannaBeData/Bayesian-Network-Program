@@ -4,12 +4,15 @@ from __future__ import annotations
 import html
 
 from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
-                               QFormLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QScrollArea, QTabWidget,
-                               QVBoxLayout, QWidget)
+                               QFormLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QPushButton, QScrollArea,
+                               QTabWidget, QVBoxLayout, QWidget)
 
 from ..core import analysis as A
 from ..core import definitions as D
+from ..core import flow as F
+from ..core import ranking as RK
 from ..core import review as R
 from ..core import timesteps as TS
 from ..core.model import CHANCE, DECISION, STATUSES, UTILITY, ModelError
@@ -21,7 +24,7 @@ from .definition import DefinitionEditor, StatesEditor
 from .infotabs import FiguresTab, NotesTab, SourcesTab
 from .relation import RelationTab
 from .response import ResponsePanel
-from .widgets import (ColorButton, Fold, discard, HelpButton, NumberEdit, button, fmt, heading, hint, line, link, reading, row,
+from .widgets import (ColorButton, FlowLayout, Fold, bus, clear_layout, discard, HelpButton, NumberEdit, button, fmt, heading, hint, line, link, reading, row,
                       run_dialog, tool)
 
 KIND_NAMES = {CHANCE: "Chance node", DECISION: "Decision node", UTILITY: "Utility node"}
@@ -72,6 +75,88 @@ def soft_evidence_dialog(doc, nid: str, parent=None) -> bool:
     return True
 
 
+class StateButtons(QWidget):
+    """One button per state, and one for "not known": the plainest way to say what is the case."""
+
+    MANY = 8            # with more states than this, a drop-down list instead
+
+    def __init__(self, page):
+        super().__init__()
+        self.page = page
+        self._shape = None
+        self.buttons = []           # (button, state name or None)
+        self.combo = None
+        self.lay = QVBoxLayout(self)
+        self.lay.setContentsMargins(0, 0, 0, 2)
+        self.lay.setSpacing(4)
+        self.refresh()
+
+    def _pick(self, state):
+        page = self.page
+        if state is None:
+            if page.nid in page.doc.net.evidence:
+                page.doc.set_evidence(page.nid, None)
+        else:
+            page.doc.set_evidence(page.nid, "hard", state)
+        self.refresh()
+
+    def _build(self, n):
+        clear_layout(self.lay)
+        self.buttons, self.combo = [], None
+        none = "Unknown" if n.kind == CHANCE else "Not chosen"
+        if any((s.label or s.name).strip().lower() == none.lower() for s in n.states):
+            none = "Nothing entered"
+        items = [(s.label or s.name, s.name) for s in n.states] + [(none, None)]
+        if n.n > self.MANY:
+            self.combo = QComboBox()
+            for text, state in items[-1:] + items[:-1]:
+                self.combo.addItem(text, state)
+            self.combo.activated.connect(lambda i: self._pick(self.combo.itemData(i)))
+            self.lay.addWidget(self.combo)
+        else:
+            box = QWidget()
+            fl = FlowLayout(box, 5)
+            for text, state in items:
+                b = QPushButton(text.replace("&", "&&"))
+                b.setCheckable(True)
+                b.setCursor(Qt.CursorShape.PointingHandCursor)
+                b.setToolTip(f"{n.name} is {text}" if state is not None else "Take back what you entered here")
+                b.clicked.connect(lambda _on=False, st=state: self._pick(st))
+                fl.addWidget(b)
+                self.buttons.append((b, state))
+            self.lay.addWidget(box)
+        self.note = hint("")
+        self.lay.addWidget(self.note)
+
+    def refresh(self):
+        n = self.page.node
+        if n is None:
+            return
+        shape = (n.kind, tuple((s.name, s.label) for s in n.states))
+        if shape != self._shape:
+            self._shape = shape
+            self._build(n)
+        ev = self.page.doc.net.evidence.get(self.page.nid) or {}
+        kind = ev.get("kind", "hard") if ev else ""
+        state = ev.get("state") if kind in ("hard", "do") else None
+        color = T.INTERVENE if kind == "do" else T.EVIDENCE
+        for b, st in self.buttons:
+            on = (st == state) if kind != "soft" else False
+            b.setChecked(on)
+            b.setStyleSheet(f"QPushButton {{ background: {color}; color: white; border: 1px solid {color}; font-weight: 600; }}"
+                            if on and st is not None else "")
+        if self.combo is not None:
+            self.combo.setCurrentIndex(max(0, self.combo.findData(state)) if kind != "soft" else -1)
+        text = ""
+        if kind == "do":
+            text = "Set from outside (an intervention): this says nothing about its causes."
+        elif kind == "soft":
+            total = sum(ev.get("likelihood") or []) or 1
+            text = "Not certain, weights " + " / ".join(fmt(v * 100 / total, 3) for v in ev.get("likelihood") or []) + "."
+        self.note.setText(text)
+        self.note.setVisible(bool(text))
+
+
 # ------------------------------------------------------------------ node page
 
 class NodePage(QWidget):
@@ -114,14 +199,21 @@ class NodePage(QWidget):
         self.chart = None
         self.util_label = None
         if n.kind != UTILITY:
-            bl.addWidget(heading("Result", "evidence"))
+            bl.addWidget(heading("What do you know about it?" if n.kind == CHANCE else "Which option is chosen?", "evidence",
+                                 extra=[link("More…", self._more_evidence, "Uncertain evidence, or setting it from outside "
+                                             "(an intervention)")] if n.kind == CHANCE else None))
+            self.known = StateButtons(self)
+            bl.addWidget(self.known)
             self.chart = DistributionChart()
             self.chart.clicked.connect(lambda i: self.doc.toggle_evidence(self.nid, i))
-            self.chart.setToolTip("Click a bar to observe that state")
             bl.addWidget(self.chart)
-            self.evbox = QComboBox()
-            self.evbox.activated.connect(self._evidence_picked)
-            bl.addWidget(row(QLabel("Evidence"), self.evbox, HelpButton("do"), spacing=6))
+            self.still = hint("")
+            self.still_fix = link("Fix this…", self._fix_still)
+            self.still_row = row(self.still, self.still_fix, spacing=6)
+            self.still_row.layout().setStretch(0, 1)
+            self.still_row.hide()
+            self._still = None
+            bl.addWidget(self.still_row)
             self.util_label = reading("")
             self.util_label.hide()
             bl.addWidget(self.util_label)
@@ -138,7 +230,8 @@ class NodePage(QWidget):
             bl.addWidget(fo)
         else:
             self.states = None
-            self.evbox = None
+            self.known = None
+            self.still_row = None
             self.change_fold = None
             self.util_label = reading("")
             bl.addWidget(self.util_label)
@@ -235,7 +328,7 @@ class NodePage(QWidget):
             return ""
         if n.kind != CHANCE:
             return ""
-        names = {"table": "A table", "noisy": "Independent causes", "effects": "Risk factors", "expr": "An equation"}
+        names = {"table": "A table", "noisy": "Independent causes", "effects": "Risk factors", "expression": "An equation"}
         return names.get(n.def_type, "") + (f" over {len(n.parents)} parent{'s' if len(n.parents) != 1 else ''}"
                                              if n.parents else ", no parents")
 
@@ -253,7 +346,7 @@ class NodePage(QWidget):
             return ""
         name, was, now = max(rows, key=lambda r: abs(r[2] - r[1]))
         if was != was or now != now or abs(now - was) < 5e-5:
-            return "the findings do not change this node"
+            return "what you entered does not change this node"
         return f"{name}: {pct(was)} before the findings, {pct(now)} now"
 
     def _refresh_change(self):
@@ -262,6 +355,7 @@ class NodePage(QWidget):
             return
         rows = self._change_rows()
         fo.setVisible(bool(rows))
+        self._refresh_still(rows)
         if not rows:
             return
         cells = "".join(
@@ -273,6 +367,24 @@ class NodePage(QWidget):
                                  "style='padding-right:14px'>before</td><td align='right' style='padding-right:14px'>now</td>"
                                  "<td align='right'>change</td></tr>" + cells + "</table>")
         fo.refresh_summary()
+
+    def _refresh_still(self, rows):
+        """One finding is entered and this node did not move: say why, in one line, with a way to fix it."""
+        self._still = None
+        ev = self.doc.net.evidence
+        if rows and len(ev) == 1 and self.nid not in ev and not self.doc.stale and \
+                all(was == was and now == now and abs(now - was) < 1e-9 for _n, was, now in rows):
+            src = next(iter(ev))
+            if src in self.doc.net.nodes and not self.doc.net.nodes[src].kind == UTILITY:
+                self._still = F.why_still(self.doc.net, src, self.nid)
+        self.still_row.setVisible(self._still is not None)
+        if self._still is not None:
+            self.still.setText(self._still["text"])
+            self.still_fix.setVisible(self._still["arrow"] is not None)
+
+    def _fix_still(self):
+        if self._still is not None and self._still["arrow"] is not None:
+            self.insp.fix_arrow.emit(self._still["arrow"])
 
     # ---- refreshing
     def refresh_all(self):
@@ -323,33 +435,26 @@ class NodePage(QWidget):
         self.parents_tools.setVisible(len(n.parents) > 1)
 
     def refresh_evidence(self):
+        if self.known is not None:
+            self.known.refresh()
+
+    def _more_evidence(self):
+        """What few people need: setting a node from outside, and evidence that is not certain."""
         n = self.node
-        if self.evbox is None:
-            return
-        ev = self.doc.net.evidence.get(self.nid)
-        self.evbox.blockSignals(True)
-        self.evbox.clear()
-        self.evbox.addItem("None", None)
-        for s in n.states:
-            self.evbox.addItem(f"Observed: {s.label or s.name}", ("hard", s.name))
-        if n.kind == CHANCE:
-            for s in n.states:
-                self.evbox.addItem(f"Set to {s.label or s.name} (intervention)", ("do", s.name))
-            self.evbox.addItem("Uncertain evidence…", ("soft", None))
-        idx = 0
-        if ev:
-            k = ev.get("kind", "hard")
-            if k == "soft":
-                idx = self.evbox.count() - 1
-                self.evbox.setItemText(idx, "Uncertain: " + " / ".join(
-                    fmt(v * 100 / (sum(ev["likelihood"]) or 1), 3) for v in ev["likelihood"]))
-            else:
-                for i in range(self.evbox.count()):
-                    if self.evbox.itemData(i) == (k, ev.get("state")):
-                        idx = i
-                        break
-        self.evbox.setCurrentIndex(idx)
-        self.evbox.blockSignals(False)
+        m = QMenu(self)
+        m.setToolTipsVisible(True)
+        ev = self.doc.net.evidence.get(self.nid) or {}
+        sub = m.addMenu("Set it from outside (intervention)")
+        for i, s in enumerate(n.states):
+            act = sub.addAction(s.label or s.name, lambda s=s: self.doc.set_evidence(self.nid, "do", s.name))
+            act.setCheckable(True)
+            act.setChecked(ev.get("kind") == "do" and ev.get("state") == s.name)
+        act = m.addAction("Not certain: give each state a weight…", lambda: soft_evidence_dialog(self.doc, self.nid, self))
+        act.setCheckable(True)
+        act.setChecked(ev.get("kind") == "soft")
+        m.addSeparator()
+        m.addAction("What is the difference?", lambda: bus.guide.emit("do"))
+        m.exec(QCursor.pos())
 
     def refresh_results(self):
         n = self.node
@@ -412,16 +517,6 @@ class NodePage(QWidget):
         if text and text != n.id:
             self.doc.set_node_id(self.nid, text)
         self.ident.setText(self.nid)
-
-    def _evidence_picked(self, i):
-        data = self.evbox.itemData(i)
-        if data is None:
-            self.doc.set_evidence(self.nid, None)
-        elif data[0] == "soft":
-            if not soft_evidence_dialog(self.doc, self.nid, self):
-                self.refresh_evidence()
-        else:
-            self.doc.set_evidence(self.nid, data[0], data[1])
 
     def _picked_parent(self):
         it = self.parents.currentItem() or (self.parents.item(0) if self.parents.count() == 1 else None)
@@ -581,7 +676,7 @@ class ArcPage(QWidget):
         self.used.setChecked(a.used)
         if not self.label.hasFocus():
             self.label.setText(a.label)
-        auto = a.auto_label() if not a.label else ""
+        auto = a.auto_label(net) if not a.label else ""
         self.label.setPlaceholderText(auto or "Automatic")
         self.width.setValue(a.width or 0)
         self.color.set_color(a.color)
@@ -851,6 +946,23 @@ class NetworkPage(QWidget):
             if len(members) > limit:
                 items.append(("", f"… and {len(members) - limit:,} more {more}", col))
 
+        for n in net.nodes.values():
+            if n.kind == CHANCE and len(items) < 400:
+                for msg in D.cautions(net, n):
+                    items.append((n.id, f"{n.name}: {msg}", T.WARN))
+        holders = [(n.id, n.name, n) for n in net.nodes.values()] + [
+            (("arc", a.parent, a.child), f"{net.nodes[a.parent].name} → {net.nodes[a.child].name}", a) for a in net.arcs.values()]
+        for where, name, h in holders:
+            for s in h.sources:
+                if RK.is_retracted(s):
+                    items.append((where, f"{name}: “{s.label()}” is RETRACTED" + (" and marked as used in the model." if s.used else "."),
+                                  T.BAD if s.used else T.WARN))
+        flat = F.flat_arrows(net)
+        for p, c in flat[:12]:
+            items.append((("arc", p, c), f"The arrow {net.nodes[p].name} → {net.nodes[c].name} has no effect yet: give it numbers.", T.WARN))
+        if len(flat) > 12:
+            items.append(("", f"… and {len(flat) - 12:,} more arrows without effect", T.WARN))
+
         review = [n for n in net.nodes.values() if n.status == "needs review"]
         group(review, lambda n: f"{n.name} is marked “needs review”.", "marked “needs review”", T.WARN)
         connected = {a.parent for a in net.arcs.values()} | {a.child for a in net.arcs.values()}
@@ -872,9 +984,11 @@ class NetworkPage(QWidget):
             self.checks.addItem(it)
 
     def _check_clicked(self, it):
-        nid = it.data(Qt.ItemDataRole.UserRole)
-        if nid:
-            self.insp.select_node.emit(nid)
+        where = it.data(Qt.ItemDataRole.UserRole)
+        if isinstance(where, (tuple, list)):
+            self.insp.show_arc(tuple(where[1:]))
+        elif where:
+            self.insp.select_node.emit(where)
 
     def _rename(self):
         t = self.name.text().strip()
@@ -927,7 +1041,7 @@ class BundlePage(QWidget):
             extra = []
             if not a.used:
                 extra.append("reference only")
-            lab = a.auto_label()
+            lab = a.auto_label(net)
             if lab:
                 extra.append(lab)
             if a.sources:
@@ -1026,6 +1140,7 @@ class Inspector(QWidget):
     select_arc = Signal(object)
     open_submodel = Signal(str)
     command = Signal(str)
+    fix_arrow = Signal(object)          # (parent, child): give this arrow its numbers
 
     def __init__(self, doc, parent=None):
         super().__init__(parent)

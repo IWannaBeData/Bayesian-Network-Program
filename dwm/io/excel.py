@@ -946,11 +946,13 @@ def load(path: str) -> Network:
         p = net.nodes[pid]
         absent = D.absent_state(p)              # the ratio is about the parent being present, whichever state comes first
         level = p.states[0 if absent else 1].name
+        c = net.nodes[cid]                      # and about the outcome being there, also when its “no” is listed first
+        there = c.states[1].name if c.n == 2 and D.absent_state(c) == 0 else ""
         if ratio:
             w = "rr" if _norm(kind) in WHAT_WORDS["rr"] else "or"
-            model_rows.append((cid, w, p.id, level, p.states[absent].name, "", ratio, lo, hi))
+            model_rows.append((cid, w, p.id, level, p.states[absent].name, there, ratio, lo, hi))
         if alone:
-            model_rows.append((cid, "alone", p.id, level, "", "", alone, "", ""))
+            model_rows.append((cid, "alone", p.id, level, "", there, alone, "", ""))
     has_rows = set()
     if "probabilities" in found:
         pt = _Table(*found["probabilities"], PROB_COLS)
@@ -1215,7 +1217,7 @@ def _apply_model_number(net, n, what, parent, level, ref, state, value, lo, hi, 
             lo, hi = (repr(1.0 / _num(hi)) if (_num(hi) or 0) > 0 else "", repr(1.0 / _num(lo)) if (_num(lo) or 0) > 0 else "")
         else:
             rep.note(f"{n.name}: a number for “{n.states[j].name}”, its last state, is not used: that state gets what the "
-                     "others leave over.", "model-last-state")
+                     f"others leave over. Put “{n.states[j].name}” first in the States column to use it.", "model-last-state")
             return
     if what in ("baseline", "background"):
         v = _prob(value)

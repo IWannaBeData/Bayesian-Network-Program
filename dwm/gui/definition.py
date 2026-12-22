@@ -725,8 +725,8 @@ class StatesEditor(QWidget):
     def _add(self):
         try:
             n = self.node
-            self.doc.net.add_state(self.nid, None, None)        # at the end, where people look for it
-            StatesEditor._type_name_of = (self.nid, n.n - 1)
+            at = self.doc.net.add_state(self.nid, None, None)   # at the end, or before the state the others leave over to
+            StatesEditor._type_name_of = (self.nid, at)
             self.doc.commit("Add state", "structure", origin=None)
         except ModelError as e:
             StatesEditor._type_name_of = None

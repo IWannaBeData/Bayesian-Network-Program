@@ -69,7 +69,12 @@ class Library:
             ("where", ("where in paper", "where")), ("excerpt", ("verbatim excerpt", "excerpt", "quote")),
             ("fit", ("fit verdict",)), ("reviewer_status", ("reviewer status",)), ("notes", ("extraction notes",))]
     PAPER_KEYS = [("paper_id", ("paper id",)), ("pmid", ("pmid",)), ("doi", ("doi",)), ("link", ("link", "url")),
-                  ("citation", ("citation",)), ("year", ("year",)), ("study_type", ("study type",)), ("tier", ("evidence tier",))]
+                  ("citation", ("citation",)), ("year", ("publication year", "year")),
+                  ("study_type", ("article type", "study type")), ("tier", ("evidence tier",)), ("journal", ("journal",)),
+                  ("impact_factor", ("journal impact factor", "impact factor", "jif")),
+                  ("citations", ("number of citations", "citations", "times cited")),
+                  ("corrections", ("corrections/retractions", "corrections", "retraction status")),
+                  ("correction_note", ("correction notice",))]
 
     def __init__(self):
         self.path = ""
@@ -116,6 +121,8 @@ class Library:
         if papers:
             ph, pb = papers
             pc = {k: _find(ph, *needles) for k, needles in self.PAPER_KEYS}
+            if pc["journal"] == pc["impact_factor"]:
+                pc["journal"] = None            # only a column for the journal's impact factor, none for its name
             if pc["paper_id"] is not None:
                 for r in pb:
                     d = {k: (r[i].strip() if i is not None and i < len(r) else "") for k, i in pc.items()}
@@ -142,7 +149,8 @@ class Library:
                       measure=d["measure"], value=d["value"], ci_low=d["ci_low"], ci_high=d["ci_high"], p_value=d["p"],
                       adjustment=d["adjustment"], comparator=d["comparator"], population=d["population"], n=d["n"],
                       followup=d["followup"], location=d["where"], quote=d["excerpt"], notes=". ".join(notes),
-                      row_id=d["row_id"])
+                      row_id=d["row_id"], **{k: p.get(k, "") for k in ("journal", "impact_factor", "citations", "corrections",
+                                                                       "correction_note")})
 
 
 def build_draft(net, lib: Library, rows: list[dict], by_chapter: bool = True) -> dict:

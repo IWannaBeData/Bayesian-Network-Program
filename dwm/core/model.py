@@ -503,15 +503,20 @@ class Arc(Info):
     def key(self):
         return (self.parent, self.child)
 
-    def auto_label(self) -> str:
+    def auto_label(self, net=None) -> str:
         """The text drawn on the arrow: your own label, else the reported measure of the study the model uses
-        (or of the first study), with a count when the arrow holds more than one."""
+        (or of the study ranked first, when the network is given), with a count when the arrow holds more than one."""
         if self.label:
             return self.label
         with_number = [s for s in self.sources if s.short()]
         if not with_number:
             return ""
-        first = next((s for s in with_number if s.used), with_number[0])
+        first = next((s for s in with_number if s.used), None)
+        if first is None:
+            if net is not None and len(with_number) > 1:
+                from .ranking import ranked
+                with_number = ranked(with_number, net)
+            first = with_number[0]
         text = first.short().split(" (")[0]
         if len(self.sources) > 1:
             text += f" · {len(self.sources)} studies"

@@ -15,12 +15,16 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBo
 from .. import APP_NAME, FULL_NAME, __version__, examples
 from .. import io as IO
 from ..core import analysis as A
+from ..core import flow as F
 from ..core import layout as LY
+from ..core import linknumbers as K
+from ..core import ranking as RK
 from ..core.model import CHANCE, DECISION, UTILITY, ModelError, Network, TextBox
 from ..io import code as CODE
 from ..io import misc as MISC
 from ..io import excel as XL
 from . import theme as T
+from .arrownumbers import asks_when_drawn, open_arrow_numbers, usable
 from .canvas import ArcItem, BoxItem, CanvasScene, CanvasView, NoteItem
 from .datatools import BatchDialog, GenerateDialog, MpeDialog, TestDialog, UpdateDialog
 from .document import CLIP_MIME, Document, app_data_dir, recent_files, settings
@@ -37,7 +41,7 @@ from .trace import note, watch_keys
 from .outline import CommandPalette, LibraryPanel, MiniMap, OutlinePanel, Welcome
 from .panels import AskNextPanel, ConsolePanel, ImpactPanel, ScenariosPanel, SensitivityPanel, WatchPanel
 from .charts import pct, set_decimals, set_small_style
-from .widgets import HelpButton, natural_key, ask_text, bus, confirm, info, link, row, run_dialog, tool
+from .widgets import HelpButton, natural_key, ask_text, bus, button, confirm, info, link, row, run_dialog, tool
 from ..core.model import Source
 
 WINDOWS: list = []
@@ -85,6 +89,11 @@ class Toast(QWidget):
         self.label.setWordWrap(True)
         self.label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         lay.addWidget(self.label, 1)
+        self.fix = button("")
+        self.fix.clicked.connect(self._do)
+        self.fix.hide()
+        self._action = None
+        lay.addWidget(self.fix, 0, Qt.AlignmentFlag.AlignTop)
         close = tool("x", "Dismiss", self.hide, size=14)
         lay.addWidget(close, 0, Qt.AlignmentFlag.AlignTop)
         self.hide()
@@ -99,11 +108,21 @@ class Toast(QWidget):
     def text(self) -> str:
         return self.label.text()
 
-    def show_message(self, text: str, ms: int | None = None):
+    def _do(self):
+        act = self._action
+        self.hide()
+        if act is not None:
+            act()
+
+    def show_message(self, text: str, ms: int | None = None, action: tuple | None = None):
+        """action: (words on the button, what it does)"""
         if not text:
             self.hide()
             return
         self.label.setText(text)
+        self._action = action[1] if action else None
+        self.fix.setText(action[0] if action else "")
+        self.fix.setVisible(action is not None)
         self._tint()
         self.place()
         self.show()
@@ -122,7 +141,8 @@ class Toast(QWidget):
             return
         w = over.width()
         self.setFixedWidth(w)
-        h = max(self.layout().heightForWidth(w) if self.layout().hasHeightForWidth() else 0, self.sizeHint().height())
+        self.layout().activate()
+        h = self.layout().heightForWidth(w) if self.layout().hasHeightForWidth() else self.sizeHint().height()
         self.setGeometry(over.x(), over.y(), w, h)
 
     def eventFilter(self, obj, ev):
@@ -280,6 +300,8 @@ class MainWindow(QMainWindow):
         watch_keys(QApplication.instance())
         self._evlib = None
         self._closing = False
+        self._offer_after_name = None   # (from, to) of an arrow drawn to a new node, whose name is being typed
+        self._form = None
         self.resize(1480, 920)
         self.setWindowIcon(T.app_icon())
         self.setDockNestingEnabled(True)
@@ -289,7 +311,10 @@ class MainWindow(QMainWindow):
         # canvas
         self.scene = CanvasScene(self.doc)
         self.view = CanvasView(self.scene)
-        self.view.hint = "Double-click to add a node.   Drag from a node’s edge to draw an arrow.   Drag the background to move around."
+        self.view.hint = ("1.  Double-click here to add a node, and type its name.\n"
+                          "2.  Drag from the edge of one node to another to draw an arrow.\n"
+                          "3.  Give the arrow two numbers, or click a node and fill in its table on the right.\n"
+                          "4.  Click a node, then one of its states. Everything else updates.")
         self.crumb = Breadcrumb(self)
         central = QWidget()
         cl = QVBoxLayout(central)
@@ -340,6 +365,7 @@ class MainWindow(QMainWindow):
         self.dock_bottom = self._dock("Analysis", self.bottom, Qt.DockWidgetArea.BottomDockWidgetArea)
         self.resizeDocks([self.dock_left, self.dock_insp], [250, 420], Qt.Orientation.Horizontal)
         self.resizeDocks([self.dock_bottom], [310], Qt.Orientation.Vertical)
+        self.dock_bottom.hide()             # opened when asked for: by its button, or by anything that shows a result there
 
         self._build_actions()
         self._build_menus()
@@ -355,6 +381,8 @@ class MainWindow(QMainWindow):
         set_small_style(settings().value("small_numbers", "one_in"))
         set_decimals(settings().value("decimals", 1))
         d.message.connect(self.say)
+        d.found.connect(self._finding_entered)
+        d.changed.connect(self._outdated)
         d.titleChanged.connect(self._title)
         d.loaded.connect(self._loaded)
         sc = self.scene
@@ -389,6 +417,7 @@ class MainWindow(QMainWindow):
         self.outline.node_menu.connect(self.node_menu)
         self.library.insert_requested.connect(self.insert_payload)
         self.inspector.select_node.connect(self.go_to_node)
+        self.inspector.fix_arrow.connect(self.fix_arrow)
         self.inspector.select_arc.connect(self.go_to_arc)
         self.inspector.open_submodel.connect(self.enter_submodel)
         self.inspector.command.connect(self._inspector_command)
@@ -408,7 +437,7 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, self._taskbar_identity)
 
     # ------------------------------------------------------------------ window layout between sessions
-    LAYOUT_VERSION = 3
+    LAYOUT_VERSION = 4          # 4: the Analysis panel starts closed
 
     def _restore_layout(self):
         """Put the panels back where they were last time. The first window decides; later ones copy it."""
@@ -799,16 +828,7 @@ class MainWindow(QMainWindow):
         mm.setToolTipsVisible(True)
         more.setMenu(mm)
         tb.addWidget(more)
-        tb.addSeparator()
-        tb.addActions(self.displays.actions())
-        tb.addSeparator()
         self._worded = [tb.widgetForAction(self.tool_actions[k]) for k in ("chance", "arrow")]
-        for a, text in ((self.a_strength, "Strength"), (self.a_bands, "Error bands")):
-            tb.addAction(a)
-            b = tb.widgetForAction(a)
-            b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-            a.setIconText(text)
-            self._worded.append(b)
         tb.addSeparator()
         tb.addAction(self.a_clear_ev)
         b = tb.widgetForAction(self.a_clear_ev)
@@ -831,6 +851,13 @@ class MainWindow(QMainWindow):
         sb.setToolTip("Search nodes and commands (Ctrl+K)")
         tb.addWidget(sb)
         tb.addSeparator()
+        a = self.dock_bottom.toggleViewAction()
+        a.setIcon(T.icon("chart", T.TEXT_2, 18))
+        a.setToolTip("Show or hide the analysis panels: what to ask next, sensitivity, scenarios, the console…")
+        tb.addAction(a)
+        b = tb.widgetForAction(a)
+        b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self._worded.append(b)
         tb.addAction(self.a_guide)
         b = tb.widgetForAction(self.a_guide)
         b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
@@ -1097,6 +1124,12 @@ class MainWindow(QMainWindow):
             self.pe_label.setText("")
             return
         self.method_label.setStyleSheet(f"color: {T.TEXT_2}; padding: 0 8px;")
+        if r.problem:
+            self.method_label.setText("Some nodes are not calculated")
+            self.method_label.setStyleSheet(f"color: {T.BAD}; padding: 0 8px; font-weight: 600;")
+            self.method_label.setToolTip(r.problem)
+            self.pe_label.setText("")
+            return
         if r.method == "exact":
             self.method_label.setText("Exact")
             self.method_label.setToolTip(f"Every answer is exact. Largest cluster: {r.treewidth + 1} nodes.")
@@ -1168,8 +1201,70 @@ class MainWindow(QMainWindow):
         self.a_undo.setEnabled(self.doc.can_undo())
         self.a_redo.setEnabled(self.doc.can_redo())
 
-    def say(self, text: str):
-        self.toast.show_message(text)
+    def say(self, text: str, action: tuple | None = None):
+        self.toast.show_message(text, action=action)
+
+    def _outdated(self, kind: str, _origin=None):
+        """A message that offers to fix something goes when the network changes: it may be fixed by now."""
+        if self.toast.isVisible() and self.toast._action is not None and kind in ("structure", "params", "evidence", "all"):
+            self.toast.hide()
+
+    def _finding_entered(self, nid: str):
+        """Something was observed. When it cannot reach what is next to it, say why, with a button that fixes it:
+        otherwise the bars just stay as they were and it looks as if the program did nothing."""
+        r = self.doc.results
+        if self._closing or self.doc.net.evidence.get(nid) is None or r is None or r.error:
+            return
+        why = F.after_finding(self.doc.net, nid)
+        if why is None:
+            return
+        key = why["arrow"]
+        self.say(why["text"], (self._fix_words(key), lambda: self.fix_arrow(key)) if key is not None else None)
+
+    def _fix_words(self, key) -> str:
+        a = self.doc.net.arcs.get(tuple(key))
+        if a is not None and not a.used and K.why_not(self.doc.net, *key):
+            return "Use the arrow"
+        return "Set its numbers…"
+
+    def fix_arrow(self, key):
+        """Give an arrow without effect its numbers: a study that waits there first, else the short form."""
+        net = self.doc.net
+        key = tuple(key)
+        a = net.arcs.get(key)
+        if a is None:
+            return
+        if K.why_not(net, *key):                # a ratio does not fit: open the child, where its table is
+            if not a.used:
+                try:
+                    net.set_arc_used(*key, True)
+                except ModelError as e:
+                    self.say(str(e))
+                    return
+                self.doc.commit("Use arrow in calculation", "structure")
+            self.go_to_node(key[1])
+            self.inspector.show_tab("Numbers")
+            self.say(f"Fill in the chances of {net.nodes[key[1]].name} on the right: one row for each state of {net.nodes[key[0]].name}.")
+            return
+        good = [s for s in RK.ranked(a.sources, net) if usable(s, ("arc",) + key) and K.kind_of(s.measure) in ("odds", "risk")
+                and not RK.is_retracted(s)]
+        marked = [s for s in good if s.used]
+        only = (marked or good)[0] if len(marked) == 1 or len(good) == 1 else None
+        if only is None and len(good) > 1:
+            self.go_to_arc(key)
+            self.inspector.show_tab("Sources")
+            self.say("Several studies report on this arrow. Click “Use this number” on the one you want.")
+            return
+        self._arrow_form(key, only)
+
+    def _arrow_form(self, key, source=None, drawn=False):
+        self._form = open_arrow_numbers(self.doc, key, source, drawn, self)
+        return self._form
+
+    def _offer_numbers(self, key):
+        """Right after an arrow was drawn: ask how strong it is, when two numbers are enough to say so."""
+        if not self._closing and asks_when_drawn() and K.offer(self.doc.net, *key):
+            self._arrow_form(key, drawn=True)
 
     def resizeEvent(self, ev):
         super().resizeEvent(ev)
@@ -1310,7 +1405,7 @@ class MainWindow(QMainWindow):
                            (self.dock_guide, Qt.DockWidgetArea.RightDockWidgetArea), (self.dock_bottom, Qt.DockWidgetArea.BottomDockWidgetArea)):
             dock.setFloating(False)
             self.addDockWidget(area, dock)
-            dock.show()
+            dock.setVisible(dock is not self.dock_bottom)
         self.tabifyDockWidget(self.dock_insp, self.dock_guide)
         self.dock_insp.raise_()
         self.resizeDocks([self.dock_left, self.dock_insp], [250, 420], Qt.Orientation.Horizontal)
@@ -1475,6 +1570,7 @@ class MainWindow(QMainWindow):
             if it is not None:
                 self.scene.clearSelection()
                 it.setSelected(True)
+            self._offer_after_name = (src, n.id)        # first its name, then the arrow's numbers
             QTimer.singleShot(0, lambda: self.rename_inline(n.id, fresh=True))
             return
         if (src, target) in net.arcs:
@@ -1508,6 +1604,8 @@ class MainWindow(QMainWindow):
         if child.def_type == "table" and child.kind == CHANCE and size > 512:
             self.say(f"{child.name} now has a table of {size // child.n:,} rows. With this many parents, “Independent causes” or "
                      "“Risk factors” in the Inspector needs only one number per parent.")
+            return
+        self._offer_numbers((src, target))
 
     def rename_inline(self, key: str, fresh: bool = False):
         self._cancel_rename()
@@ -1601,7 +1699,10 @@ class MainWindow(QMainWindow):
         if it is not None:
             it.update()
         self.view.setFocus()
+        after, self._offer_after_name = self._offer_after_name, None
         if text is None or not text.strip():
+            if after is not None and after[1] == key:
+                QTimer.singleShot(0, lambda: self._offer_numbers(after))
             return
         net = self.doc.net
         if key.startswith("@"):
@@ -1612,7 +1713,9 @@ class MainWindow(QMainWindow):
         else:
             n = net.nodes.get(key)
             if n is not None and n.name != text.strip():
-                self.doc.rename_node(key, text)
+                key = self.doc.rename_node(key, text)       # its identifier follows the name
+            if after is not None:
+                QTimer.singleShot(0, lambda: self._offer_numbers((after[0], key)))
 
     def key_action(self, name: str):
         nodes, arcs, subs, notes = self.scene.selected()
@@ -2759,7 +2862,7 @@ def run_demo(key: str, origin: MainWindow):
         # the window may be closed before the step is due
         QTimer.singleShot(ms, lambda: None if w._closing or w not in WINDOWS else fn())
     if key == "delivery":
-        later(lambda: w.say("A made-up example. Double-click a state bar to say what you observed; double-click a section to open it; "
+        later(lambda: w.say("A made-up example. Click a node, then one of its states, to say what you know; double-click a section to open it; "
                             "click a node or an arrow to see what it holds."))
     elif key == "backward":
         d.set_evidence("late_delivery", "hard", "yes")
@@ -2770,7 +2873,7 @@ def run_demo(key: str, origin: MainWindow):
         d.set_evidence("late_delivery", "do", "yes")
         later(lambda: (w.go_to_node("heavy_traffic"),
                        w.say("Late delivery was set by intervention (violet). Heavy traffic stays at 32%, because forcing the value says "
-                             "nothing about its causes. Right-click Late delivery and choose Observe › yes instead: Heavy traffic rises to 57%.")))
+                             "nothing about its causes. Select Late delivery and click yes on the right instead: Heavy traffic rises to 57%.")))
     elif key == "strength":
         net.settings["show_strength"] = True
         d.commit("Show strength", "look")

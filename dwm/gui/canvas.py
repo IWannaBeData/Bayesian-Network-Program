@@ -9,7 +9,7 @@ from PySide6.QtCore import QLineF, QPointF, QRectF, QSizeF, Qt, QTimer, Signal
 from PySide6.QtGui import (QBrush, QColor, QContextMenuEvent, QFontMetricsF, QImage, QPainter, QPainterPath, QPainterPathStroker,
                            QPen, QPolygonF)
 from PySide6.QtSvg import QSvgGenerator
-from PySide6.QtWidgets import (QFrame, QGraphicsItem, QGraphicsScene, QGraphicsTextItem, QGraphicsView, QStyle)
+from PySide6.QtWidgets import (QApplication, QFrame, QGraphicsItem, QGraphicsScene, QGraphicsTextItem, QGraphicsView, QStyle)
 
 from ..core.model import CHANCE, DECISION, UTILITY, Arc, ModelError, Network, Node, Submodel, TextBox
 from . import theme as T
@@ -76,6 +76,8 @@ class BoxItem(QGraphicsItem):
         self.setZValue(10)
         self._size = QSizeF(NODE_W, 40)
         self._press = None
+        self._click = None              # (state row, where) of a press that may become a click on a state
+        self._did_click = False
 
     def size(self) -> QSizeF:
         return self._size
@@ -505,22 +507,34 @@ class NodeItem(BoxItem):
                 ev.accept()
                 return
             self._press = ev.scenePos()
+            self._did_click = False
+            # A click that selects the node does only that, so picking a node up never enters a finding by accident.
+            # On the node you are working with (the only one selected), a click on a state observes it.
+            row = self.state_row_at(ev.pos()) if self.isSelected() and sc.tool == "select" and self.mode == "bars" \
+                and ev.modifiers() == Qt.KeyboardModifier.NoModifier and len(sc.selectedItems()) == 1 else -1
+            self._click = (row, ev.screenPos()) if row >= 0 and self.node.kind != UTILITY else None
         super().mousePressEvent(ev)
 
     def mouseReleaseEvent(self, ev):
         super().mouseReleaseEvent(ev)
         if ev.button() == Qt.MouseButton.LeftButton:
             self._press = None
+            click, self._click = self._click, None
+            if click is not None and self.state_row_at(ev.pos()) == click[0] and \
+                    (ev.screenPos() - click[1]).manhattanLength() < QApplication.startDragDistance():
+                self._did_click = True
+                self.ctx.doc.toggle_evidence(self.nid, click[0])
 
     def mouseDoubleClickEvent(self, ev):
-        # A single click only selects (so picking a node up never enters a finding by accident); a double-click
-        # on a state observes it, and a double-click on the same state again clears it. The name: double-click it.
+        # A double-click on a state observes it whether or not the node was selected before (again to clear). When its
+        # first click already did, the second one is not a second click. The name: double-click to rename.
+        did, self._did_click = self._did_click, False
         b = self.box()
         if ev.pos().y() <= b.top() + self.header_h or self.mode != "bars":
             self.scene().request_rename.emit(self.nid)   # if the button stays down and drags, the name box rides along
         elif ev.button() == Qt.MouseButton.LeftButton:
             row = self.state_row_at(ev.pos())
-            if row >= 0 and self.node.kind != UTILITY:
+            if row >= 0 and self.node.kind != UTILITY and not did:
                 self.ctx.doc.toggle_evidence(self.nid, row)
         ev.accept()
 
@@ -555,7 +569,9 @@ class NodeItem(BoxItem):
                 tip += f"\n95% band: {pct(float(band['lo'][row]))} to {pct(float(band['hi'][row]))}"
             if s.description:
                 tip += "\n" + s.description
-            tip += "\nDouble-click to observe this state (again to clear)"
+            if n.kind != UTILITY:
+                tip += "\nClick to say this is the case (again to take it back)" if self.isSelected() and \
+                    len(self.scene().selectedItems()) == 1 else "\nDouble-click to say this is the case (again to take it back)"
             self.setToolTip(tip)
         else:
             self.unsetCursor()
@@ -753,7 +769,7 @@ class ArcItem(QGraphicsItem):
             return str(len(self.arcs_)) if len(self.arcs_) > 1 else ""
         if not self.ctx.setting("show_labels", True):
             return ""
-        return self.arc.auto_label()
+        return self.arc.auto_label(self.ctx.net)
 
     def update_geometry(self):
         self.prepareGeometryChange()
@@ -1399,7 +1415,14 @@ class CanvasView(QGraphicsView):
             vr = self.viewport().rect()
             p.setPen(T.qc(T.TEXT_3))
             p.setFont(T.font(11))
-            p.drawText(vr, Qt.AlignmentFlag.AlignCenter, self.hint)
+            fm = p.fontMetrics()
+            lines = self.hint.split("\n")
+            w, h = max(fm.horizontalAdvance(t) for t in lines), fm.lineSpacing() + 9
+            x = max(12, (vr.width() - w) // 2)
+            y = (vr.height() - h * len(lines)) // 2
+            for t in lines:
+                p.drawText(x, y + fm.ascent(), fm.elidedText(t, Qt.TextElideMode.ElideRight, vr.width() - x - 8))
+                y += h
             p.restore()
 
     # ---- drag and drop

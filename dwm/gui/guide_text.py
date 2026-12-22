@@ -33,12 +33,12 @@ TOPICS = [
      "that one thing changes the chance of another. The subject can be anything: machines, deliveries, weather, people, markets.</p>"
      "<ol><li><b>Add a node:</b> double-click an empty spot on the canvas and type a name.</li>"
      "<li><b>Draw an arrow:</b> point at a node, grab one of the small blue dots on its edge, and drag to another node.</li>"
-     "<li><b>Fill in the numbers:</b> click a node. The panel on the right shows its table. Type probabilities "
-     "(0.28 and 28% both work).</li>"
-     "<li><b>Ask a question:</b> double-click a state bar on any node to say “this is what I observed”. Every other node "
-     "updates immediately. Double-click it again to clear.</li></ol>"
-     + ex("Open the Late delivery example (made-up numbers). Double-click <i>yes</i> on <i>Heavy traffic</i>: the chance of a late "
-          "delivery rises from 6.9% to 12.2%. Now also double-click <i>yes</i> on <i>Customer complaint</i>: it rises to 49.2%, because "
+     "<li><b>Fill in the numbers:</b> a short form asks for the arrow's two numbers. Or click a node and type "
+     "probabilities into its table on the right (0.28 and 28% both work).</li>"
+     "<li><b>Ask a question:</b> click a node, then click one of its states to say “this is the case”. Every other node "
+     "updates immediately. The buttons on the right do the same; <b>Unknown</b> takes it back.</li></ol>"
+     + ex("Open the Late delivery example (made-up numbers). Click <i>Heavy traffic</i>, then its <i>yes</i>: the chance of a late "
+          "delivery rises from 6.9% to 12.2%. Now also set <i>Customer complaint</i> to <i>yes</i>: it rises to 49.2%, because "
           "a complaint is a sign that the delivery was late.")
      + here("Everything can be undone with Ctrl+Z. Every panel has a small “?” that opens the matching page of this guide. "
             "The examples are under <b>Help → Examples</b>. "
@@ -61,7 +61,7 @@ TOPICS = [
      + ex("In the Late delivery example, <i>Heavy traffic</i> and <i>Late delivery</i> are <b>nodes</b>, each with the <b>states</b> <i>yes</i> and "
           "<i>no</i>. The <b>arrow</b> from Heavy traffic to Late delivery makes Heavy traffic a parent. The <b>table</b> of Heavy traffic has one "
           "column for each combination of its own two parents, bad weather and rush hour. Before anything is known, the <b>prior</b> of a "
-          "late delivery is 6.9%. Double-click <i>yes</i> on Heavy traffic (<b>evidence</b>) and the <b>posterior</b> of a late delivery becomes 12.2%."),
+          "late delivery is 6.9%. Click Heavy traffic and then <i>yes</i> (<b>evidence</b>) and the <b>posterior</b> of a late delivery becomes 12.2%."),
      "delivery", "Open the Late delivery example"),
 
     # ------------------------------------------------------------------ building
@@ -95,6 +95,19 @@ TOPICS = [
             "<b>reference-only</b> arrow.")
      + note("Each extra parent multiplies the size of the child’s table. A node with six yes/no parents has 64 columns. "
             "The independent-causes, risk-factor and equation definitions avoid that."), "", ""),
+
+    ("arrownumbers", "Building a network", "An arrow's two numbers",
+     "How common is it without the parent, and what does the parent change?",
+     "<p>After you draw an arrow, a short form asks for the two numbers that make it work:</p>"
+     "<ol><li>How common is the child when the parent is absent?</li>"
+     "<li>And when the parent is there? Give the chance itself, an odds ratio or a relative risk, whichever you have.</li></ol>"
+     "<p>The line below says what your numbers come to. Until an arrow has numbers it has no effect, and setting one end moves "
+     "nothing at the other.</p>"
+     + ex("Made-up numbers. Arrow <i>Rain → Late bus</i>. The bus is late 10% of the time when it is dry, and the relative risk of rain is 3. "
+          "The form reads: “So Late bus is 10.0% when Rain is no, 30.0% when it is yes.”")
+     + here("The form opens when an arrow is drawn, or later with <b>Set the numbers…</b> on the arrow's page. <b>Not now</b> skips it, and the "
+            "tick box at the bottom stops it from opening by itself. With a second arrow into the same node, a ratio is added "
+            "on top of the first one. For anything more detailed use the node's own table."), "", ""),
 
     ("reference", "Building a network", "Reference-only arrows",
      "An arrow that holds sources and notes but takes no part in the calculation.",
@@ -361,7 +374,7 @@ TOPICS = [
 
     # ------------------------------------------------------------------ asking questions
     ("evidence", "Asking questions", "Observing: forward and backward",
-     "Double-click a state to say what you know. Everything else updates.",
+     "Click a node, then a state, to say what you know. Everything else updates.",
      "<p>Setting evidence means telling the network a fact about the case in front of you. The network then recalculates every "
      "other node.</p>"
      "<p><b>Forward</b> (prediction): you know a cause and ask about its effects. <b>Backward</b> (explanation): you know an effect and ask "
@@ -369,9 +382,10 @@ TOPICS = [
      + ex("Late delivery example. Forward: set <i>Heavy traffic = yes</i>; <i>Late delivery</i> rises from 6.9% to 12.2%. Backward: clear "
           "that and set <i>Late delivery = yes</i>; <i>Heavy traffic</i> rises from 32.4% to 57.1%, because heavy traffic makes "
           "lateness more likely. Inside <i>Driver and vehicle</i>, <i>Vehicle breakdown</i> rises from 2% to 11.8% for the same reason.")
-     + here("Double-click a state bar on a node, or click it in the Inspector. Observed nodes get an amber outline. Double-click the same "
-            "state again to clear; "
-            "<b>Clear all evidence</b> is on the toolbar. The thin gray tick on each bar shows where the value was before any evidence."),
+     + here("Click a node to select it, then click one of its states, on the node itself or on the right. (A first click only "
+            "selects, so moving a node never sets it; a double-click on a state does both at once.) Observed nodes get an amber outline. "
+            "Click the state again, or <b>Unknown</b>, to take it back; <b>Clear evidence</b> on the toolbar takes back everything. "
+            "When nothing moves, a line above the canvas says why, with a button that fixes it. The thin gray tick on each bar shows where the value was before any evidence."),
      "backward", "Show me backward reasoning"),
 
     ("soft", "Asking questions", "Uncertain evidence",
@@ -403,7 +417,7 @@ TOPICS = [
      "and analysis tools such as <i>What to ask next</i> and <i>Sensitivity</i> use the target you pick.</p>"
      "<p>You can also <b>watch</b> any other node to keep its result in the panel without making it a target.</p>"
      + ex("In the Late delivery example <i>Late delivery</i> is a target, so the Watch panel shows it with large bars: 6.9%. "
-          "Select <i>Customer complaint</i> and press W to keep an eye on it too (6.8%). Double-click <i>yes</i> on <i>Heavy traffic</i>: without "
+          "Select <i>Customer complaint</i> and press W to keep an eye on it too (6.8%). Set <i>Heavy traffic</i> to <i>yes</i>: without "
           "leaving the panel you see late delivery rise to 12.2% and complaints to 8.3%.")
      + here("Select a node and press T (target) or W (watch), or use the right-click menu. Targets carry a small bullseye."),
      "delivery", "Open the Late delivery example"),
@@ -457,19 +471,55 @@ TOPICS = [
      "<p><b>One study, several places.</b> When you add or edit a source on a node's Sources tab, the part <b>This study is about</b> lets you tick this "
      "node, any of its arrows, or another node. The study is filed in each place you tick, and each card then says "
      "<i>Same paper in N other places</i>; click that to see them and jump there.</p>"
-     "<p>Sources are information. They do not change the calculation unless you use their numbers in the node’s definition. "
-     "Tick <b>Used in the model</b> on the sources your numbers came from, so you can always tell which evidence the model stands on.</p>"
+     "<p>Sources are information. They do not change the calculation until you click <b>Use this number</b> on one "
+     "(see <a href=\"guide:usenumber\">Use this number</a>). <b>Used in the model</b> then marks where your numbers came from. "
+     "Several studies in one place are listed in the order you choose (see <a href=\"guide:ranking\">Rank studies</a>).</p>"
      + ex("In the Late delivery example, click <i>Late delivery</i> and open <b>Sources</b>. It lists 1 study on the node and, by "
           "arrow, 3 on <i>Heavy traffic → Late delivery</i>, 1 on <i>Experienced driver → Late delivery</i> and 2 on the dashed "
           "<i>Rush hour → Late delivery</i>. The entry “depot records 2024” is filed in three places (two nodes and the arrow "
           "between them), and its card says so. Every entry in this example is invented.")
      + here("Select a node or arrow and open the <b>Sources</b> tab. <b>Add source</b> opens the form; <b>Paste citation</b> makes "
             "a source from text you copied. The form is in parts that open and close with a click (the paper, what it reports, "
-            "how the study was done, quote and notes, pictures and files), and so is each source in the list, so a long list stays "
+            "how much it counts, how the study was done, quote and notes, pictures and files), and so is each source in the list, so a long list stays "
             "short until you open an entry. <b>Picture or file</b> adds a picture or document to a study you pick, or as a new "
             "source. Drop a file on a source card to attach it to that study. A small badge on the node shows how many sources it has. Sources travel with the file and go out to Excel with "
             "everything else."),
      "sources", "Show me"),
+
+    ("usenumber", "Embedding information", "Use this number",
+     "Put the odds ratio, relative risk or prevalence of a study into the calculation.",
+     "<p>A study filed on an arrow or a node is a record: it changes nothing. <b>Use this number</b> puts its number to work, and "
+     "marks that study as the one used.</p>"
+     "<ul><li><b>Odds ratio, relative risk, hazard ratio</b> on an arrow: a ratio only says how many times more, so the form also "
+     "asks how common the child is without the parent. It says beforehand what the two numbers come to.</li>"
+     "<li><b>Prevalence</b> (or another plain chance) on a node: becomes the node's starting chance.</li>"
+     "<li><b>Sensitivity, specificity</b> on an arrow from a condition to its test: go into the test's table.</li></ul>"
+     "<p>Other measures (a correlation, a mean difference, an R²) stay a record, because a table of chances has no place for "
+     "them as they are.</p>"
+     + ex("Made-up numbers. A study on <i>A → B</i> reports an odds ratio of 2.5, and B occurs in 8% of cases without A. Odds without A: "
+          "0.08 / 0.92 = 0.087. Times 2.5 gives 0.217, which is a chance of 17.9%. So B is 8% without A and 17.9% with it.")
+     + here("Open the <b>Sources</b> tab of an arrow or node and click <b>Use this number</b> on a study. Ctrl+Z takes it back. "
+            "When the only number you have is how common B is in <i>everybody</i>, pick <b>in everybody</b>: the chance without A is "
+            "worked out so that the whole still comes to your number.")
+     + note("A hazard ratio is worked with as a relative risk, which is close when the outcome is not common. The study keeps its "
+            "number exactly as reported."), "", ""),
+
+    ("ranking", "Embedding information", "Rank studies",
+     "You decide which facts about a paper put it first when several disagree.",
+     "<p>When several studies report on the same link, they are listed most important first. What counts as important is your choice: "
+     "article type, publication year, journal impact factor, number of citations, corrections or retractions, sample size. Tick what "
+     "counts and put the most important at the top. Two studies are compared by the first one; only a tie goes on to the next.</p>"
+     "<p>For <b>article type</b> you keep your own list, best first (systematic review and meta-analysis, meta-analysis, cohort and "
+     "so on), and can add any type you come across.</p>"
+     "<p><b>My rank</b> on a study (1 = first) goes before the automatic order. A study that does not give a fact comes after those "
+     "that do. A <b>retracted</b> paper is marked in red wherever it is shown.</p>"
+     + ex("Made-up papers on one arrow: X is a cohort from 2022, Y a meta-analysis from 2019, Z a trial from 2021 that was retracted. "
+          "With the order corrections, article type, year, the list reads Y, X, Z. Put year above article type and it reads X, Y, Z.")
+     + here("On a list of two or more studies click <b>Change…</b> beside “Order”. The facts are typed under <b>How much it counts</b> in the "
+            "source form, or come in through the Excel columns Journal impact factor, Number of citations, Publication year, Article "
+            "type, Corrections/retractions and My rank.")
+     + note("Ranking only sorts. It never changes a number in the model and never averages studies. The study you pick with "
+            "<a href=\"guide:usenumber\">Use this number</a> is the one that counts."), "", ""),
 
     ("arrowinfo", "Embedding information", "What an arrow holds",
      "Each arrow keeps the information about its own pair of nodes.",
@@ -489,13 +539,13 @@ TOPICS = [
           "odds ratios on one chart and the relative risk on another. Below, the model’s own numbers: late delivery is 12.2% with "
           "heavy traffic and 4.4% without. The canvas label reads “OR 3.2 · 3 studies”.")
      + here("Click an arrow, or point at it for a summary. <b>Add a study</b> on the Relationship page files a new source on this "
-            "arrow; ticking <b>Used in the model</b> on a study marks it as the one your numbers come from. A reference-only "
+            "arrow; <b>Set the numbers…</b> gives the arrow its two numbers, and <b>Use this number</b> on a study takes them from there. A reference-only "
             "arrow has the same page, without the part about the model."),
      "arrowinfo", "Show me"),
 
     ("setting", "Embedding information", "How a study was done: setting and adjustment",
      "Where a number comes from decides what it can be used for.",
-     "<p>The part <b>How the study was done</b> of a source holds the study type, the <b>setting</b>, the number studied, who "
+     "<p>The part <b>How the study was done</b> of a source holds the <b>setting</b>, the number studied, who "
      "or what was studied, the follow-up, the comparator and what the number was <b>adjusted for</b>.</p>"
      "<p>The <b>setting</b> says where the cases came from: the general population, a place where cases are already selected "
      "(a specialist unit, a claims desk), a registry, a trial. The choice <b>Whole-population statistic</b> is for figures "
@@ -612,8 +662,8 @@ TOPICS = [
      "tinted by the probability of the first state, which is best for large webs.</p>"
      + ex("In the Late delivery example, <i>Heavy traffic</i> as <b>Bars</b> shows two bars, yes 32.4% and no 67.6%. As <b>Pies</b> it "
           "shows a ring split the same way. As <b>Names only</b> it is a small box with just the title, tinted lightly; "
-          "double-click <i>yes</i> on <i>Late delivery</i> and the tint deepens as heavy traffic rises to 57.1%.")
-     + here("Switch for the whole network on the toolbar or under <b>View → Show nodes as</b>, or for one node in the Inspector under "
+          "set <i>Late delivery</i> to <i>yes</i> and the tint deepens as heavy traffic rises to 57.1%.")
+     + here("Switch for the whole network under <b>View → Show nodes as</b>, or for one node in the Inspector under "
             "<b>Look</b>. When you zoom far out, nodes simplify automatically.")
      + note("<b>View → Look</b> holds the choices that are a matter of taste: the accent color (blue, teal, green, violet, "
             "rose, graphite), the color of the canvas, and how many decimals a percentage gets (0 to 5; with 2, "
@@ -630,7 +680,7 @@ TOPICS = [
           "with a damaged parcel against 4% without). <i>Distance → Customer complaint</i> is thinner: distance moves complaints "
           "only between 5% and 15%. Inside the line from <i>Driver and vehicle</i>, the arrow from <i>Experienced driver</i> is red, "
           "because an experienced driver lowers the chance of being late.")
-     + here("Toggle <b>Arrow strength</b> on the toolbar. Arrows also show a label, by default the reported measure of the study "
+     + here("Toggle <b>View → Arrow strength</b>. Arrows also show a label, by default the reported measure of the study "
             "used for the model (for example “OR 3.2”) and the number of studies; you can type your own in the Inspector."),
      "strength", "Show me"),
 
@@ -769,7 +819,7 @@ TOPICS = [
      "The value must lie inside its interval; if it does not, the entry is refused and the cell says why.</p>"
      + ex("In the Late delivery example the baseline chance is 5% (4% to 6%) and the odds ratio for heavy traffic is 3.2 "
           "(2.1 to 4.9). With heavy traffic entered, late delivery reads 12.2% with a band from about 8% to about 19%.")
-     + here("Toggle <b>Error bands</b> on the toolbar. Bands appear as a thin line on each bar and in the Watch panel. "
+     + here("Toggle <b>View → Error bands</b>. Bands appear as a thin line on each bar and in the Watch panel. "
             "To remove an interval, type the value alone, or clear the two small fields.")
      + note("This shows uncertainty in the numbers, which is different from the chance of a state. A 12% chance with a narrow band "
             "is a confident statement about an uncertain event."), "bands", "Show me"),
@@ -888,7 +938,9 @@ TOPICS = [
      "<table cellpadding='4' cellspacing='0'>"
      "<tr><td><b>Nodes</b></td><td>one row per node: name, section, states, how it is defined, its equation, notes, tags, your own columns</td></tr>"
      "<tr><td><b>Connections</b></td><td>one row per arrow: From, To, whether it is used in the calculation, how the two relate</td></tr>"
-     "<tr><td><b>Sources</b></td><td>one row per study, filed on a node (Node) or on a link (From and To), values exactly as typed</td></tr>"
+     "<tr><td><b>Sources</b></td><td>one row per study, filed on a node (Node) or on a link (From and To), values exactly as typed, "
+     "with the facts for <a href=\"guide:ranking\">ranking</a>: journal, impact factor, citations, year, article type, "
+     "corrections/retractions, my rank</td></tr>"
      "<tr><td><b>Probabilities</b></td><td>the table numbers, one row per number, with intervals</td></tr>"
      "<tr><td><b>Model numbers</b></td><td>baselines, odds ratios and “chance alone” numbers of nodes not defined by a table</td></tr>"
      "<tr><td><b>Files</b></td><td>pictures and files, kept in a folder next to the workbook</td></tr></table>"
@@ -977,7 +1029,7 @@ TOPICS = [
      "<table cellpadding='4' cellspacing='0'>"
      "<tr><td><b>Double-click empty canvas</b></td><td>New node</td></tr>"
      "<tr><td><b>Drag from a blue edge dot</b></td><td>Draw an arrow</td></tr>"
-     "<tr><td><b>Double-click a state bar</b></td><td>Observe that state (again to clear)</td></tr>"
+     "<tr><td><b>Click a state</b> of the selected node, or double-click it on any node</td><td>Say that this is the case (again to take it back)</td></tr>"
      "<tr><td><b>Double-click a title</b> or F2</td><td>Rename</td></tr>"
      "<tr><td><b>Scroll</b></td><td>Zoom</td></tr>"
      "<tr><td><b>Drag the empty background</b>, or middle button</td><td>Move around</td></tr>"

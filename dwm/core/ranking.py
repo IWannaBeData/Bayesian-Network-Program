@@ -12,7 +12,7 @@ import re
 from .measures import parse_number
 
 CRITERIA = {
-    "corrections": ("Corrections/retractions", "nothing found first, then corrected, concern raised, retracted last"),
+    "corrections": ("Corrections/retractions", "retracted papers last"),
     "article_type": ("Article type", "in the order of your list of types"),
     "year": ("Publication year", "newest first"),
     "impact_factor": ("Journal impact factor", "highest first"),
@@ -114,8 +114,8 @@ def _place(source, key, types):
 
 def _step(source, key, types):
     p = _place(source, key, types)
-    if key == "corrections":                    # not checked is worse than checked and fine, better than a correction
-        return 0.5 if p is None else float(p)
+    if key == "corrections":                    # not checked counts as nothing found: only a real correction moves a paper down
+        return float(p or 0)
     return (0, float(p)) if p is not None else (1, 0.0)
 
 

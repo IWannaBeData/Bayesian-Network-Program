@@ -142,7 +142,8 @@ def why_still(net: Network, source: str, target: str, evidence: dict | None = No
             has = f"its equation gives the same chances whatever {p.name} is"
         else:
             has = f"its chances are the same whether {p.name} is " + " or ".join(s.label or s.name for s in p.states[:4])
-        out["text"] = f"{b if c.id == target else c.name} does not move: {has}."
+        out["text"] = f"{b} does not move: {has}." if target in (p.id, c.id) else \
+            f"{b} does not move: the arrow from {p.name} to {c.name} has no effect yet, because {has}."
     elif kind == "known":
         out["text"] = f"{b} does not move: {net.nodes[what].name} lies between it and {a}, and you have set that one."
     elif kind == "do":
@@ -151,6 +152,37 @@ def why_still(net: Network, source: str, target: str, evidence: dict | None = No
         out["text"] = (f"{b} does not move: it and {a} are separate causes of {net.nodes[what].name}. They only say something "
                        f"about each other once {net.nodes[what].name} is known.")
     return out
+
+
+def after_finding(net: Network, nid: str) -> dict | None:
+    """What to say when a finding on `nid` cannot reach a neighbor: an arrow there has no numbers yet, is for
+    reference only, or there is no arrow at all. None when nothing stands in the way next to it."""
+    if nid not in net.nodes or len(net.nodes) < 2:
+        return None
+    arrows = net.arcs_of(nid)
+    near = [(a.parent, a.child) for a in arrows[:60] if a.used and net.nodes[a.child].kind == CHANCE]
+    near.sort(key=lambda k: k[0] != nid)            # what it leads to comes first
+    flat = [k for k in near if matters(net, k[1], k[0]) is False
+            and net.evidence.get(k[0] if k[1] == nid else k[1], {}).get("kind", "soft") == "soft"
+            and not (k[1] == nid and net.evidence.get(nid, {}).get("kind") == "do")]
+    if flat:
+        k = flat[0]
+        other = k[0] if k[1] == nid else k[1]
+        out = why_still(net, nid, other)
+        if out["arrow"] is None:                    # another arrow may be in the way first; speak of this one
+            return None
+        if len(flat) > 1:
+            out["text"] += f" The same goes for {len(flat) - 1} other arrow{'s' if len(flat) > 2 else ''} here."
+        return out
+    if any(a.used for a in arrows):
+        return None
+    name = net.nodes[nid].name
+    if arrows:
+        a = arrows[0]
+        return {"text": f"Nothing else moves: {name} has only reference arrows, and those are not used in the calculation.",
+                "arrow": (a.parent, a.child), "study": bool(a.sources)}
+    return {"text": f"Nothing else moves: {name} is not connected to anything yet. Drag from the edge of a node to another "
+                    "node to draw an arrow.", "arrow": None, "study": False}
 
 
 _FILLED = {DEF_TABLE: "a table", DEF_NOISY: "Independent causes", DEF_EFFECTS: "Risk factors", DEF_EXPR: "an equation"}

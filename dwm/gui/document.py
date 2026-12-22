@@ -75,6 +75,7 @@ class Document(QObject):
     changed = Signal(str, object)       # kind: structure | params | evidence | info | look | all ; origin
     resultsChanged = Signal()
     message = Signal(str)
+    found = Signal(str)                 # a finding was entered on this node (after everything was recalculated)
     titleChanged = Signal()
     nodeRenamed = Signal(str, str)      # old id, new id (sent before `changed`)
     loaded = Signal()                   # a different network was opened in this window
@@ -828,6 +829,8 @@ class Document(QObject):
         else:
             net.observe(nid, state_index)
         self.commit("Set evidence", "evidence")
+        if nid in self.net.evidence:
+            self.found.emit(nid)
 
     def set_evidence(self, nid: str, kind: str | None, value=None):
         net = self.net
@@ -844,6 +847,8 @@ class Document(QObject):
             self.message.emit(str(e))
             return
         self.commit("Set evidence", "evidence")
+        if kind is not None:
+            self.found.emit(nid)
 
     def clear_all_evidence(self):
         if self.net.evidence:

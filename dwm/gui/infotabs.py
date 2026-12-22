@@ -12,15 +12,19 @@ import tempfile
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QMimeData, QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QCursor, QDesktopServices, QGuiApplication, QIcon, QImage, QKeySequence, QPainter, QPixmap
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QCompleter, QDialog, QDialogButtonBox, QFileDialog,
                                QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListView,
                                QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QRadioButton, QScrollArea, QSizePolicy,
                                QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
-from ..core.model import MEASURES, SETTINGS, STATUSES, Attachment, ModelError, Source, file_type, new_uid
+from ..core import ranking as RK
+from ..core.model import MEASURES, SETTINGS, STATUSES, Arc, Attachment, ModelError, Source, file_type, new_uid
+from ..core import flow as F
 from . import theme as T
+from .arrownumbers import usable, use_study
+from .rankdialog import RankDialog, summary
 from .widgets import (Card, ElidedLabel, FlowLayout, Fold, HelpButton, TagBar, ask_text, button, clear_layout, heading, hint,
-                      link, natural_key, row, run_dialog, tool)
+                      link, natural_key, row, run_dialog, tool, warn)
 
 SOURCE_MIME = "application/x-dwm-source"
 GRADES = ["", "High", "Moderate", "Low", "Very low"]
@@ -347,8 +351,9 @@ class SourceDialog(QDialog):
         field(g, "url", "Link", 0, 0, 2, "https://…")
         field(g, "doi", "DOI", 1, 0, placeholder="10.xxxx/…")
         field(g, "pmid", "PMID", 1, 1)
-        field(g, "paper_id", "Paper ID", 2, 0, placeholder="your own number for it")
-        field(g, "year", "Year", 2, 1)
+        field(g, "journal", "Journal", 2, 0)
+        field(g, "year", "Publication year", 2, 1)
+        field(g, "paper_id", "Paper ID", 3, 0, placeholder="your own number for it")
         fo.body.addLayout(g)
 
         # ---- 2. what it reports
@@ -404,17 +409,55 @@ class SourceDialog(QDialog):
                             "File the study under the link with a node this one is not connected to yet"), None))
         k = 4 if about else 3
 
+        # ---- what decides how much it counts next to other papers
+        rank_keys = ("study_type", "impact_factor", "citations", "rank")
+
+        def weight_text():
+            t = self.f["impact_factor"].text().strip()
+            c = self.f["citations"].text().strip()
+            r = self.f["rank"].text().strip()
+            bits = [self.f["study_type"].text().strip(), f"impact factor {t}" if t else "", f"{c} citations" if c else "",
+                    self.corrections.currentText().strip(), f"my rank {r}" if r else ""]
+            bad = [name for name, x in (("Journal impact factor", t), ("Number of citations", c), ("My rank", r))
+                   if x and RK.number(x) is None]
+            if bad:
+                return f"{bad[0]} must be a plain number"
+            return " · ".join(x for x in bits if x) or "Article type, journal impact factor, citations, corrections/retractions"
+        filled = bool(s0.corrections or any(getattr(s0, x) for x in rank_keys))
+        fo = fold("weight", f"{k}. How much it counts", filled, weight_text, "ranking")
+        k += 1
+        gw = grid()
+        e = field(gw, "study_type", "Article type", 0, 0, 2, "systematic review, meta-analysis, cohort, survey…")
+        names = QCompleter(RK.settings(net)["types"], e)
+        names.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        names.setFilterMode(Qt.MatchFlag.MatchContains)
+        e.setCompleter(names)
+        field(gw, "impact_factor", "Journal impact factor", 1, 0, placeholder="number")
+        field(gw, "citations", "Number of citations", 1, 1, placeholder="number")
+        gw.addWidget(QLabel("Corrections/retractions"), 2, 0)
+        self.corrections = QComboBox()
+        self.corrections.setEditable(True)
+        self.corrections.addItems(RK.CORRECTIONS)
+        self.corrections.setCurrentText(s0.corrections)
+        self.corrections.lineEdit().setPlaceholderText("not checked")
+        self.corrections.setToolTip("Was the paper corrected or taken back after it came out? Empty means nobody checked.")
+        gw.addWidget(self.corrections, 2, 1)
+        field(gw, "correction_note", "Notice", 2, 1, placeholder="link or date of the notice")
+        field(gw, "rank", "My rank", 3, 0, placeholder="1 = first")
+        self.f["rank"].setToolTip("Your own place for this study among those on the same arrow or node. It goes before the "
+                                  "automatic order. Leave it empty to let the order decide.")
+        fo.body.addLayout(gw)
+
         # ---- how the study was done
-        done_keys = ("study_type", "n", "population", "followup", "comparator", "adjustment")
+        done_keys = ("n", "population", "followup", "comparator", "adjustment")
 
         def done_text():
             parts = [self.setting.currentText().strip()] + [self.f[x].text().strip() for x in done_keys]
-            return " · ".join(x for x in parts if x) or "Study type, setting, N, population, follow-up, adjusted for"
+            return " · ".join(x for x in parts if x) or "Setting, N, population, follow-up, adjusted for"
         filled = bool(s0.setting or any(getattr(s0, x) for x in done_keys))
         fo = fold("done", f"{k}. How the study was done", filled, done_text, "setting")
         g3 = grid()
-        field(g3, "study_type", "Study type", 0, 0, placeholder="cohort, survey, meta-analysis…")
-        field(g3, "n", "N", 0, 1)
+        field(g3, "n", "N", 0, 0)
         g3.addWidget(QLabel("Setting"), 1, 0)
         self.setting = QComboBox()
         self.setting.setEditable(True)
@@ -445,6 +488,8 @@ class SourceDialog(QDialog):
         self.notes.setPlaceholderText("Your notes about this source")
         self.notes.setTabChangesFocus(True)
         fo.add(self.notes)
+        if s0.custom:
+            fo.add(hint("Other columns from Excel: " + "; ".join(f"{a}: {b}" for a, b in s0.custom.items())))
 
         # ---- pictures and files
         def files_text():
@@ -469,7 +514,9 @@ class SourceDialog(QDialog):
         fo.add(self.strip)
         form.addStretch(1)
 
-        self.used = QCheckBox("Numbers in the model come from this source")
+        self.used = QCheckBox("The model's numbers come from this source")
+        self.used.setToolTip("A mark for readers. It does not put the number into the calculation: “Use this number” on the "
+                             "study does.")
         self.used.setChecked(bool(s0.used))
         outer.addWidget(self.used)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
@@ -620,13 +667,15 @@ class SourceDialog(QDialog):
             setattr(s, k, e.text().strip())
         s.measure = _measure_code(self.measure)
         s.setting = self.setting.currentText().strip()
+        s.corrections = self.corrections.currentText().strip()
         s.quote = self.quote.toPlainText().strip()
         s.notes = self.notes.toPlainText().strip()
         s.used = self.used.isChecked()
         return s
 
 
-PAPER_FIELDS = ("citation", "doi", "pmid", "url", "year", "study_type", "setting")
+PAPER_FIELDS = ("citation", "doi", "pmid", "url", "year", "study_type", "setting", "journal", "impact_factor", "citations",
+                "corrections", "correction_note")
 
 
 def same_paper_elsewhere(net, before: dict, new: Source) -> int:
@@ -683,7 +732,8 @@ class Thumb(QLabel):
 
 
 class SourceCard(Card):
-    def __init__(self, src: Source, tab, key=None):
+    def __init__(self, src: Source, tab, key=None, place: str = "", why: str = ""):
+        """place, why: "1" and what put it there, when several studies are ranked."""
         super().__init__(padding=9, spacing=4)
         self.uid = src.uid
         self.key = key
@@ -701,9 +751,21 @@ class SourceCard(Card):
         self.arrow.setToolTip("Show or hide the details of this source")
         self.arrow.clicked.connect(lambda: tab.toggle_card(self.uid))
         top.addWidget(self.arrow)
+        if place:
+            pl = QLabel(place)
+            pl.setStyleSheet(f"color: {T.TEXT_2}; font-weight: 600;")
+            pl.setToolTip(why)
+            top.addWidget(pl)
+        state = RK.correction_state(src.corrections)
         title = ElidedLabel(src.label())
-        title.setStyleSheet("font-weight: 600;")
+        title.setStyleSheet("font-weight: 600;" + (" text-decoration: line-through;" if state == "Retracted" else ""))
         top.addWidget(title, 1)
+        if state in ("Retracted", "Expression of concern", "Corrected"):
+            c = T.BAD if state == "Retracted" else T.WARN
+            mark = QLabel("RETRACTED" if state == "Retracted" else "Concern" if state == "Expression of concern" else state)
+            mark.setStyleSheet(f"background: {c}; color: white; border-radius: 8px; padding: 1px 8px; font-weight: 600;")
+            mark.setToolTip(src.corrections + (f"\n{src.correction_note}" if src.correction_note else ""))
+            top.addWidget(mark)
         if src.short():
             chip = QLabel(src.short())
             chip.setStyleSheet(f"background: {T.ACCENT_SOFT}; color: {T.ACCENT_DARK}; border-radius: 8px; padding: 1px 8px;")
@@ -721,7 +783,17 @@ class SourceCard(Card):
             c.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             c.setMaximumHeight(52)
             self.lay.addWidget(c)
-        meta = [x for x in (src.study_type, src.setting, src.population, f"N = {src.n}" if src.n else "", src.location) if x]
+        where = tab.where_of(key)
+        can = usable(src, where)
+        if state == "Retracted" and src.used:
+            self.lay.addWidget(warn("The model's numbers are marked as coming from this retracted paper."))
+        about = [x for x in (src.study_type, src.journal, src.year, f"impact factor {src.impact_factor}" if src.impact_factor else "",
+                             f"{src.citations} citations" if src.citations else "") if x]
+        if about:
+            m = ElidedLabel(" · ".join(about))
+            m.setProperty("role", "hint")
+            self.lay.addWidget(m)
+        meta = [x for x in ( src.setting, src.population, f"N = {src.n}" if src.n else "", src.location) if x]
         if meta:
             m = ElidedLabel(" · ".join(meta))
             m.setProperty("role", "hint")
@@ -751,8 +823,18 @@ class SourceCard(Card):
             self.lay.addWidget(row(also, None))
         used = QCheckBox("Used in the model")
         used.setChecked(bool(src.used))
-        used.setToolTip("Tick when numbers in the model were taken from this source")
+        used.setToolTip("A mark for readers: numbers in the model were taken from this source.\nIt does not change any number."
+                        + (" “Use this number” does." if can else ""))
         used.toggled.connect(lambda on: tab.set_used(self.uid, on, self.key))
+        waits = can and (not src.used or tab.still_waiting(key))
+        if waits:
+            # A tick beside a number looks as if it put the number to work. The button does put it to work.
+            use = button("Use this number", lambda: tab.use_number(self.uid, self.key),
+                         tip="Put this number into the calculation, and mark this study as the one used")
+            self.lay.addWidget(row(use, hint("Marked as used, but the arrow has no effect in the numbers yet.")
+                                   if src.used else None, spacing=8))
+        if can and not src.used:
+            used.hide()                 # (never "show" here: it has no parent yet and would be a window for an instant)
         btns = [used, None]
         if src.link():
             btns.append(link("Open", lambda: QDesktopServices.openUrl(QUrl(src.link())), src.link()))
@@ -853,8 +935,7 @@ class SourcesTab(QWidget):
                                      spacing=10))
         if arrows and own.sources:
             self.cards.addWidget(self._group_head("About this node itself", len(own.sources), None, False))
-        for s in own.sources:
-            self.cards.addWidget(SourceCard(s, self, None))
+        self._add_cards(own.sources, None)
         if arrows:
             self.cards.addWidget(self._section("With other nodes",
                                                "Studies about the link between this node and another one live on the arrow "
@@ -863,9 +944,49 @@ class SourcesTab(QWidget):
                 self.cards.addWidget(self._group_head(title, len(a.sources), key, not a.used))
                 if key in self.group_closed:
                     continue
-                for s in a.sources:
-                    self.cards.addWidget(SourceCard(s, self, key))
+                self._add_cards(a.sources, key)
         self.cards.addStretch(1)
+
+    def _add_cards(self, sources, key):
+        """The studies of one place, in the order the person chose for studies."""
+        net = self.doc.net
+        ranked = RK.ranked(sources, net)
+        many = len(ranked) > 1 and self.where_of(key) is not None
+        if many:
+            self.cards.addWidget(row(hint("Order: " + summary(net)), link("Change…", self.rank_dialog,
+                                          "Choose which facts decide the order, such as article type, year or impact factor"),
+                                     spacing=6, stretch_last=False))
+        for i, s in enumerate(ranked):
+            why = ""
+            if many and i + 1 < len(ranked):
+                why = RK.reason(s, ranked[i + 1], net)
+                why = f"Before the next one by {why}." if why else "Equal to the next one in everything that counts."
+            self.cards.addWidget(SourceCard(s, self, key, f"{i + 1}." if many else "", why))
+
+    def rank_dialog(self):
+        dlg = RankDialog(self.doc.net, self)
+        if run_dialog(dlg) == QDialog.DialogCode.Accepted and dlg.apply():
+            self._commit("Rank studies")
+
+    def where_of(self, key):
+        """("arc", parent, child) or ("node", id) for a place whose studies carry numbers, else None."""
+        if key is not None:
+            return tuple(key) if key[0] == "arc" else None
+        if self.node_id is not None:
+            return ("node", self.node_id)
+        h = self.resolver()
+        return ("arc", h.parent, h.child) if isinstance(h, Arc) else None
+
+    def still_waiting(self, key) -> bool:
+        """Is the arrow of these studies without effect in the numbers?"""
+        w = self.where_of(key)
+        return w is not None and w[0] == "arc" and (w[1], w[2]) in self.doc.net.arcs and (
+            not self.doc.net.arcs[(w[1], w[2])].used or F.matters(self.doc.net, w[2], w[1]) is False)
+
+    def use_number(self, uid, key=None):
+        _h, s = self._find(uid, key)
+        if s is not None:
+            use_study(self.doc, self.where_of(key), s, self)
 
     # ---- opening and closing
     OPEN_UP_TO = 3      # with more sources than this on the page, each starts as one line
@@ -1020,7 +1141,7 @@ class SourcesTab(QWidget):
             also = same_paper_elsewhere(self.doc.net, before, new)
             if also:
                 self.doc.message.emit(f"The same paper is filed in {also} other place{'s' if also != 1 else ''}: what "
-                                      "describes the paper itself (citation, year, study type, setting) was changed "
+                                      "describes the paper itself (citation, year, article type, impact factor, corrections…) was changed "
                                       "there too. Its numbers there were left alone.")
             if dlg.removed:
                 for a in h.attachments:
@@ -1045,7 +1166,7 @@ class SourcesTab(QWidget):
         h, s = self._find(uid, key)
         if s is not None and bool(s.used) != on:
             s.used = on
-            self.doc.commit("Mark source", "info", origin=self)
+            self._commit("Mark source")
 
     def show_elsewhere(self, uid, key=None):
         h, s = self._find(uid, key)

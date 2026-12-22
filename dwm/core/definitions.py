@@ -395,7 +395,7 @@ def effects_from_table(net, n: Node, scale="odds") -> dict:
                 v = row[:-1] / base[:-1]
             else:
                 v = (row[:-1] / row[-1]) / (base[:-1] / base[-1])
-            d["factors"][pid][p.states[si].name] = {"v": [float(round(x, 6)) for x in v]}
+            d["factors"][pid][p.states[si].name] = {"v": [float(f"{x:.12g}") for x in v]}
     if scale == "odds" and n.parents and t.size <= 1 << 17:
         better = _effects_fit(net, n, t, cards, d)
         if better is not None:

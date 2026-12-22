@@ -871,6 +871,9 @@ def test_a_node_and_its_next_step_copy_keep_the_same_states():
     net.add_state(copy, "very late")
     # its numbers are odds ratios, measured against the last state: a new state goes in before that one
     assert net.nodes[nid].state_names == ["late", "very late", "no"] == net.nodes[copy].state_names
+    with pytest.raises(ModelError, match="Customer complaint"):
+        net.move_state(nid, 1, 0)       # its equation counts the states of Late delivery by their place
+    net.set_def_type("complaint", "table")
     net.move_state(nid, 1, 0)
     assert net.nodes[copy].state_names == net.nodes[nid].state_names
     net.remove_state(nid, 0)

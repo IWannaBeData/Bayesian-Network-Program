@@ -1,7 +1,7 @@
 """Putting a reported number (an odds ratio, a relative risk, a prevalence, a test's accuracy) into the calculation.
 
-A study filed on an arrow is only a record. `plan` says what using its number would do to the child, in plain
-words and numbers, and `apply` does it. Nothing here is done without being asked for."""
+A study filed on an arrow is only a record. The functions here put its number into the calculation, and return
+sentences about anything that was adjusted on the way. Nothing here is done without being asked for."""
 from __future__ import annotations
 
 import math
@@ -42,18 +42,24 @@ def is_blank(net: Network, nid: str) -> bool:
         bool(np.all(np.abs(n.table - 1.0 / max(1, n.n)) < 1e-12))
 
 
+def outcome(net: Network, child: str) -> int:
+    """The state of a two-state child that a reported number is about: the one that means it is there."""
+    return 1 if D.absent_state(net.nodes[child]) == 0 else 0
+
+
 def starting_chance(net: Network, child: str) -> float | None:
-    """The chance of the child's first state when no parent is present, as the model has it now. None when nobody
+    """The chance of the child's outcome when no parent is present, as the model has it now. None when nobody
     gave it yet."""
     c = net.nodes[child]
+    yes = outcome(net, child)
     if is_blank(net, child):
         return None
     if c.def_type == DEF_EFFECTS and c.effects and c.effects.get("baseline"):
         b = c.effects["baseline"]
-        return float(b[0]) / float(sum(b)) if sum(b) > 0 else None
+        return float(b[yes]) / float(sum(b)) if sum(b) > 0 else None
     try:
         at = np.array([[D.absent_state(net.nodes[p]) for p in c.parents]], dtype=np.int64).reshape(1, len(c.parents))
-        return float(D.cond_dist(net, c, at)[0][0])
+        return float(D.cond_dist(net, c, at)[0][yes])
     except ModelError:
         return None
 
@@ -85,10 +91,95 @@ def convert_ratio(ratio: float, base: float, to: str) -> float:
     return M.apply_or(base, ratio) / base
 
 
+def shares_of(net: Network, nid: str) -> np.ndarray:
+    """How common each state of a node is with nothing entered."""
+    return np.asarray(net.engine().infer({}, targets={nid})[nid], dtype=float)
+
+
+def chance_without(net: Network, parent: str, ratios: dict, scale: str, overall: float,
+                   prior=None) -> float:
+    """The chance without the parent, when `overall` is the chance in everybody: the one value that gives
+    `overall` back once the model's own shares of the parent's states are counted in."""
+    p = net.nodes[parent]
+    absent = D.absent_state(p)
+    prior = shares_of(net, parent) if prior is None else prior
+    shares = [(float(prior[i]), (ratios.get(s.name) or (1.0,))[0] if i != absent else 1.0) for i, s in enumerate(p.states)]
+
+    def total(p0):
+        return sum(w * (M.apply_or(p0, r) if scale == "odds" else min(1.0, p0 * r)) for w, r in shares)
+    lo, hi = 0.0, 1.0
+    for _ in range(200):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if total(mid) < overall else (lo, mid)
+    return (lo + hi) / 2
+
+
+def other_causes(net: Network, parent: str, child: str) -> list[str]:
+    """The child's other parents that already make a difference to it."""
+    return [q for q in net.nodes[child].parents if q != parent and F.matters(net, child, q)]
+
+
+def offer(net: Network, parent: str, child: str) -> bool:
+    """Is it worth asking for the arrow's numbers right after it was drawn? Not when they would replace work that is
+    already there, or when a ratio does not fit."""
+    if (parent, child) not in net.arcs or not net.arcs[(parent, child)].used or why_not(net, parent, child):
+        return False
+    c = net.nodes[child]
+    if c.def_type not in (DEF_TABLE, DEF_EFFECTS) or c.later_of or net.nodes[parent].later_of or c.param_sources:
+        return False
+    if F.matters(net, child, parent) is not False:
+        return False
+    if c.def_type == DEF_TABLE and other_causes(net, parent, child):
+        return (D.conversion_gap(net, c, DEF_EFFECTS) or 0.0) < 0.0005
+    return True
+
+
+def set_chances(net: Network, parent: str, child: str, chances: dict, base: float) -> list[str]:
+    """Use plain chances on an arrow: the chance of the child's outcome for each state of the parent, and `base`
+    without it. With other causes at work they go in as odds ratios, the same change on top of those causes."""
+    why = why_not(net, parent, child)
+    if why:
+        raise ModelError(why)
+    if (parent, child) not in net.arcs:
+        raise ModelError("There is no arrow between them.")
+    p, c = net.nodes[parent], net.nodes[child]
+    absent = D.absent_state(p)
+    given = {p.state_index(st): v for st, v in chances.items()}
+    for v in list(given.values()) + [base]:
+        if v is None or not math.isfinite(v) or not 0 <= v <= 1:
+            raise ModelError("A chance must lie between 0% and 100%.")
+    if other_causes(net, parent, child):
+        if not all(0 < v < 1 for v in list(given.values()) + [base]):
+            raise ModelError(f"{c.name} has other causes, so its chances here must lie between 0% and 100%.")
+        odds = base / (1 - base)
+        return set_ratio(net, parent, child, {p.states[i].name: (v / (1 - v) / odds, None, None) for i, v in given.items()},
+                         "odds", base)
+    said = []
+    if not net.arcs[(parent, child)].used:
+        net.set_arc_used(parent, child, True)
+        said.append("The arrow was for reference only and now counts in the calculation.")
+    cards = net.parent_cards(c)
+    t = np.zeros(tuple(cards) + (2,))
+    yes = outcome(net, child)
+    j = c.parents.index(parent)
+    for i in range(p.n):
+        v = base if i == absent else given.get(i, base)
+        at = [slice(None)] * len(cards)
+        at[j] = i
+        t[tuple(at) + (yes,)], t[tuple(at) + (1 - yes,)] = v, 1.0 - v
+    net.set_def_type(child, DEF_TABLE)
+    net.set_table(child, t)
+    c.table_lo = c.table_hi = None
+    c.param_sources = {}
+    net.touch_structure()
+    c.invalidate()
+    return said
+
+
 def set_ratio(net: Network, parent: str, child: str, ratios: dict, scale: str, base: float | None = None,
               overall: bool = False) -> list[str]:
     """Use ratios on an arrow. `ratios` = {parent state: (value, low or None, high or None)}, `scale` "odds" or "risk",
-    `base` = the chance of the child's first state without its risk factors (None keeps the one it has). With
+    `base` = the chance of the child's outcome without its risk factors (None keeps the one it has). With
     `overall` that chance is the one in everybody, and the chance without the parent is worked out from it.
     -> sentences about anything that was adjusted. Raises ModelError before anything is changed."""
     why = why_not(net, parent, child)
@@ -114,17 +205,22 @@ def set_ratio(net: Network, parent: str, child: str, ratios: dict, scale: str, b
     if overall:
         if active:
             raise ModelError(f"{c.name} has other risk factors, so give its chance without any of them.")
-        absent = D.absent_state(p)
-        prior = net.engine().infer({})[parent]
-        shares = [(float(prior[i]), (ratios.get(s.name) or (1.0,))[0] if i != absent else 1.0) for i, s in enumerate(p.states)]
-
-        def total(p0):
-            return sum(w * (M.apply_or(p0, r) if scale == "odds" else min(1.0, p0 * r)) for w, r in shares)
-        lo_, hi_ = 0.0, 1.0
-        for _ in range(200):
-            mid = (lo_ + hi_) / 2
-            lo_, hi_ = (mid, hi_) if total(mid) < base else (lo_, mid)
-        base = (lo_ + hi_) / 2
+        base = chance_without(net, parent, ratios, scale, base)
+    chance = base
+    if scale == "risk" and base * max([v[0] for v in ratios.values()] + [1.0]) > 1 + 1e-12:
+        raise ModelError(f"A relative risk of {max(v[0] for v in ratios.values()):g} on a starting chance of "
+                         f"{base * 100:.3g}% passes 100%. Check the starting chance.")
+    if outcome(net, child) == 1:
+        # The app keeps ratios for the first state, here the one that means "no": the same change, turned around.
+        if scale == "risk":
+            ratios = {st: tuple(None if v is None or not 0 < v * base < 1 else convert_ratio(v, base, "odds") for v in vals)
+                      for st, vals in ratios.items()}
+            if any(v[0] is None for v in ratios.values()):
+                raise ModelError(f"This would make {c.name} certain. Type it in its table instead.")
+            scale = "odds"
+        ratios = {st: (1 / v, 1 / hi if hi else None, 1 / lo if lo else None) for st, (v, lo, hi) in ratios.items()}
+        base = 1.0 - base
+        said.append(f"{c.name} lists “{c.states[0].name}” first, so its ratios are shown for that state, turned around.")
     use = scale
     if c.def_type == DEF_EFFECTS and c.effects and active and c.effects.get("scale", "odds") != scale:
         use = c.effects.get("scale", "odds")
@@ -133,13 +229,8 @@ def set_ratio(net: Network, parent: str, child: str, ratios: dict, scale: str, b
             new[st] = tuple(None if v is None or v <= 0 else convert_ratio(v, base, use) for v in vals)
         a, b = (("odds ratios", "OR") if use == "odds" else ("relative risks", "RR"))
         said.append(f"The other arrows into {c.name} use {a}, so this one goes in as "
-                    + ", ".join(f"{b} {v[0]:.3g}" for v in new.values()) + f", the same change at a chance of {base * 100:.3g}%.")
+                    + ", ".join(f"{b} {v[0]:.3g}" for v in new.values()) + f", the same change at a chance of {chance * 100:.3g}%.")
         ratios = new
-    if use == "risk":
-        top = base * max([v[0] for v in ratios.values()] + [1.0])
-        if top > 1 + 1e-12:
-            raise ModelError(f"A relative risk of {max(v[0] for v in ratios.values()):g} on a starting chance of "
-                             f"{base * 100:.3g}% passes 100%. Check the starting chance.")
     # ---- nothing can go wrong from here on
     if not arc.used:
         net.set_arc_used(parent, child, True)
@@ -161,7 +252,7 @@ def set_ratio(net: Network, parent: str, child: str, ratios: dict, scale: str, b
     if not active:
         e["scale"] = use
     now = starting_chance(net, child)
-    if now is None or abs(now - base) > 1e-15:
+    if now is None or abs(now - chance) > 1e-15:
         e["baseline"] = [float(base), 1.0 - float(base)]
         e.pop("baseline_ci", None)
     e.setdefault("ref", {})[parent] = p.states[D.absent_state(p)].name
@@ -178,13 +269,15 @@ def set_ratio(net: Network, parent: str, child: str, ratios: dict, scale: str, b
 
 
 def set_chance(net: Network, nid: str, value: float, lo=None, hi=None) -> list[str]:
-    """Use a prevalence: the chance of the node's first state (without its risk factors, when it has parents)."""
+    """Use a prevalence: the chance of the node's outcome (without its risk factors, when it has parents)."""
     n = net.nodes[nid]
     if n.kind != CHANCE or n.n != 2:
         raise ModelError(f"{n.name} needs exactly two states for this. Type the number in its table instead.")
     if not 0 <= value <= 1:
         raise ModelError("A chance must lie between 0% and 100%.")
     ok = lo is not None and hi is not None and 0 <= lo <= value <= hi <= 1 and lo < hi
+    if outcome(net, nid) == 1:
+        value, lo, hi = 1.0 - value, (1.0 - hi if ok else None), (1.0 - lo if ok else None)
     if n.parents:
         if n.def_type != DEF_EFFECTS:
             if any(F.matters(net, nid, q) for q in n.parents):
