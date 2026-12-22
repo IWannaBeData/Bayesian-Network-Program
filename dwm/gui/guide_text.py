@@ -101,10 +101,10 @@ TOPICS = [
      "<p>After you draw an arrow, a short form asks for the two numbers that make it work:</p>"
      "<ol><li>How common is the child when the parent is absent?</li>"
      "<li>And when the parent is there? Give the chance itself, an odds ratio or a relative risk, whichever you have.</li></ol>"
-     "<p>The line below says what your numbers come to. Until an arrow has numbers it has no effect, and setting one end moves "
+     "<p>The bars below show what your numbers come to. Until an arrow has numbers it has no effect, and setting one end moves "
      "nothing at the other.</p>"
      + ex("Made-up numbers. Arrow <i>Rain → Late bus</i>. The bus is late 10% of the time when it is dry, and the relative risk of rain is 3. "
-          "The form reads: “So Late bus is 10.0% when Rain is no, 30.0% when it is yes.”")
+          "The form draws two bars: 30.0% for Rain: yes, 10.0% for Rain: no.")
      + here("The form opens when an arrow is drawn, or later with <b>Set the numbers…</b> on the arrow's page. <b>Not now</b> skips it, and the "
             "tick box at the bottom stops it from opening by itself. With a second arrow into the same node, a ratio is added "
             "on top of the first one. For anything more detailed use the node's own table."), "", ""),
@@ -384,7 +384,7 @@ TOPICS = [
           "lateness more likely. Inside <i>Driver and vehicle</i>, <i>Vehicle breakdown</i> rises from 2% to 11.8% for the same reason.")
      + here("Click a node to select it, then click one of its states, on the node itself or on the right. (A first click only "
             "selects, so moving a node never sets it; a double-click on a state does both at once.) Observed nodes get an amber outline. "
-            "Click the state again, or <b>Unknown</b>, to take it back; <b>Clear evidence</b> on the toolbar takes back everything. "
+            "Click the state again, or <b>Unknown</b>, to take it back; <b>Clear</b> on the toolbar takes back everything. "
             "When nothing moves, a line above the canvas says why, with a button that fixes it. The thin gray tick on each bar shows where the value was before any evidence."),
      "backward", "Show me backward reasoning"),
 
@@ -436,7 +436,7 @@ TOPICS = [
           "both do the same: <i>Customer complaint</i> goes to 33.3%.")
      + here("Right-click a node and choose <b>Set by intervention</b>. The node gets a violet outline. Nodes downstream change; "
             "its parents do not.") + note("Interventions only mean something if the arrows really are causal. Each arrow has a mark "
-            "for that (<a href=\"guide:confounding\">Could something else explain this link?</a>); the answer lists the arrows "
+            "for that (<a href=\"guide:confounding\">Confounding</a>); the answer lists the arrows "
             "on the way that are not marked clean."),
      "do", "Show me the difference"),
 
@@ -528,7 +528,7 @@ TOPICS = [
      + ex("Made-up numbers. A study on <i>A → B</i> reports an odds ratio of 2.5, and B occurs in 8% of cases without A. Odds without A: "
           "0.08 / 0.92 = 0.087. Times 2.5 gives 0.217, which is a chance of 17.9%. So B is 8% without A and 17.9% with it.")
      + here("Open the <b>Sources</b> tab of an arrow or node and click <b>Use this number</b> on a study. Ctrl+Z takes it back. "
-            "When the only number you have is how common B is in <i>everybody</i>, pick <b>in everybody</b>: the chance without A is "
+            "When the only number you have is how common B is in <i>everybody</i>, pick <b>% of population</b>: the chance without A is "
             "worked out so that the whole still comes to your number.")
      + note("A hazard ratio is worked with as a relative risk, which is close when the outcome is not common. The study keeps its "
             "number exactly as reported."), "", ""),
@@ -558,11 +558,11 @@ TOPICS = [
      "Each arrow keeps the information about its own pair of nodes.",
      "<p>An arrow is more than a line. Click one and the Inspector shows its <b>Relationship</b> page, which gathers what is "
      "known between these two nodes and nothing else:</p>"
-     "<ul><li><b>How the two relate</b>, in words you pick or type: causes, raises the chance of, lowers the chance of, is a "
+     "<ul><li><b>In words</b>: how the two relate, picked or typed: causes, raises the chance of, lowers the chance of, is a "
      "sign of, is measured by, is associated with, and so on, plus a sentence of your own.</li>"
-     "<li><b>What the studies report</b>: every study filed on this arrow, drawn as one row per study with its value and 95% "
+     "<li><b>Studies</b>: every study filed on this arrow, drawn as one row per study with its value and 95% "
      "interval, grouped by measure. Values are shown exactly as reported; nothing is pooled or converted.</li>"
-     "<li><b>What the model uses</b>: how strongly the parent moves the child in the calculation, the child’s chances for each "
+     "<li><b>Effect</b>: how strongly the parent moves the child in the calculation, the child’s chances for each "
      "state of the parent, and the difference, risk ratio and odds ratio those chances imply (labelled as worked out from "
      "the model, so they are never mistaken for a reported number).</li></ul>"
      "<p>The other tabs of an arrow hold its sources, figures, notes and look. The label on the canvas shows the measure of "
@@ -605,15 +605,15 @@ TOPICS = [
      "changes B if A really causes B.</p>"
      "<p>Each arrow therefore has a mark with three positions:</p>"
      "<ul><li><b>Not set</b> (the start): nothing is claimed.</li>"
-     "<li><b>No: clean</b>: you are confident nothing else sits behind both nodes.</li>"
-     "<li><b>Maybe something else</b>: something else may move both. The app offers to add that something as a node pointing "
+     "<li><b>Clean</b>: you are confident nothing else sits behind both nodes.</li>"
+     "<li><b>Maybe</b>: something else may move both. The app offers to add that something as a node pointing "
      "at both ends, which puts the other explanation into the model itself.</li></ul>"
      "<p>The mark never changes a number and raises no warning. Only when a node is <b>set by intervention</b>, the answer of "
      "each node downstream lists in one line the arrows on the way that are not marked clean.</p>"
      + ex("In the Late delivery example set <i>Heavy traffic</i> by intervention and watch <i>Customer complaint</i>. Two "
           "arrows lie on the way: Heavy traffic → Late delivery and Late delivery → Customer complaint. With both not set, "
           "the Watch card adds: “This intervention answer reads 2 arrows on the way as cause and effect: 2 not set”. Mark the "
-          "first as <b>No: clean</b> and the line names only the second.")
+          "first as <b>Clean</b> and the line names only the second.")
      + here("Select an arrow; the mark is on its <b>Relationship</b> tab. It has a column in the Excel workbook "
             "(“Could something else explain it”: <i>no: clean</i> or <i>maybe</i>)."),
      "", ""),

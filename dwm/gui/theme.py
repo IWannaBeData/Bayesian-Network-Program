@@ -6,59 +6,124 @@ from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
 # palette ---------------------------------------------------------------------
-BG = "#F4F5F7"            # window background
-PANEL = "#FFFFFF"
-CANVAS = "#FAFAFB"
-BORDER = "#DADEE4"
-BORDER_STRONG = "#C3C9D2"
-TEXT = "#1E2329"
-TEXT_2 = "#5A6472"
-TEXT_3 = "#8A93A0"
-ACCENT = "#2B66D9"
-ACCENT_SOFT = "#E7EEFC"
-ACCENT_DARK = "#1F4FB0"
-EVIDENCE = "#C8780F"      # observed
-EVIDENCE_SOFT = "#FBF0DE"
-INTERVENE = "#7A56CF"     # set by intervention
-INTERVENE_SOFT = "#EFEAFB"
-GOOD = "#2A9461"
-BAD = "#CF4436"
-WARN = "#B7791F"
-TRACK = "#ECEEF2"
-BAR = "#5B8DEF"
-BAR_PRIOR = "#9AA4B2"
-GRID = "#E6E9EE"
-SELECT = "#2B66D9"
+# One theme = one value for every name below. The values become module-level names (T.BG, T.TEXT, ...) in set_look();
+# everything painted by the program reads them when it paints.
+_CLASSIC = dict(
+    BG="#F4F5F7", PANEL="#FFFFFF", CANVAS="#FAFAFB", BORDER="#DADEE4", BORDER_STRONG="#C3C9D2",
+    TEXT="#1E2329", TEXT_2="#5A6472", TEXT_3="#737D8B",
+    ACCENT="#2B66D9", ACCENT_SOFT="#E7EEFC", ACCENT_DARK="#1F4FB0", ON_ACCENT="#FEFFFF",
+    BAR="#5B8DEF", BAR_CALM="#B3BECF", BAR_PRIOR="#9AA4B2", TRACK="#ECEEF2", GRID="#E6E9EE", DOT="#DCE0E6",
+    EVIDENCE="#C8780F", EVIDENCE_SOFT="#FBF0DE", INTERVENE="#7A56CF", INTERVENE_SOFT="#EFEAFB",
+    GOOD="#2A9461", BAD="#CF4436", WARN="#B7791F", WARN_TEXT="#7A4B00",
+    UP="#C2411C", UP_SOFT="#FCE6DD", DOWN="#1D5FA8", DOWN_SOFT="#DDEAF8",
+    ARROW="#7A8493", ARROW_REF="#A3ABB8", ARROW_MIXED="#8B7BB8", ARROW_NONE="#B8BEC8", STACK="#F1F3F6", SECTION="#5E6B7D",
+    NOTE="#FFF8DC", NOTE_LINE="#E4D9A8", NOTE_TEXT="#4A4334", SHADOW="#1E2328", ALT="#FAFBFC", ROW_HOVER="#F1F3F5",
+    CHROME="#FFFFFE", CHROME_TEXT="#5A6473", CHROME_WORD="#1E232A", CHROME_HOVER="#ECEEF3", CHROME_ON="#E7EEFB",
+    CHROME_LINE="#DADEE5", TIP="#23272E", TIP_TEXT="#F3F4F6", CODE="#7A3E9D")
 
-DOT = "#DCE0E6"           # the dots of the canvas grid
+THEMES = {
+    "lagoon": ("Lagoon", dict(
+        BG="#EBF2F2", PANEL="#FFFFFF", CANVAS="#F3F9F8", BORDER="#D2DFDF", BORDER_STRONG="#AFC4C5",
+        TEXT="#14303A", TEXT_2="#476168", TEXT_3="#647D84",
+        ACCENT="#0E7C86", ACCENT_SOFT="#D8EEEE", ACCENT_DARK="#0A5C64", ON_ACCENT="#FEFFFF",
+        BAR="#1BA39C", BAR_CALM="#A5CFCC", BAR_PRIOR="#8FA9AB", TRACK="#E4EDED", GRID="#DFE9E9", DOT="#C9DBDA",
+        EVIDENCE="#B86E00", EVIDENCE_SOFT="#FFEFCB", INTERVENE="#8353C4", INTERVENE_SOFT="#EFE7FA",
+        GOOD="#2B8F52", BAD="#CC4537", WARN="#A86E12", WARN_TEXT="#6E4500",
+        UP="#C8452B", UP_SOFT="#FFE4DB", DOWN="#2C62B8", DOWN_SOFT="#DDE8FB",
+        ARROW="#6F8C92", ARROW_REF="#A2B6B9", ARROW_MIXED="#8A7ABA", ARROW_NONE="#B7C6C8", STACK="#E3EEEE", SECTION="#1F8A8C",
+        NOTE="#FFF6D6", NOTE_LINE="#E8D9A0", NOTE_TEXT="#4B4330", SHADOW="#12333C", ALT="#F7FBFB", ROW_HOVER="#EEF5F5",
+        CHROME="#124852", CHROME_TEXT="#CFE6E6", CHROME_WORD="#F2FAFA", CHROME_HOVER="#1D5C67", CHROME_ON="#2A7680",
+        CHROME_LINE="#0D3A43", TIP="#143C46", TIP_TEXT="#F1F8F8", CODE="#7A3E9E")),
+    "orchid": ("Orchid", dict(
+        BG="#F3EEF6", PANEL="#FFFFFF", CANVAS="#FBF8FD", BORDER="#E2D8E8", BORDER_STRONG="#C8B8D2",
+        TEXT="#2D1C38", TEXT_2="#63506F", TEXT_3="#7F6C8A",
+        ACCENT="#86358F", ACCENT_SOFT="#F3E2F5", ACCENT_DARK="#65256D", ON_ACCENT="#FEFFFF",
+        BAR="#B257B8", BAR_CALM="#DDBFE1", BAR_PRIOR="#AD9CB6", TRACK="#F0E9F3", GRID="#ECE4F0", DOT="#DFD2E6",
+        EVIDENCE="#AD6B00", EVIDENCE_SOFT="#FFF0C9", INTERVENE="#18807F", INTERVENE_SOFT="#DCF2F1",
+        GOOD="#2D8D57", BAD="#CB4147", WARN="#A66F14", WARN_TEXT="#6C4600",
+        UP="#C7432F", UP_SOFT="#FFE3DD", DOWN="#2A66B5", DOWN_SOFT="#DDE9FA",
+        ARROW="#8E7B9A", ARROW_REF="#B9ABC2", ARROW_MIXED="#6F7FB9", ARROW_NONE="#CABFD0", STACK="#EFE6F3", SECTION="#735C82",
+        NOTE="#FFF7D8", NOTE_LINE="#EADCA6", NOTE_TEXT="#4C4231", SHADOW="#2F1D3A", ALT="#FCFAFD", ROW_HOVER="#F7F1F9",
+        CHROME="#FFFFFE", CHROME_TEXT="#7A4C86", CHROME_WORD="#3E2549", CHROME_HOVER="#F5ECF7", CHROME_ON="#F0DDF3",
+        CHROME_LINE="#E2D8E9", TIP="#38224A", TIP_TEXT="#F8F2FA", CODE="#7A3E9E")),
+    "night": ("Night", dict(
+        BG="#1A2531", PANEL="#223040", CANVAS="#15202B", BORDER="#33455A", BORDER_STRONG="#4B627B",
+        TEXT="#E8EFF5", TEXT_2="#B2C2D1", TEXT_3="#93A6B8",
+        ACCENT="#5CC4DE", ACCENT_SOFT="#24485B", ACCENT_DARK="#8ADAED", ON_ACCENT="#0E1C26",
+        BAR="#4DB9D6", BAR_CALM="#3F6277", BAR_PRIOR="#7F93A6", TRACK="#2C3D4F", GRID="#30425A", DOT="#2A3B4C",
+        EVIDENCE="#F5B63F", EVIDENCE_SOFT="#4A3C1D", INTERVENE="#BE9CF2", INTERVENE_SOFT="#3C3358",
+        GOOD="#5FCB8E", BAD="#F0806F", WARN="#E2AC4B", WARN_TEXT="#F6D695",
+        UP="#FF9A7D", UP_SOFT="#56322B", DOWN="#8DBBFF", DOWN_SOFT="#28405F",
+        ARROW="#8399AF", ARROW_REF="#5C7086", ARROW_MIXED="#A697DB", ARROW_NONE="#4F6276", STACK="#26364A", SECTION="#8CA6BE",
+        NOTE="#3F3A25", NOTE_LINE="#645B38", NOTE_TEXT="#F0E6C4", SHADOW="#000000", ALT="#263546", ROW_HOVER="#2A3A4C",
+        CHROME="#101922", CHROME_TEXT="#A9BDCF", CHROME_WORD="#E9F0F6", CHROME_HOVER="#1F2E3D", CHROME_ON="#2A4E63",
+        CHROME_LINE="#0B1219", TIP="#E7EEF4", TIP_TEXT="#16222D", CODE="#D0A8F0")),
+    "classic": ("Classic", _CLASSIC),
+}
+DEFAULT_THEME = "lagoon"
 
-# choices under View > Look: (accent, its pale tint, its dark shade, bar color)
+# choices under View > Look: (accent, its pale tint, its dark shade, bar color, quiet bar). "" keeps the theme's own.
 ACCENTS = {
-    "blue": ("Blue", "#2B66D9", "#E7EEFC", "#1F4FB0", "#5B8DEF"),
-    "teal": ("Teal", "#0E8A86", "#DDF2F1", "#0A6966", "#3FB3AD"),
-    "green": ("Green", "#2C8A55", "#E1F2E8", "#1E6A40", "#5DB382"),
-    "purple": ("Violet", "#5B5BD6", "#E9E9FB", "#4343AD", "#8585E8"),
-    "rose": ("Rose", "#BF3F6C", "#FAE6ED", "#972F54", "#DB7397"),
-    "graphite": ("Graphite", "#3F4A5A", "#E6E9EE", "#2B3440", "#70809A"),
+    "": ("From the theme",),
+    "blue": ("Blue", "#2B66D9", "#E7EEFC", "#1F4FB0", "#5B8DEF", "#B9CBF3"),
+    "teal": ("Teal", "#0E8A86", "#DDF2F1", "#0A6966", "#3FB3AD", "#ACD9D6"),
+    "green": ("Green", "#2C8A55", "#E1F2E8", "#1E6A40", "#5DB382", "#B8DCC7"),
+    "purple": ("Violet", "#5B5BD6", "#E9E9FB", "#4343AD", "#8585E8", "#C9C9F3"),
+    "rose": ("Rose", "#BF3F6C", "#FAE6ED", "#972F54", "#DB7397", "#EEC2D1"),
+    "graphite": ("Graphite", "#3F4A5A", "#E6E9EE", "#2B3440", "#70809A", "#BFC7D3"),
 }
 # (name, canvas color, dot color)
 CANVASES = {
-    "default": ("Light gray", "#FAFAFB", "#DCE0E6"),
+    "default": ("From the theme",),
     "white": ("White", "#FFFFFF", "#DDE1E7"),
     "paper": ("Paper", "#FBF8F1", "#E4DDCC"),
     "mist": ("Mist blue", "#F1F5FA", "#CED8E6"),
 }
+THEME = ""
 
 
-def set_look(accent: str | None = None, canvas: str | None = None) -> None:
-    """Switch the accent color and the canvas color. Everything painted by the program reads these values
-    when it paints, so open windows follow at their next repaint."""
-    global ACCENT, ACCENT_SOFT, ACCENT_DARK, BAR, SELECT, CANVAS, DOT
-    if accent in ACCENTS:
-        _name, ACCENT, ACCENT_SOFT, ACCENT_DARK, BAR = ACCENTS[accent]
-        SELECT = ACCENT
-    if canvas in CANVASES:
-        _name, CANVAS, DOT = CANVASES[canvas]
+def dark() -> bool:
+    return QColor(PANEL).lightness() < 128
+
+
+def use(values: dict) -> None:
+    """Take these colors (see tokens())."""
+    globals().update(values)
+    globals()["SELECT"] = values["ACCENT"]
+
+
+def set_look(accent: str | None = None, canvas: str | None = None, theme: str | None = None) -> None:
+    """Switch the theme, the accent color and the canvas color. Everything painted by the program reads these
+    values when it paints, so open windows follow at their next repaint."""
+    g = globals()
+    if theme in THEMES or not THEME:
+        g["THEME"] = theme if theme in THEMES else DEFAULT_THEME
+    g.update(THEMES[THEME][1])
+    g["SELECT"] = ACCENT
+    if dark():                  # the other accents and canvases are made for light panels
+        return
+    if accent in ACCENTS and accent:
+        _name, g["ACCENT"], g["ACCENT_SOFT"], g["ACCENT_DARK"], g["BAR"], g["BAR_CALM"] = ACCENTS[accent]
+        g["SELECT"] = ACCENT
+    if canvas in CANVASES and canvas != "default":
+        _name, g["CANVAS"], g["DOT"] = CANVASES[canvas]
+
+
+globals().update(_CLASSIC)
+SELECT = ACCENT                 # noqa: F821 - set by the line above
+set_look()
+
+
+def tokens() -> dict:
+    """The colors in use now, by name."""
+    return {k: globals()[k] for k in _CLASSIC}
+
+
+def recolor(css: str, was: dict, now: dict) -> str:
+    """A style sheet written with the colors `was`, written with the colors `now`."""
+    import re
+    swap = {v.lower(): now[k] for k, v in was.items()}
+    return re.sub(r"#[0-9A-Fa-f]{6}\b", lambda m: swap.get(m.group(0).lower(), m.group(0)), css)
 
 
 SERIES = ["#4C78A8", "#E0803A", "#59A14F", "#B6586B", "#7B66B5", "#3E9A99", "#B8962E", "#7A8794",
@@ -93,13 +158,13 @@ def mix(a: str, b: str, t: float) -> QColor:
 def heat(t: float) -> QColor:
     """0..1 -> pale to strong blue (for heat maps)."""
     t = max(0.0, min(1.0, t))
-    return mix("#F2F5FA", ACCENT, t)
+    return mix(TRACK if dark() else "#F2F5FA", ACCENT, t * (0.6 if dark() else 1.0))
 
 
 def diverging(t: float) -> QColor:
     """-1..1 -> red / white / green."""
     t = max(-1.0, min(1.0, t))
-    return mix("#FFFFFF", GOOD if t > 0 else BAD, abs(t) * 0.85)
+    return mix(PANEL, UP if t > 0 else DOWN, abs(t) * 0.7)
 
 
 # icons -----------------------------------------------------------------------
@@ -173,6 +238,7 @@ _I = {
 }
 
 _icon_cache: dict = {}
+_icon_made: dict = {}          # QIcon.cacheKey() -> (name, color, size), so a change of theme can draw it again
 
 
 def icon(name: str, color: str = TEXT_2, size: int = 18) -> QIcon:
@@ -192,12 +258,25 @@ def icon(name: str, color: str = TEXT_2, size: int = 18) -> QIcon:
         pm.setDevicePixelRatio(scale)
         ic.addPixmap(pm)
     _icon_cache[key] = ic
+    _icon_made[ic.cacheKey()] = key
     return ic
+
+
+def icon_again(ic: QIcon, was: dict, now: dict) -> QIcon | None:
+    """The same icon in the colors `now`, or None when it is not one of ours or keeps its color."""
+    made = _icon_made.get(ic.cacheKey())
+    if made is None:
+        return None
+    name, color, size = made
+    for k, v in was.items():
+        if v.lower() == color.lower():
+            return icon(name, now[k], size) if now[k] != color else None
+    return None
 
 
 def app_icon() -> QIcon:
     svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
-           '<rect width="64" height="64" rx="14" fill="#2B66D9"/>'
+           '<rect width="64" height="64" rx="14" fill="#0E7C86"/>'
            '<g stroke="#fff" stroke-width="3.2" stroke-linecap="round" fill="none">'
            '<path d="M20 20L32 34M44 20L32 34M32 34V46"/></g>'
            '<circle cx="20" cy="18" r="6.5" fill="#fff"/><circle cx="44" cy="18" r="6.5" fill="#fff"/>'
@@ -218,12 +297,12 @@ def _asset_dir() -> str:
     """Small arrow / tick pictures the style sheet refers to (Qt style sheets need files)."""
     import os
     import tempfile
-    d = os.path.join(tempfile.gettempdir(), "OpenSourceBayesianNetwork", "theme")
+    d = os.path.join(tempfile.gettempdir(), "OpenSourceBayesianNetwork", "theme-" + TEXT_2[1:] + ON_ACCENT[1:])
     os.makedirs(d, exist_ok=True)
     shapes = {
         "down": (TEXT_2, '<path d="M6 9l6 6 6-6"/>'),
         "up": (TEXT_2, '<path d="M6 15l6-6 6 6"/>'),
-        "check": ("#FFFFFF", '<path d="M5 12.5l4.5 4.5L19 7.5"/>'),
+        "check": (ON_ACCENT, '<path d="M5 12.5l4.5 4.5L19 7.5"/>'),
         "right": (TEXT_3, '<path d="M9 6l6 6-6 6"/>'),
     }
     for name, (color, body) in shapes.items():
@@ -244,21 +323,24 @@ def stylesheet() -> str:
 * {{ outline: 0; }}
 QWidget {{ color: {TEXT}; font-size: 9pt; }}
 QMainWindow, QDialog {{ background: {BG}; }}
-QMenuBar {{ background: {PANEL}; border-bottom: 1px solid {BORDER}; padding: 2px 4px; }}
-QMenuBar::item {{ padding: 5px 10px; border-radius: 4px; background: transparent; }}
-QMenuBar::item:selected {{ background: {TRACK}; }}
+QMenuBar {{ background: {CHROME}; border: 0; padding: 2px 4px; }}
+QMenuBar::item {{ padding: 5px 10px; border-radius: 4px; background: transparent; color: {CHROME_WORD}; }}
+QMenuBar::item:selected {{ background: {CHROME_HOVER}; }}
 QMenu {{ background: {PANEL}; border: 1px solid {BORDER_STRONG}; padding: 5px; border-radius: 6px; }}
 QMenu::item {{ padding: 6px 26px 6px 12px; border-radius: 4px; }}
 QMenu::item:selected {{ background: {ACCENT_SOFT}; color: {TEXT}; }}
 QMenu::item:disabled {{ color: {TEXT_3}; }}
 QMenu::separator {{ height: 1px; background: {BORDER}; margin: 5px 8px; }}
 QMenu::icon {{ padding-left: 8px; }}
-QToolBar {{ background: {PANEL}; border: 0; border-bottom: 1px solid {BORDER}; padding: 4px 8px; spacing: 2px; }}
-QToolBar::separator {{ width: 1px; background: {BORDER}; margin: 5px 7px; }}
+QToolBar {{ background: {CHROME}; border: 0; border-bottom: 1px solid {CHROME_LINE}; padding: 4px 8px; spacing: 2px; }}
+QToolBar::separator {{ width: 1px; background: {CHROME_HOVER}; margin: 5px 7px; }}
 QToolButton {{ border: 1px solid transparent; border-radius: 5px; padding: 5px; background: transparent; }}
 QToolButton:hover {{ background: {TRACK}; }}
 QToolButton:pressed {{ background: {BORDER}; }}
-QToolButton:checked {{ background: {ACCENT_SOFT}; border-color: #C5D6F7; }}
+QToolButton:checked {{ background: {ACCENT_SOFT}; border-color: {ACCENT}; }}
+QToolBar QToolButton {{ color: {CHROME_WORD}; }}
+QToolBar QToolButton:hover {{ background: {CHROME_HOVER}; }}
+QToolBar QToolButton:pressed, QToolBar QToolButton:checked {{ background: {CHROME_ON}; border-color: transparent; }}
 QToolButton[text-button="true"] {{ padding: 5px 9px; }}
 QToolButton::menu-indicator {{ image: none; }}
 QDockWidget {{ titlebar-close-icon: none; font-weight: 600; color: {TEXT_2}; }}
@@ -266,14 +348,14 @@ QDockWidget::title {{ background: {BG}; padding: 7px 10px; border-bottom: 1px so
 QMainWindow::separator {{ background: {BORDER}; width: 1px; height: 1px; }}
 QMainWindow::separator:hover {{ background: {ACCENT}; }}
 QTabWidget::pane {{ border: 0; border-top: 1px solid {BORDER}; background: {PANEL}; }}
-QTabBar {{ background: transparent; }}
+QTabBar {{ background: transparent; qproperty-drawBase: 0; }}
 QTabBar::tab {{ padding: 7px 12px; margin: 0 1px; color: {TEXT_2}; border: 0; border-bottom: 2px solid transparent;
                background: transparent; }}
 QTabBar::tab:hover {{ color: {TEXT}; }}
 QTabBar::tab:selected {{ color: {ACCENT_DARK}; border-bottom: 2px solid {ACCENT}; font-weight: 600; }}
 QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
     background: {PANEL}; border: 1px solid {BORDER_STRONG}; border-radius: 5px; padding: 4px 7px;
-    selection-background-color: {ACCENT}; selection-color: white; }}
+    selection-background-color: {ACCENT}; selection-color: {ON_ACCENT}; }}
 QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{
     border: 1px solid {ACCENT}; }}
 QLineEdit:disabled, QComboBox:disabled {{ background: {BG}; color: {TEXT_3}; }}
@@ -288,15 +370,19 @@ QLineEdit[role="title"] {{ font-size: 11.5pt; font-weight: 600; border: 1px soli
                            background: transparent; }}
 QLineEdit[role="title"]:hover {{ border: 1px solid {BORDER}; }}
 QLineEdit[role="title"]:focus {{ border: 1px solid {ACCENT}; background: {PANEL}; }}
+QLineEdit[role="quiet"] {{ border: 1px solid transparent; background: transparent; color: {TEXT_3}; padding: 1px 3px; }}
+QLineEdit[role="quiet"]:hover {{ border: 1px solid {BORDER}; }}
+QLineEdit[role="quiet"]:focus {{ border: 1px solid {ACCENT}; background: {PANEL}; color: {TEXT}; }}
 QLabel[role="title"] {{ font-size: 11.5pt; font-weight: 600; }}
 QComboBox QAbstractItemView {{ background: {PANEL}; border: 1px solid {BORDER_STRONG}; selection-background-color: {ACCENT_SOFT};
                                selection-color: {TEXT}; padding: 3px; }}
 QPushButton {{ background: {PANEL}; border: 1px solid {BORDER_STRONG}; border-radius: 5px; padding: 5px 12px; }}
-QPushButton:hover {{ background: {BG}; border-color: #AEB6C2; }}
+QPushButton:hover {{ background: {BG}; border-color: {ACCENT}; }}
 QPushButton:pressed {{ background: {TRACK}; }}
 QPushButton:disabled {{ color: {TEXT_3}; background: {BG}; }}
-QPushButton[primary="true"] {{ background: {ACCENT}; color: white; border: 1px solid {ACCENT_DARK}; font-weight: 600; }}
+QPushButton[primary="true"] {{ background: {ACCENT}; color: {ON_ACCENT}; border: 1px solid {ACCENT_DARK}; font-weight: 600; }}
 QPushButton[primary="true"]:hover {{ background: {ACCENT_DARK}; }}
+QPushButton[primary="true"]:disabled {{ background: {TRACK}; color: {TEXT_3}; border-color: {BORDER}; }}
 QPushButton[flat-link="true"] {{ border: 0; color: {ACCENT_DARK}; padding: 2px 4px; background: transparent; text-align: left; }}
 QPushButton[flat-link="true"]:hover {{ text-decoration: underline; }}
 QCheckBox, QRadioButton {{ spacing: 7px; }}
@@ -304,7 +390,7 @@ QCheckBox::indicator {{ width: 15px; height: 15px; border: 1px solid {BORDER_STR
 QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT_DARK}; image: url("{A}/check.svg"); }}
 QCheckBox::indicator:hover {{ border-color: {ACCENT}; }}
 QTreeView, QListView, QTableView, QListWidget, QTreeWidget, QTableWidget {{
-    background: {PANEL}; border: 1px solid {BORDER}; border-radius: 5px; alternate-background-color: #FAFBFC;
+    background: {PANEL}; border: 1px solid {BORDER}; border-radius: 5px; alternate-background-color: {ALT};
     selection-background-color: {ACCENT_SOFT}; selection-color: {TEXT}; gridline-color: {GRID}; }}
 QTreeView::item, QListView::item, QListWidget::item, QTreeWidget::item {{ padding: 3px 4px; border-radius: 3px; }}
 QTreeView::item:selected, QListView::item:selected, QListWidget::item:selected, QTreeWidget::item:selected {{
@@ -314,16 +400,16 @@ QHeaderView::section {{ background: {BG}; color: {TEXT_2}; border: 0; border-rig
                         border-bottom: 1px solid {BORDER}; padding: 5px 7px; font-weight: 600; }}
 QTableCornerButton::section {{ background: {BG}; border: 0; border-bottom: 1px solid {BORDER}; }}
 QScrollBar:vertical {{ background: transparent; width: 11px; margin: 0; }}
-QScrollBar::handle:vertical {{ background: #C9CED6; border-radius: 4px; min-height: 28px; margin: 2px; }}
-QScrollBar::handle:vertical:hover {{ background: #A9B0BB; }}
+QScrollBar::handle:vertical {{ background: {BORDER_STRONG}; border-radius: 4px; min-height: 28px; margin: 2px; }}
+QScrollBar::handle:vertical:hover {{ background: {TEXT_3}; }}
 QScrollBar:horizontal {{ background: transparent; height: 11px; margin: 0; }}
-QScrollBar::handle:horizontal {{ background: #C9CED6; border-radius: 4px; min-width: 28px; margin: 2px; }}
-QScrollBar::handle:horizontal:hover {{ background: #A9B0BB; }}
+QScrollBar::handle:horizontal {{ background: {BORDER_STRONG}; border-radius: 4px; min-width: 28px; margin: 2px; }}
+QScrollBar::handle:horizontal:hover {{ background: {TEXT_3}; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 QStatusBar {{ background: {PANEL}; border-top: 1px solid {BORDER}; color: {TEXT_2}; }}
 QStatusBar::item {{ border: 0; }}
-QToolTip {{ background: #23272E; color: #F3F4F6; border: 0; padding: 6px 8px; border-radius: 4px; }}
+QToolTip {{ background: {TIP}; color: {TIP_TEXT}; border: 0; padding: 6px 8px; border-radius: 4px; }}
 QSplitter::handle {{ background: {BORDER}; }}
 QSplitter::handle:horizontal {{ width: 1px; }}
 QSplitter::handle:vertical {{ height: 1px; }}
@@ -333,7 +419,7 @@ QLabel[role="heading"] {{ font-size: 10.5pt; font-weight: 600; color: {TEXT}; }}
 QLabel[role="section"] {{ font-weight: 600; color: {TEXT_2}; padding-top: 6px; }}
 QLabel[role="hint"] {{ color: {TEXT_3}; }}
 QLabel[role="reading"] {{ color: {TEXT}; background: {ACCENT_SOFT}; border-radius: 5px; padding: 7px 10px; }}
-QLabel[role="warn"] {{ color: #7A4B00; background: {EVIDENCE_SOFT}; border-radius: 5px; padding: 7px 10px; }}
+QLabel[role="warn"] {{ color: {WARN_TEXT}; background: {EVIDENCE_SOFT}; border-radius: 5px; padding: 7px 10px; }}
 QFrame[role="card"] {{ background: {PANEL}; border: 1px solid {BORDER}; border-radius: 7px; }}
 QFrame[role="line"] {{ background: {BORDER}; max-height: 1px; min-height: 1px; border: 0; }}
 QScrollArea {{ border: 0; background: transparent; }}
@@ -351,22 +437,27 @@ def apply(app):
     except Exception:       # noqa: BLE001  (older Qt)
         pass
     app.setFont(font(9))
+    paint_app(app)
+    app.setWindowIcon(app_icon())
+
+
+def paint_app(app):
+    """The palette and the style sheet of the theme in use."""
     pal = QPalette()
     pal.setColor(QPalette.ColorRole.Window, QColor(BG))
     pal.setColor(QPalette.ColorRole.Base, QColor(PANEL))
-    pal.setColor(QPalette.ColorRole.AlternateBase, QColor("#FAFBFC"))
+    pal.setColor(QPalette.ColorRole.AlternateBase, QColor(ALT))
     pal.setColor(QPalette.ColorRole.Text, QColor(TEXT))
     pal.setColor(QPalette.ColorRole.WindowText, QColor(TEXT))
     pal.setColor(QPalette.ColorRole.ButtonText, QColor(TEXT))
     pal.setColor(QPalette.ColorRole.Button, QColor(PANEL))
     pal.setColor(QPalette.ColorRole.Highlight, QColor(ACCENT))
-    pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#FFFFFF"))
+    pal.setColor(QPalette.ColorRole.HighlightedText, QColor(ON_ACCENT))
     pal.setColor(QPalette.ColorRole.PlaceholderText, QColor(TEXT_3))
-    pal.setColor(QPalette.ColorRole.ToolTipBase, QColor("#23272E"))
-    pal.setColor(QPalette.ColorRole.ToolTipText, QColor("#F3F4F6"))
+    pal.setColor(QPalette.ColorRole.ToolTipBase, QColor(TIP))
+    pal.setColor(QPalette.ColorRole.ToolTipText, QColor(TIP_TEXT))
     for role in (QPalette.ColorRole.Text, QPalette.ColorRole.WindowText, QPalette.ColorRole.ButtonText):
-        pal.setColor(QPalette.ColorGroup.Disabled, role, QColor("#A7AEB9"))
+        pal.setColor(QPalette.ColorGroup.Disabled, role, QColor(TEXT_3))
     pal.setColor(QPalette.ColorRole.Link, QColor(ACCENT_DARK))
     app.setPalette(pal)
     app.setStyleSheet(stylesheet())
-    app.setWindowIcon(app_icon())

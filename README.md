@@ -185,7 +185,7 @@ python -m venv .venv
 
 ### First steps
 
-1. Choose **Three-minute tour** on the start screen, or press **F1** for the Guide.
+1. Choose **Tour** on the start screen, or press **F1** for the Guide.
 2. Open **Help > Examples > Late delivery**. It is a made-up example with everything in it: sections, an equation node,
    risk factors with intervals, independent causes, and arrows that hold several studies.
 3. Click *Late delivery*, then click **yes** on it. *Heavy traffic* rises from 32.4% to 57.1%: the network reasons backward from what

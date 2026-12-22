@@ -4,7 +4,11 @@ import tempfile
 
 import pytest
 
-os.environ.setdefault("DWM_SETTINGS", tempfile.mkdtemp(prefix="osbayn-test-settings-"))      # before any window: never the person's own
+# before any window: never the person's own settings, and tests that run side by side do not share one file
+os.environ.setdefault("DWM_SETTINGS", tempfile.mkdtemp(prefix="osbayn-test-settings-"))
+if os.environ.get("PYTEST_XDIST_WORKER"):
+    os.environ["DWM_SETTINGS"] = tempfile.mkdtemp(prefix="osbayn-test-")
+    os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="osbayn-test-")
 
 
 @pytest.fixture(autouse=True)
@@ -17,10 +21,10 @@ def _default_look():
         except Exception:       # noqa: BLE001 - a test of the core alone, no Qt
             return
         st = settings()
-        for key in ("decimals", "look_accent", "look_canvas", "inspector_open"):
+        for key in ("decimals", "look_accent", "look_canvas", "look_theme", "motion", "inspector_open"):
             st.remove(key)
         set_decimals(1)
-        T.set_look("blue", "default")
+        T.set_look("", "default", T.DEFAULT_THEME)
     reset()
     yield
     reset()

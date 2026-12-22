@@ -260,7 +260,7 @@ def test_parts_of_the_node_page_open_when_asked_and_stay_that_way(gui):
     pump(app, 20, 60)
     page = w.inspector.page
     assert page.folds["parents"].is_open()                       # remembered from the other node
-    assert page.change_fold.isVisible() and "before the findings" in page._change_summary()
+    assert page.change_fold.isVisible() and page._change_summary().startswith("yes ")
     page.change_fold.button.click()
     pump(app, 5, 20)
     assert "before" in page.change_text.text() and "points" in page.change_text.text()
@@ -533,7 +533,7 @@ def test_a_narrow_window_keeps_every_toolbar_button_and_hides_the_overview_map(g
     from PySide6.QtCore import Qt
     w = window(gui, examples.sample_web())
     try:
-        assert w._roomy and w._search_button.minimumWidth() == 270
+        assert w._roomy and w._search_button.minimumWidth() == 190
         w.resize(900, 700)
         pump(gui, 30, 60)
         assert not w._roomy

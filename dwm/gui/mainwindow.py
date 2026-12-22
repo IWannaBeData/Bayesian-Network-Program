@@ -8,7 +8,7 @@ import time
 
 from PySide6.QtCore import QPoint, QPointF, QSize, QStandardPaths, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFontMetrics, QGuiApplication, QKeySequence, QPalette
-from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout,
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout,
                                QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressBar, QSizePolicy,
                                QDoubleSpinBox, QSpinBox, QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget)
 
@@ -73,6 +73,31 @@ def current_main():
     return WINDOWS[0] if WINDOWS else None
 
 
+def repaint_program(was: dict) -> None:
+    """After a change of theme: the style sheet, the colors that single widgets were given when they were made,
+    and every icon. `was` holds the colors before the change (theme.tokens())."""
+    app, now = QApplication.instance(), T.tokens()
+    T.paint_app(app)
+    for w in app.allWidgets():
+        css = w.styleSheet()
+        if "#" in css:
+            again = T.recolor(css, was, now)
+            if again != css:
+                w.setStyleSheet(again)
+        if isinstance(w, QAbstractButton):
+            ic = T.icon_again(w.icon(), was, now)
+            if ic is not None:
+                w.setIcon(ic)
+    for win in WINDOWS:
+        for a in win.findChildren(QAction):
+            ic = T.icon_again(a.icon(), was, now)
+            if ic is not None:
+                a.setIcon(ic)
+    for w in app.allWidgets():
+        if isinstance(w, GuidePanel):
+            w.look_changed()
+
+
 class Toast(QWidget):
     """A message strip above the canvas. It never covers the network, and goes away by itself."""
 
@@ -80,13 +105,11 @@ class Toast(QWidget):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setObjectName("toast")
-        self._tint()
         lay = QHBoxLayout(self)
         lay.setContentsMargins(12, 7, 6, 7)
         lay.setSpacing(8)
-        ic = QLabel()
-        ic.setPixmap(T.icon("info", T.ACCENT_DARK, 16).pixmap(16, 16))
-        lay.addWidget(ic, 0, Qt.AlignmentFlag.AlignTop)
+        self.sign = QLabel()
+        lay.addWidget(self.sign, 0, Qt.AlignmentFlag.AlignVCenter)
         self.label = QLabel()
         self.label.setWordWrap(True)
         self.label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -98,12 +121,14 @@ class Toast(QWidget):
         lay.addWidget(self.fix, 0, Qt.AlignmentFlag.AlignTop)
         close = tool("x", "Dismiss", self.hide, size=14)
         lay.addWidget(close, 0, Qt.AlignmentFlag.AlignTop)
+        self._tint()
         self.hide()
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.hide)
 
     def _tint(self):
+        self.sign.setPixmap(T.icon("info", T.ACCENT_DARK, 16).pixmap(16, 16))
         self.setStyleSheet(f"#toast {{ background: {T.ACCENT_SOFT}; border-bottom: 1px solid {T.mix(T.ACCENT_SOFT, T.ACCENT, 0.25).name()}; }}"
                            f"#toast QLabel {{ color: {T.TEXT}; background: transparent; }}")
 
@@ -199,7 +224,7 @@ class RenameEdit(QLineEdit):
         size = f"font-size: {font.pointSizeF():.2f}pt; font-weight: 600; " if font is not None else ""
         self.setStyleSheet(f"QLineEdit {{ {size}border: none; border-bottom: 1.5px solid {T.ACCENT}; border-radius: 0; padding: 0; "
                            f"margin: 0; background: transparent; color: {T.TEXT}; selection-background-color: {T.ACCENT}; "
-                           "selection-color: white; }")
+                           f"selection-color: {T.ON_ACCENT}; }}")
         self.selectAll()
         self.editingFinished.connect(self._finish)
 
@@ -313,10 +338,7 @@ class MainWindow(QMainWindow):
         # canvas
         self.scene = CanvasScene(self.doc)
         self.view = CanvasView(self.scene)
-        self.view.hint = ("1.  Double-click here to add a node, and type its name.\n"
-                          "2.  Drag from the edge of one node to another to draw an arrow.\n"
-                          "3.  Give the arrow two numbers, or click a node and fill in its table on the right.\n"
-                          "4.  Click a node, then one of its states. Everything else updates.")
+        self.view.hint = "Double-click to add\nDrag to connect\nDouble-click what you know"
         self.crumb = Breadcrumb(self)
         central = QWidget()
         cl = QVBoxLayout(central)
@@ -653,10 +675,14 @@ class MainWindow(QMainWindow):
                 self._commands.append((f"Look: {menu.title()}: {label}", a))
             return g
         self._look_groups = [
-            group(m.addMenu("Accent color"), "look_accent", "blue", [(k, v[0]) for k, v in T.ACCENTS.items()],
+            group(m.addMenu("Theme"), "look_theme", T.DEFAULT_THEME, [(k, v[0]) for k, v in T.THEMES.items()],
+                  lambda c: self.set_look("look_theme", c)),
+            group(m.addMenu("Accent color"), "look_accent", "", [(k, v[0]) for k, v in T.ACCENTS.items()],
                   lambda c: self.set_look("look_accent", c)),
             group(m.addMenu("Canvas"), "look_canvas", "default", [(k, v[0]) for k, v in T.CANVASES.items()],
                   lambda c: self.set_look("look_canvas", c)),
+            group(m.addMenu("Motion"), "motion", "auto", [("auto", "As in Windows"), ("on", "On"), ("off", "Off")],
+                  lambda c: settings().setValue("motion", c)),
             group(m.addMenu("Decimals in percentages"), "decimals", 1,
                   [(d, f"{d}   ({50 + 48.86543 if d else 99:.{d}f}%)") for d in range(0, 6)],
                   lambda c: self.set_look("decimals", c)),
@@ -668,24 +694,20 @@ class MainWindow(QMainWindow):
         if key == "decimals":
             set_decimals(value)
         else:
-            T.set_look(st.value("look_accent", "blue"), st.value("look_canvas", "default"))
-            app = QApplication.instance()
-            pal = app.palette()
-            pal.setColor(QPalette.ColorRole.Highlight, QColor(T.ACCENT))
-            pal.setColor(QPalette.ColorRole.Link, QColor(T.ACCENT_DARK))
-            app.setPalette(pal)
-            app.setStyleSheet(T.stylesheet())
+            was = T.tokens()
+            T.set_look(st.value("look_accent", ""), st.value("look_canvas", "default"), st.value("look_theme", T.DEFAULT_THEME))
+            repaint_program(was)
         for w in WINDOWS:
+            w.scene.setBackgroundBrush(T.qc(T.CANVAS))
             w.scene.refresh(relayout=True)
             w._results_changed()
+            w.outline.rebuild()
             # parts that were built with the old colors or the old number of decimals are built again
             w.inspector.show_selection(*w.inspector.sel, force=True)
             for child in w.findChildren(QWidget):
                 QWidget.update(child)
             w.scene.update()
             w.view.viewport().repaint()
-        if key != "decimals":
-            self.say("Colors changed. A few buttons and frames keep the old color until the program is started again.")
 
     def _build_menus(self):
         mb = self.menuBar()
@@ -761,7 +783,7 @@ class MainWindow(QMainWindow):
         m = mb.addMenu("&Network")
         add = m.addMenu("Add")
         for key in ("chance", "decision", "utility", "submodel", "note"):
-            add.addAction(self.tool_actions[key].icon(), self.tool_actions[key].text(), lambda k=key: self.add_at(k, self._view_center()))
+            add.addAction(T.icon(key, T.TEXT_2, 18), self.tool_actions[key].text(), lambda k=key: self.add_at(k, self._view_center()))
         m.addSeparator()
         m.addActions([self.a_target, self.a_watch, self.a_clear_ev])
         m.addSeparator()
@@ -825,7 +847,7 @@ class MainWindow(QMainWindow):
                 b = tb.widgetForAction(self.tool_actions[key])
                 b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         more = QToolButton()
-        more.setIcon(T.icon("plus", T.TEXT_2, 18))
+        more.setIcon(T.icon("plus", T.CHROME_TEXT, 18))
         more.setToolTip("Add a decision, a utility, a section or a note")
         more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         mm = QMenu(more)
@@ -839,26 +861,33 @@ class MainWindow(QMainWindow):
         tb.addAction(self.a_clear_ev)
         b = tb.widgetForAction(self.a_clear_ev)
         b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.a_clear_ev.setIconText("Clear evidence")
+        self.a_clear_ev.setIconText("Clear")
         self._worded.append(b)
         tb.addSeparator()
         tb.addActions([self.a_layout, self.a_fit])
+        # the bar has its own background color, so its icons do too; in menus these commands are words only
+        for a_, name in ((self.a_new, "new"), (self.a_open, "open"), (self.a_save, "save"), (self.a_undo, "undo"),
+                         (self.a_redo, "redo"), (self.a_clear_ev, "clear"), (self.a_layout, "layout"), (self.a_fit, "fit"),
+                         (self.a_guide, "book"), (self.dock_bottom.toggleViewAction(), "chart"),
+                         (self.tool_actions["select"], "pointer"), (self.tool_actions["chance"], "chance"),
+                         (self.tool_actions["arrow"], "arrow")):
+            a_.setIcon(T.icon(name, T.CHROME_TEXT, 18))
+            a_.setIconVisibleInMenu(False)
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         tb.addWidget(spacer)
         sb = QToolButton()
-        sb.setIcon(T.icon("search", T.TEXT_3, 16))
-        sb.setText("Find a node or enter a finding    Ctrl+K")
+        sb.setIcon(T.icon("search", T.CHROME_TEXT, 16))
+        sb.setText("Search or enter    Ctrl+K")
         sb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        sb.setStyleSheet(f"QToolButton {{ border: 1px solid {T.BORDER_STRONG}; border-radius: 6px; padding: 5px 12px; color: {T.TEXT_3}; background: {T.BG}; }}"
+        sb.setStyleSheet(f"QToolButton {{ border: 1px solid {T.CHROME_HOVER}; border-radius: 6px; padding: 5px 12px; color: {T.CHROME_TEXT}; background: {T.CHROME_HOVER}; }}"
                          f"QToolButton:hover {{ border-color: {T.ACCENT}; }}")
         sb.clicked.connect(self.palette.open_at)
-        sb.setMinimumWidth(270)
+        sb.setMinimumWidth(190)
         sb.setToolTip("Find a node, or type a finding: its name and a state or a number, such as “heavy traffic yes” (Ctrl+K)")
         tb.addWidget(sb)
         tb.addSeparator()
         a = self.dock_bottom.toggleViewAction()
-        a.setIcon(T.icon("chart", T.TEXT_2, 18))
         a.setToolTip("Show or hide the analysis panels: what to ask next, sensitivity, scenarios, the console…")
         tb.addAction(a)
         b = tb.widgetForAction(a)
@@ -884,7 +913,7 @@ class MainWindow(QMainWindow):
             for b in self._worded:
                 b.setToolButtonStyle(style)
             self._search_button.setToolButtonStyle(style)
-            self._search_button.setMinimumWidth(270 if roomy else 0)
+            self._search_button.setMinimumWidth(190 if roomy else 0)
         small = w < 1000
         self._left_tabs.setMinimumWidth(170 if small else 236)
         self.inspector.setMinimumWidth(320 if small else 404)
@@ -927,6 +956,7 @@ class MainWindow(QMainWindow):
         """A network was opened in this window: reset the view state and sync the toggles."""
         net = self.doc.net
         self.scene.ctx.submodel = ""
+        self.scene.changes.forget()
         self.scene.ctx.highlight_nodes = self.scene.ctx.highlight_arcs = None
         self.scene.ctx.highlight_plain = False
         st = settings()
@@ -978,6 +1008,7 @@ class MainWindow(QMainWindow):
         self._update_actions()
 
     def _results_changed(self):
+        self.scene.changes.results()
         self.scene.refresh()
         self._status()
         r = self.doc.results
@@ -1047,7 +1078,7 @@ class MainWindow(QMainWindow):
     def stop_calc(self):
         if self.doc.job is not None:
             self.doc.stop_job()
-            self.say("Stopping after the batch in hand. The answers reached so far will be shown.")
+            self.say("Stopping…")
 
     def time_dialog(self, node_id: str | None = None):
         if not node_id:
@@ -1261,7 +1292,7 @@ class MainWindow(QMainWindow):
         if only is None and len(good) > 1:
             self.go_to_arc(key)
             self.inspector.show_tab("Sources")
-            self.say("Several studies report on this arrow. Click “Use this number” on the one you want.")
+            self.say("Pick a study: “Use this number”.")
             return
         self._arrow_form(key, only)
 
@@ -1592,7 +1623,7 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, lambda: self.rename_inline(n.id, fresh=True))
             return
         if (src, target) in net.arcs:
-            self.say("These two nodes are already connected in that direction.")
+            self.say("Already connected.")
             return
         child = net.nodes[target]
         if net.would_cycle(src, target):
@@ -1829,7 +1860,7 @@ class MainWindow(QMainWindow):
                 self.say("Pasted into the Figures of the selected item.")
             return
         if md.hasImage() or md.hasUrls():
-            self.say("Select one node or arrow first, then paste: the image is stored in its Figures.")
+            self.say("Select a node or arrow first, then paste the image.")
         elif md.hasText() and len(nodes) + len(arcs) == 1 and len(md.text().strip()) > 20:
             tab = self.inspector.sources_tab()
             if tab is not None:
@@ -2021,7 +2052,7 @@ class MainWindow(QMainWindow):
             self.say("No node is marked as the target yet. Right-click the node you want to work out and choose Target; "
                      "every other node is then shaded by how much knowing it would tell you about the target.")
         elif key == "tag" and not any(n.tags for n in net.nodes.values()):
-            self.say("No node has a tag yet. Tags are added on the Notes tab of a node; each tag gets its own color.")
+            self.say("No tags yet. Add them on a node's Notes tab.")
 
     def highlight_unverified(self):
         net = self.doc.net
@@ -2048,7 +2079,7 @@ class MainWindow(QMainWindow):
         nodes, *_ = self.scene.selected()
         net = self.doc.net
         if len(nodes) != 1 or net.nodes[nodes[0]].kind != CHANCE:
-            self.say("Select the one node that the test measures first.")
+            self.say("Select the node the test measures first.")
             return
         new = add_test_dialog(self.doc, nodes[0], self)
         if new:
@@ -2192,7 +2223,7 @@ class MainWindow(QMainWindow):
     def show_connection(self):
         nodes, *_ = self.scene.selected()
         if len(nodes) != 2:
-            self.say("Select exactly two nodes (hold Ctrl and click), then choose Show connection.")
+            self.say("Select two nodes first (Ctrl+click).")
             return
         net = self.doc.net
         a, b = nodes
@@ -2420,7 +2451,7 @@ class MainWindow(QMainWindow):
                 return
             if md.hasFormat(SOURCE_MIME):
                 if target is None:
-                    self.say("Drop the rows onto a node or an arrow to attach them as sources.")
+                    self.say("Drop rows on a node or an arrow.")
                     return
                 holder = net.nodes.get(target[1]) if target[0] == "node" else net.arcs.get(tuple(target[1]))
                 if holder is None:
@@ -2438,8 +2469,7 @@ class MainWindow(QMainWindow):
                 self.open_path(p)
             return
         if target is None:
-            self.say("Drop files onto a node or an arrow to embed them there. A network file or an Excel workbook dropped on "
-                     "empty canvas is opened.")
+            self.say("Drop files on a node or an arrow. Networks and workbooks open on empty canvas.")
             return
         if target[0] == "node":
             self.go_to_node(target[1])
@@ -2650,7 +2680,7 @@ class MainWindow(QMainWindow):
 
     def snapshot(self):
         if not self.doc.path:
-            self.say("Save the network first; the dated copy goes next to it.")
+            self.say("Save the network first.")
             return
         base, ext = os.path.splitext(self.doc.path)
         path = f"{base} {time.strftime('%Y-%m-%d %H%M')}{ext}"
@@ -2854,7 +2884,7 @@ class MainWindow(QMainWindow):
     def open_log(self):
         path = os.path.join(app_data_dir(), "log.txt")
         if not os.path.exists(path) or os.path.getsize(path) == 0:
-            self.say("The log is empty: no problems have been recorded.")
+            self.say("No problems recorded.")
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
@@ -2889,24 +2919,20 @@ def run_demo(key: str, origin: MainWindow):
         # the window may be closed before the step is due
         QTimer.singleShot(ms, lambda: None if w._closing or w not in WINDOWS else fn())
     if key == "delivery":
-        later(lambda: w.say("A made-up example. Click a node, then one of its states, to say what you know; double-click a section to open it; "
-                            "click a node or an arrow to see what it holds."))
+        later(lambda: w.say("Made-up example. Double-click a state to say what you know."))
     elif key == "backward":
         d.set_evidence("late_delivery", "hard", "yes")
         later(lambda: (w.go_to_node("heavy_traffic"),
-                       w.say("Late delivery was observed (amber). Reasoning backward, Heavy traffic rose from 32% to 57%, and forward, "
-                             "Customer complaint rose from 7% to 33%. The gray ticks show the values before the finding.")))
+                       w.say("You set Late delivery (amber). Causes and effects both move: Heavy traffic 32% → 57%, Customer complaint 7% → 33%.")))
     elif key == "do":
         d.set_evidence("late_delivery", "do", "yes")
         later(lambda: (w.go_to_node("heavy_traffic"),
-                       w.say("Late delivery was set by intervention (violet). Heavy traffic stays at 32%, because forcing the value says "
-                             "nothing about its causes. Select Late delivery and click yes on the right instead: Heavy traffic rises to 57%.")))
+                       w.say("Late delivery set from outside (violet). Its causes stay put: Heavy traffic is still 32%.")))
     elif key == "strength":
         net.settings["show_strength"] = True
         d.commit("Show strength", "look")
         w._sync_toggles()
-        later(lambda: w.say("Arrow strength is on. The thick arrow into Refund requested is a strong link (71% with a damaged parcel "
-                            "against 4% without); the one from Distance is thinner (5% to 15%). Green arrows raise the child."))
+        later(lambda: w.say("Thick arrow = strong link. Green raises, red lowers."))
     elif key == "path":
         d.set_evidence("complaint", "hard", "yes")
 
@@ -2919,8 +2945,7 @@ def run_demo(key: str, origin: MainWindow):
             w.show_connection()
         later(go)
     elif key == "voi":
-        later(lambda: (w.show_panel(w.asknext), w.say("The panel below ranks what to find out next about Late delivery. "
-                                                       "Customer complaint would tell you most; Distance tells you nothing.")))
+        later(lambda: (w.show_panel(w.asknext), w.say("Best question on top: Customer complaint tells you most about Late delivery.")))
     elif key == "sensitivity":
         d.set_evidence("heavy_traffic", "hard", "yes")
         later(lambda: (w.show_panel(w.sens), w.sens.run()))
@@ -2932,24 +2957,19 @@ def run_demo(key: str, origin: MainWindow):
         d.set_evidence("heavy_traffic", "hard", "yes")
         w.a_bands.setChecked(True)
         later(lambda: (w.go_to_node("late_delivery"), w.show_panel(w.watch),
-                       w.say("Error bands are on. The baseline chance and the odds ratios of Late delivery carry 95% intervals, "
-                             "so its 12% is shown with a band from about 8% to 19%.")), 500)
+                       w.say("Late delivery is 12%, somewhere from about 8% to 19%.")), 500)
     elif key == "sources":
         later(lambda: (w.go_to_node("late_delivery"), w.inspector.show_tab("Sources"),
-                       w.say("The Sources tab of Late delivery: one study on the node, then the studies of each arrow that "
-                             "touches it. Every entry here is invented.")))
+                       w.say("Studies of the node, then of each arrow. All invented.")))
     elif key == "arrowinfo":
         later(lambda: (w.go_to_arc(("heavy_traffic", "late_delivery")), w.inspector.show_tab("Relationship"),
-                       w.say("The arrow Heavy traffic → Late delivery is selected. Its page on the right holds how the two relate, "
-                             "its three invented studies and what the model uses.")))
+                       w.say("The arrow holds its own studies. All invented.")))
     elif key == "regression":
         later(lambda: (w.go_to_node("complaint"), w.inspector.show_tab("Numbers"),
-                       w.say("Customer complaint is one equation, a logistic regression on Late delivery and Distance. "
-                             "Build a regression… edits it; the chart below shows what each parent does.")))
+                       w.say("One equation: Late delivery and Distance set Customer complaint.")))
     elif key in ("noisy", "effects", "test", "decision"):
         focus = {"noisy": "alarm", "effects": "failure", "test": "test", "decision": "outcome"}[key]
         later(lambda: (w.go_to_node(focus), w.inspector.show_tab("Numbers")))
     elif key == "sample":
-        later(lambda: w.say("A made-up web with three sections. Double-click a section to open it; click Home above the canvas to come back. "
-                            "Type 2 diabetes and the arrows into it carry example sources."))
+        later(lambda: w.say("Made-up web. Double-click a section to open it."))
     return w

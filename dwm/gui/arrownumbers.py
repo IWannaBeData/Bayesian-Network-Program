@@ -3,6 +3,8 @@ parent changes that. It opens after an arrow is drawn, from the arrow's page, fr
 nothing moved, and from "Use this number" on a study."""
 from __future__ import annotations
 
+import math
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QGridLayout, QLabel, QRadioButton,
                                QVBoxLayout)
@@ -13,7 +15,7 @@ from ..core import measures as M
 from ..core.model import CHANCE, ModelError
 from ..core.ranking import correction_state
 from . import theme as T
-from .charts import pct
+from .charts import EffectBars, pct
 from .document import settings
 from .widgets import HelpButton, NumberEdit, hint, reading, row, warn
 
@@ -48,24 +50,26 @@ class ArrowNumbersDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.setSpacing(8)
         if source is not None:
-            lay.addWidget(row(reading(f"Use {source.short()} from “{source.label()}” in the calculation."),
+            lay.addWidget(row(reading(f"{source.short()}   {source.label()}"),
                               HelpButton("usenumber"), spacing=4))
             bad = correction_state(source.corrections)
             if bad == "Retracted":
-                lay.addWidget(warn("This paper was RETRACTED. Its number should normally not be used."))
+                lay.addWidget(warn("RETRACTED: normally not used."))
             elif bad in ("Corrected", "Expression of concern"):
-                lay.addWidget(warn(f"Marked on this paper: {bad.lower()}. Check that the number still stands."))
-        else:
-            lay.addWidget(row(reading(f"How does {p.name} change {c.name}? Two numbers are enough. You can change them any "
-                                      "time by clicking the arrow."), HelpButton("arrownumbers"), spacing=4))
+                lay.addWidget(warn(f"{bad}: check that the number still stands."))
         g = QGridLayout()
         g.setHorizontalSpacing(8)
         g.setVerticalSpacing(7)
         out = state_text(c, self.yes)
         what = c.name if out.lower() in ("yes", "present", "true", "positive", "1") else f"{c.name} = {out}"
         self.what = what
-        without = f"when {p.name} is {state_text(p, self.absent)}"
-        self.base_label = QLabel(f"1.  How common is {what} {without}?")
+        without = f"{p.name}: {state_text(p, self.absent)}"
+        head = QLabel(what)
+        head.setProperty("role", "title")
+        head.setWordWrap(True)
+        lay.addWidget(row(head, HelpButton("arrownumbers"), None, spacing=4))
+        self.base_label = QLabel(without)
+        self.base_label.setToolTip(f"How common {what} is when {p.name} is {state_text(p, self.absent)}")
         self.base_label.setWordWrap(True)
         g.addWidget(self.base_label, 0, 0, 1, 2)
         self.base = NumberEdit(True, "e.g. 8%", 90)
@@ -75,12 +79,12 @@ class ArrowNumbersDialog(QDialog):
             self.base.setText(pct_text(now))
             self.base._shown = self.base.text()
         g.addWidget(self.base, 0, 2)
-        self.without = QRadioButton(f"only {without}")
-        self.overall = QRadioButton("in everybody")
+        self.without = QRadioButton(f"% of {without}")
+        self.overall = QRadioButton("% of population")
         self.overall.setToolTip("Studies often report how common something is in the whole population. The chance without "
                                 f"{p.name} is then worked out so that the whole still comes to this number.")
         self.without.setChecked(True)
-        self.scope = row(hint("This number counts"), self.without, self.overall, None, spacing=8)
+        self.scope = row(None, self.without, self.overall, spacing=12)
         self.prior = None               # the shares of the parent's states, worked out once when needed
         if self.others or p.kind != CHANCE:
             self.scope.hide()
@@ -90,7 +94,7 @@ class ArrowNumbersDialog(QDialog):
             self.kind.addItem(text, code)
         self.kind.setToolTip("What you know: the chance itself, or how many times higher it is.")
         self.kind.setCurrentIndex(1)
-        q = QLabel("2.  What changes it?" if len(self.levels) > 1 else f"2.  And when {p.name} is {state_text(p, self.levels[0])}?")
+        q = QLabel(p.name if len(self.levels) > 1 else f"{p.name}: {state_text(p, self.levels[0])}")
         g.addWidget(q, 2, 0)
         g.addWidget(self.kind, 2, 1)
         self.edits = {}                 # parent state index -> (value, low, high)
@@ -100,7 +104,7 @@ class ArrowNumbersDialog(QDialog):
             self.level = QComboBox()                # one study, one number: say which state it is about
             for i in self.levels:
                 self.level.addItem(state_text(p, i), i)
-            g.addWidget(QLabel("It is about"), 3, 0, Qt.AlignmentFlag.AlignRight)
+            g.addWidget(QLabel("for"), 3, 0, Qt.AlignmentFlag.AlignRight)
             g.addWidget(self.level, 3, 1)
             r = 2
         shown = [self.levels[0]] if source is not None else self.levels
@@ -112,20 +116,22 @@ class ArrowNumbersDialog(QDialog):
             self.edits[i] = [e, None, None]
             r += 1
         r = max(r, 4)
-        self.range_label = QLabel("     95% interval, if you have it")
+        self.range_label = QLabel("95% interval (optional)")
         self.range_label.setStyleSheet(f"color: {T.TEXT_2};")
         i = shown[0]
         self.edits[i][1], self.edits[i][2] = NumberEdit(False, "low", 62), NumberEdit(False, "high", 62)
         g.addWidget(self.range_label, r, 0)
-        self.range_box = row(self.edits[i][1], QLabel("to"), self.edits[i][2], spacing=5)
+        self.range_box = row(self.edits[i][1], QLabel("–"), self.edits[i][2], spacing=5)
         g.addWidget(self.range_box, r, 1, 1, 2, Qt.AlignmentFlag.AlignRight)
         self.single = len(shown) == 1
         g.setColumnStretch(0, 1)
         lay.addLayout(g)
         self.preview = reading("")
-        self.preview.setMinimumHeight(40)
+        self.preview.hide()                 # only for what is wrong; the answer itself is drawn
+        self.bars = EffectBars()
+        lay.addWidget(self.bars)
         lay.addWidget(self.preview)
-        self.ask = QCheckBox("Ask this whenever I draw an arrow")
+        self.ask = QCheckBox("Ask for every new arrow")
         self.ask.setChecked(asks_when_drawn())
         self.ask.toggled.connect(lambda on: settings().setValue(ASK_KEY, "1" if on else "0"))
         if not drawn:
@@ -135,7 +141,7 @@ class ArrowNumbersDialog(QDialog):
         self.ok = bb.button(QDialogButtonBox.StandardButton.Ok)
         self.ok.setProperty("primary", "true")
         self.ok.setDefault(True)
-        self.ok.setText("Use this number" if source is not None else "Use these numbers")
+        self.ok.setText("Use this number" if source is not None else "Use")
         bb.button(QDialogButtonBox.StandardButton.Cancel).setText("Not now" if drawn else "Cancel")
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
@@ -207,34 +213,39 @@ class ArrowNumbersDialog(QDialog):
         chance = kind == "chance"
         base, ok = self._read(self.base, True)
         if not ok:
-            return "The first number must be a chance, such as 8% or 0.08."
+            return "The first number is a chance: 8% or 0.08"
         got = {}
         for i, es in self.edits.items():
             vals = []
             for e in es:
                 v, ok = (None, True) if e is None or (chance and e is not es[0]) else self._read(e, chance)
                 if not ok:
-                    return "The second number must be a chance, such as 20% or 0.2." if chance else \
-                        "A ratio must be a number above zero, such as 2.5."
+                    return "The second number is a chance: 20% or 0.2" if chance else "A ratio is a number above zero: 2.5"
                 vals.append(v)
             if vals[0] is not None:
                 at = self.level.currentData() if self.level is not None else i
                 if (vals[1] is None) != (vals[2] is None):
-                    return "Give both ends of the interval, or neither."
+                    return "Give both ends of the interval"
                 if vals[1] is not None and not vals[1] <= vals[0] <= vals[2]:
-                    return "The interval must have the value inside it."
+                    return "The value must lie inside the interval"
                 got[p.states[at].name] = tuple(vals)
         if base is None or not got:
             return ""
         if not chance and not 0 < base < 1:
-            return "With a ratio, the first number must lie between 0% and 100%: a ratio of nothing is nothing."
+            return "With a ratio, the first number must be above 0% and below 100%"
         return kind, base, got, self.overall.isChecked() and not self.others
 
     def _refresh(self):
         a = self.answers()
+        p = self.doc.net.nodes[self.key[0]]
         if isinstance(a, str):
-            self.preview.setText(a)
-            self.ok.setEnabled(False)
+            base = self._read(self.base, True)[0]
+            half = [(f"{p.name}: {state_text(p, i)}", math.nan) for i in self.edits if self.level is None]
+            if not a and base is not None and half and not self.overall.isChecked():        # the first bar already stands
+                self._say("", half + [(f"{p.name}: {state_text(p, self.absent)}", base)])
+                self.ok.setEnabled(False)
+            else:
+                self._say(a, [])
             return
         kind, base, got, overall = a
         net = self.doc.net
@@ -244,20 +255,28 @@ class ArrowNumbersDialog(QDialog):
                 if self.prior is None:
                     self.prior = K.shares_of(net, self.key[0])
                 base = K.chance_without(net, self.key[0], got, kind, base, self.prior)
+            bars = []
             parts = [f"{pct(base)} when {p.name} is {state_text(p, self.absent)}"]
             for st, (v, _lo, _hi) in got.items():
                 x = v if kind == "chance" else M.apply_or(base, v) if kind == "odds" else base * v
                 if x > 1 + 1e-12:
-                    raise ModelError("That passes 100%. An odds ratio often fits better when something is this common, or "
-                                     "the first number is too high.")
+                    raise ModelError("That passes 100%. Try an odds ratio, or a lower first number.")
+                bars.append((f"{p.name}: {state_text(p, p.state_index(st))}", min(1.0, x)))
                 parts.append(f"{pct(min(1.0, x))} when it is {state_text(p, p.state_index(st))}")
         except ModelError as e:
-            self.preview.setText(str(e))
-            self.ok.setEnabled(False)
+            self._say(str(e), [])
             return
+        bars.append((f"{p.name}: {state_text(p, self.absent)}", base))
         extra = " (with none of its other causes present)" if self.others else ""
-        self.preview.setText(f"So {self.what} is {', '.join(parts)}{extra}.")
-        self.ok.setEnabled(True)
+        self._say(f"So {self.what} is {', '.join(parts)}{extra}.", bars)
+
+    def _say(self, text: str, bars: list):
+        """The answer as bars, or, without bars, what is still wrong in words."""
+        self.preview.setText(text)
+        self.preview.setVisible(bool(text) and not bars)
+        self.bars.set_rows(bars, text)
+        self.bars.setVisible(bool(bars))
+        self.ok.setEnabled(bool(bars))
 
     # ---- doing it
     def apply(self) -> bool:

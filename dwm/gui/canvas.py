@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QApplication, QFrame, QGraphicsItem, QGraphicsSce
 from ..core.model import CHANCE, DECISION, UTILITY, Arc, ModelError, Network, Node, Submodel, TextBox
 from . import theme as T
 from .charts import paint_pie, pct, num, plain
+from .motion import Changes, quiet_states
 from .trace import note
 from .document import CLIP_MIME, Document
 
@@ -25,15 +26,17 @@ HANDLE_R = 5.0
 _F_NAME = None
 _F_STATE = None
 _F_SMALL = None
+_F_MARK = None
 
 
 def _fonts():
-    global _F_NAME, _F_STATE, _F_SMALL
+    global _F_NAME, _F_STATE, _F_SMALL, _F_MARK
     if _F_NAME is None:
         _F_NAME = (T.font(9, True), QFontMetricsF(T.font(9, True)))
         _F_STATE = (T.font(8.25), QFontMetricsF(T.font(8.25)))
         _F_SMALL = (T.font(7.5), QFontMetricsF(T.font(7.5)))
-    return _F_NAME, _F_STATE, _F_SMALL
+        _F_MARK = (T.font(8, True), QFontMetricsF(T.font(8, True)))
+    return _F_NAME, _F_STATE, _F_SMALL, _F_MARK
 
 
 class Ctx:
@@ -47,6 +50,8 @@ class Ctx:
         self.renaming = ""            # key of the box whose name is being typed in place (its own title is not drawn)
         self.highlight_plain = False        # True: highlighted arrows keep their own look instead of the accent color
         self.items: dict = {}
+        self.changes = None                 # what the last edit did (motion.Changes, set by the scene)
+        self.link_target = None             # the box an arrow being drawn would end on
 
     @property
     def net(self) -> Network:
@@ -87,7 +92,7 @@ class BoxItem(QGraphicsItem):
         return QRectF(-s.width() / 2, -s.height() / 2, s.width(), s.height())
 
     def boundingRect(self) -> QRectF:
-        return self.box().adjusted(-9, -9, 9, 11)
+        return self.box().adjusted(-12, -13, 12, 13)
 
     def shape(self):
         path = QPainterPath()
@@ -157,6 +162,37 @@ class BoxItem(QGraphicsItem):
     def dimmed(self) -> bool:
         return False
 
+    def paint_ring(self, p, radius: float, lod: float = 1.0):
+        """The ring that shines for a moment on a box that changed, and the one that says "the arrow ends here"."""
+        if self.ctx.link_target is self:
+            p.setPen(QPen(T.qc(T.ACCENT, 70), 7))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(self.box().adjusted(-3, -3, 3, 3), radius + 3, radius + 3)
+        ch = self.ctx.changes
+        g = ch.glow(self.key())
+        if g <= 0.01:
+            return
+        c = ch.of(self.key())
+        color = T.ACCENT if c is None else T.UP if c.up else T.DOWN
+        k = min(4.0, 1.0 / max(lod, 0.05)) if lod < 1 else 1.0
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for w, a in ((9.0, 0.16), (5.5, 0.22), (2.2, 0.75)):
+            p.setPen(QPen(T.qc(color, int(255 * a * g)), w * k))
+            p.drawRoundedRect(self.box().adjusted(-1.5, -1.5, 1.5, 1.5), radius + 1.5, radius + 1.5)
+
+    def paint_mark(self, p, text: str, color: str, soft: str):
+        """A small tab on the top edge of the box."""
+        f, fm = _fonts()[3]
+        b = self.box()
+        w = fm.horizontalAdvance(text) + 12
+        r = QRectF(b.right() - w - 8, b.top() - 9, w, 16)
+        p.setPen(QPen(T.mix(color, soft, 0.35), 1))
+        p.setBrush(T.qc(soft))
+        p.drawRoundedRect(r, 8, 8)
+        p.setFont(f)
+        p.setPen(T.qc(color))
+        p.drawText(r, Qt.AlignmentFlag.AlignCenter, text)
+
 
 # ------------------------------------------------------------------ node
 
@@ -198,7 +234,7 @@ class NodeItem(BoxItem):
         n = self.ctx.net.nodes.get(self.nid)
         if n is None:
             return
-        (fn, fmn), (fs, fms), _ = _fonts()
+        (fn, fmn), (fs, fms), *_ = _fonts()
         mode = self.ctx.display_mode(n)
         if n.kind == UTILITY:
             mode = "name"
@@ -276,16 +312,16 @@ class NodeItem(BoxItem):
                 shares = doc.target_shares()
                 if shares is not None:
                     if shares.get("@target") == self.nid:
-                        fill = T.qc("#FBEBC8")
+                        fill = T.qc(T.EVIDENCE_SOFT)
                     else:
                         fill = T.heat(min(1.0, max(0.0, shares.get(self.nid, 0.0)) ** 0.5) * 0.5)
         if heat == "tag" and n.tags:
-            fill = T.mix(self.ctx.net.tag_color(n.tags[0]), "#FFFFFF", 0.74)
+            fill = T.mix(self.ctx.net.tag_color(n.tags[0]), T.PANEL, 0.74)
         if heat == "status":
-            fill = {"verified": T.qc("#E3F4EA"), "needs review": T.qc("#FBF0DE"), "draft": T.qc("#EEF0F3")}.get(
+            fill = {"verified": T.mix(T.GOOD, T.PANEL, 0.84), "needs review": T.qc(T.EVIDENCE_SOFT), "draft": T.qc(T.TRACK)}.get(
                 n.status, QColor(T.PANEL))
         if n.color:
-            fill = T.mix(n.color, "#FFFFFF", 0.82)
+            fill = T.mix(n.color, T.PANEL, 0.82)
         radius = 2.0 if n.kind == DECISION else self.radius
         # simplified drawing when zoomed far out
         if lod < 0.32:
@@ -296,7 +332,11 @@ class NodeItem(BoxItem):
             if header_bg:
                 col = T.qc(header_bg)
             p.setBrush(col)
+            moved = self.ctx.changes.of(self.nid)
+            if moved is not None and not kind:
+                p.setPen(QPen(T.qc(T.UP if moved.up else T.DOWN), 2.0 / max(lod, 0.05)))
             p.drawRoundedRect(b, radius, radius)
+            self.paint_ring(p, radius, lod)
             if lod > 0.13:
                 f = T.font(9 / max(lod, 0.2) * 0.36, True)
                 p.setFont(f)
@@ -307,10 +347,11 @@ class NodeItem(BoxItem):
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.drawRoundedRect(b.adjusted(-2, -2, 2, 2), radius + 2, radius + 2)
             return
-        (fn, fmn), (fs, fms), (fsm, fmsm) = _fonts()
+        (fn, fmn), (fs, fms), (fsm, fmsm), _ = _fonts()
+        self.paint_ring(p, radius, lod)
         # shadow + body
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(T.qc("#1E2329", 16))
+        p.setBrush(T.qc(T.SHADOW, 18))
         p.drawRoundedRect(b.translated(0, 1.6), radius, radius)
         path = QPainterPath()
         if n.kind == UTILITY:
@@ -407,12 +448,19 @@ class NodeItem(BoxItem):
                 p.drawPath(path)
             else:
                 p.drawRoundedRect(b.adjusted(-2.5, -2.5, 2.5, 2.5), radius + 2.5, radius + 2.5)
+        moved = self.ctx.changes.of(self.nid)
+        if moved is not None and not kind:          # (the node you set yourself shows that by its color)
+            text = moved.text()
+            if n.n > 2:
+                s = n.states[moved.state]
+                text += "  " + fsm_elide(s.label or s.name)
+            self.paint_mark(p, text, T.UP if moved.up else T.DOWN, T.UP_SOFT if moved.up else T.DOWN_SOFT)
         if dim:
             p.setOpacity(1.0)
         self.paint_handles(p)
 
     def _paint_bars(self, p, n, body, marg, ev, kind):
-        (fn, fmn), (fs, fms), (fsm, fmsm) = _fonts()
+        (fn, fmn), (fs, fms), (fsm, fmsm), _ = _fonts()
         doc = self.ctx.doc
         p.setFont(fs)
         label_w = min(body.width() * 0.42, max((fms.horizontalAdvance(s.label or s.name) for s in n.states[:self.rows]),
@@ -430,6 +478,10 @@ class NodeItem(BoxItem):
             vals = [v for v in eu.values() if not math.isnan(v)]
             if vals:
                 eu_lo, eu_hi = min(vals + [0.0]), max(vals + [0.0])
+        quiet = quiet_states(n)
+        changes = self.ctx.changes
+        if doc.stale and not kind:              # new answers are on their way: what is shown is from before
+            p.setOpacity(p.opacity() * 0.45)
         obs_i = None
         if ev and kind != "soft":
             try:
@@ -458,12 +510,13 @@ class NodeItem(BoxItem):
                 p.setPen(T.qc(T.GOOD if best else T.TEXT_2))
                 p.drawText(QRectF(br.right() + 3, ry, val_w - 5, ROW_H), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, num(val))
                 continue
-            if not math.isnan(v) and v > 0:
-                col = T.BAR
+            length = v if math.isnan(v) else changes.shown(self.nid, i, v)
+            if not math.isnan(v) and (v > 0 or length > 0.002):
+                col = T.BAR_CALM if i in quiet else T.BAR
                 if is_obs:
                     col = T.EVIDENCE if kind != "do" else T.INTERVENE
                 p.setBrush(T.qc(col))
-                p.drawRoundedRect(QRectF(br.left(), br.top(), max(1.5, br.width() * v), br.height()), 2, 2)
+                p.drawRoundedRect(QRectF(br.left(), br.top(), max(1.5, br.width() * length), br.height()), 2, 2)
             if base is not None and i < len(base) and not is_obs and abs(base[i] - v) > 0.004:
                 px = br.left() + br.width() * float(base[i])
                 p.setPen(QPen(T.qc(T.TEXT_2), 1.1))
@@ -485,7 +538,7 @@ class NodeItem(BoxItem):
                        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, f"+ {n.n - MAX_ROWS} more states")
 
     def _paint_compact(self, p, n, body, marg, kind):
-        (fn, fmn), (fs, fms), (fsm, fmsm) = _fonts()
+        (fn, fmn), (fs, fms), (fsm, fmsm), _ = _fonts()
         if marg is None or n.kind != CHANCE or np.isnan(marg[0]):
             return
         v = float(marg[0])
@@ -494,7 +547,7 @@ class NodeItem(BoxItem):
         p.setBrush(T.qc(T.TRACK))
         p.drawRoundedRect(r, 1.7, 1.7)
         p.setBrush(T.qc(T.EVIDENCE if kind in ("hard", "soft") else (T.INTERVENE if kind == "do" else T.BAR)))
-        p.drawRoundedRect(QRectF(r.left(), r.top(), max(1.5, r.width() * v), r.height()), 1.7, 1.7)
+        p.drawRoundedRect(QRectF(r.left(), r.top(), max(1.5, r.width() * self.ctx.changes.shown(self.nid, 0, v)), r.height()), 1.7, 1.7)
         p.setFont(fsm)
         p.setPen(T.qc(T.TEXT_2))
         se = self.ctx.doc.se(self.nid)
@@ -587,6 +640,11 @@ class NodeItem(BoxItem):
             self.setToolTip(tip)
 
 
+def fsm_elide(text: str) -> str:
+    """The name of a state, short enough for a mark."""
+    return _fonts()[3][1].elidedText(text, Qt.TextElideMode.ElideRight, 70)
+
+
 def _elide_lines(fm: QFontMetricsF, text: str, width: float, lines: int) -> str:
     """Wrap to at most `lines` lines, eliding the last one."""
     words = text.split()
@@ -646,18 +704,19 @@ class SubmodelItem(BoxItem):
         s = self.ctx.net.submodels.get(self.sid)
         if s is None:
             return
-        (fn, fmn), (fs, fms), _ = _fonts()
+        (fn, fmn), (fs, fms), *_ = _fonts()
         b = self.box()
         lod = option.levelOfDetailFromTransform(p.worldTransform())
-        col = s.color or "#5E6B7D"
+        col = s.color or T.SECTION
         p.setPen(QPen(T.qc(T.BORDER_STRONG), 1))
         if lod >= 0.32:
             for k in (2, 1):
-                p.setBrush(T.qc("#F1F3F6"))
+                p.setBrush(T.qc(T.STACK))
                 p.drawRoundedRect(b.translated(4.0 * k, -4.0 * k), 7, 7)
-        p.setBrush(T.mix(col, "#FFFFFF", 0.9))
+        p.setBrush(T.mix(col, T.PANEL, 0.88))
         p.setPen(QPen(T.qc(col), 1.1))
         p.drawRoundedRect(b, 7, 7)
+        self.paint_ring(p, 7, lod)
         if lod < 0.13:
             return
         nn, ns, ev = self.counts()
@@ -679,6 +738,9 @@ class SubmodelItem(BoxItem):
             p.drawRoundedRect(r, 8, 8)
             p.setPen(T.qc(T.EVIDENCE))
             p.drawText(r, Qt.AlignmentFlag.AlignCenter, t)
+        moved = self.ctx.changes.sections.get(self.sid) if not self.ctx.changes.hidden else None
+        if moved is not None and lod >= 0.32:
+            self.paint_mark(p, f"{moved[0]} changed", T.ACCENT_DARK, T.ACCENT_SOFT)
         if self.isSelected():
             p.setPen(QPen(T.qc(T.SELECT), 2.0))
             p.setBrush(Qt.BrushStyle.NoBrush)
@@ -740,17 +802,17 @@ class ArcItem(QGraphicsItem):
         """(width, color, pen style)."""
         a = self.arc
         ctx = self.ctx
-        width, color, pen = 1.4, T.qc("#7A8493"), Qt.PenStyle.SolidLine
+        width, color, pen = 1.4, T.qc(T.ARROW), Qt.PenStyle.SolidLine
         used = any(x.used for x in self.arcs_)
         if not used:
-            pen, color = Qt.PenStyle.DashLine, T.qc("#A3ABB8")
+            pen, color = Qt.PenStyle.DashLine, T.qc(T.ARROW_REF)
         if not self.aggregated and a.used:
             if ctx.setting("show_strength", False):
                 st, sign = ctx.doc.influences().get(a.key, (0.0, 0))
                 mx = max((v[0] for v in ctx.doc.influences().values()), default=1.0) or 1.0
                 width = 1.0 + 6.5 * (st / mx if ctx.setting("strength_normalize", True) else st)
                 if ctx.setting("strength_color", True):
-                    color = T.qc({1: T.GOOD, -1: T.BAD, 0: "#8B7BB8"}[sign]) if st > 1e-9 else T.qc("#B8BEC8")
+                    color = T.qc({1: T.GOOD, -1: T.BAD, 0: T.ARROW_MIXED}[sign]) if st > 1e-9 else T.qc(T.ARROW_NONE)
             if not a.sources and ctx.setting("dash_unsourced", False):
                 pen = Qt.PenStyle.DashLine
         if self.aggregated:
@@ -839,6 +901,11 @@ class ArcItem(QGraphicsItem):
         tip = self.p2
         back = QPointF(tip.x() - math.cos(ang) * ah * 0.8, tip.y() - math.sin(ang) * ah * 0.8)
         p.drawLine(self.p1, back)
+        spark = self.ctx.changes.pulse(self)
+        if spark is not None:
+            at, k = spark
+            p.setPen(QPen(T.qc(T.ACCENT, int(230 * k)), max(3.2, width + 1.4), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawLine(line.pointAt(max(0.0, at - 0.13)), line.pointAt(min(0.97, at + 0.13)))
         if lod > 0.18:
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(color)
@@ -918,7 +985,7 @@ class NoteItem(QGraphicsTextItem):
         self.setFlags(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable | QGraphicsItem.GraphicsItemFlag.ItemIsMovable
                       | QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges)
         self.setFont(T.font(9))
-        self.setDefaultTextColor(T.qc("#4A4334"))
+        self.setDefaultTextColor(T.qc(T.NOTE_TEXT))
         self.setPlainText(box.text or "Note")
         self.setTextWidth(max(120.0, box.w))
         self.setPos(box.x, box.y)
@@ -935,8 +1002,8 @@ class NoteItem(QGraphicsTextItem):
     def paint(self, p, option, widget=None):
         r = self.boundingRect()
         b = self.box
-        p.setPen(QPen(T.qc("#E4D9A8"), 1))
-        p.setBrush(T.qc(b.color if b and b.color else "#FFF8DC"))
+        p.setPen(QPen(T.qc(T.NOTE_LINE), 1))
+        p.setBrush(T.qc(b.color if b and b.color else T.NOTE))
         p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 5, 5)
         option.state &= ~QStyle.StateFlag.State_Selected
         super().paint(p, option, widget)
@@ -992,6 +1059,7 @@ class CanvasScene(QGraphicsScene):
         self._loading = False
         self._link_src = None
         self._link_line = None
+        self.changes = self.ctx.changes = Changes(self)
         self.setBackgroundBrush(T.qc(T.CANVAS))
         self.setItemIndexMethod(QGraphicsScene.ItemIndexMethod.BspTreeIndex)
         doc.nodeRenamed.connect(self._renamed)
@@ -1014,7 +1082,7 @@ class CanvasScene(QGraphicsScene):
         self._loading = True
         self.blockSignals(True)
         self.clear()
-        self._link_line = None
+        self._link_line = self._link_src = self.ctx.link_target = None
         net = self.ctx.net
         view = self.ctx.submodel
         if view and view not in net.submodels:
@@ -1069,6 +1137,7 @@ class CanvasScene(QGraphicsScene):
                     it.setSelected(True)
         self.blockSignals(False)
         self._loading = False
+        self.changes.rebuilt()
         self.update_scene_rect()
         self.selectionChanged.emit()
 
@@ -1125,20 +1194,33 @@ class CanvasScene(QGraphicsScene):
     # ---- linking
     def start_link(self, src: BoxItem, pos: QPointF):
         self._link_src = src
-        self._link_line = self.addLine(QLineF(src.pos(), pos), QPen(T.qc(T.ACCENT), 1.8, Qt.PenStyle.DashLine))
+        self._link_line = self.addLine(QLineF(src.pos(), pos), QPen(T.qc(T.ACCENT), 2.0, Qt.PenStyle.DashLine))
         self._link_line.setZValue(50)
 
     def mouseMoveEvent(self, ev):
         if self._link_src is not None and self._link_line is not None:
-            a = self._link_src.border_point(ev.scenePos())
-            self._link_line.setLine(QLineF(a, ev.scenePos()))
+            over = next((i for i in self.items(ev.scenePos()) if isinstance(i, NodeItem) and i is not self._link_src), None)
+            self._aim(over)
+            end = over.pos() if over is not None else ev.scenePos()       # over a node the line snaps to it
+            a = self._link_src.border_point(end)
+            self._link_line.setLine(QLineF(a, over.border_point(self._link_src.pos()) if over is not None else end))
+            self._link_line.setPen(QPen(T.qc(T.ACCENT), 2.0, Qt.PenStyle.SolidLine if over is not None else Qt.PenStyle.DashLine))
             ev.accept()
             return
         super().mouseMoveEvent(ev)
 
+    def _aim(self, item):
+        """Light up the node the arrow being drawn would end on."""
+        old, self.ctx.link_target = self.ctx.link_target, item
+        if old is not item:
+            for it in (old, item):
+                if it is not None:
+                    it.update()
+
     def mouseReleaseEvent(self, ev):
         if self._link_src is not None:
             src = self._link_src
+            self._aim(None)
             if self._link_line is not None:
                 self.removeItem(self._link_line)
             self._link_src = self._link_line = None
@@ -1420,18 +1502,76 @@ class CanvasView(QGraphicsView):
         if self.hint and not self.scene().ctx.items and not self.scene().ctx.net.textboxes:
             p.save()
             p.resetTransform()
-            vr = self.viewport().rect()
-            p.setPen(T.qc(T.TEXT_3))
-            p.setFont(T.font(11))
-            fm = p.fontMetrics()
-            lines = self.hint.split("\n")
-            w, h = max(fm.horizontalAdvance(t) for t in lines), fm.lineSpacing() + 9
-            x = max(12, (vr.width() - w) // 2)
-            y = (vr.height() - h * len(lines)) // 2
-            for t in lines:
-                p.drawText(x, y + fm.ascent(), fm.elidedText(t, Qt.TextElideMode.ElideRight, vr.width() - x - 8))
-                y += h
+            self._paint_start(p, QRectF(self.viewport().rect()))
             p.restore()
+
+    def _paint_start(self, p, vr):
+        """The empty canvas shows the three moves of this program instead of describing them."""
+        k = min(1.0, (vr.width() - 20) / 660)
+        if k < 0.35:
+            return
+        p.translate(vr.center().x(), vr.center().y())
+        p.scale(k, k)
+        (fn, _a), (fs, _b), *_ = _fonts()
+        both = Qt.AlignmentFlag.AlignCenter
+
+        def box(x, y, w=108.0, name="", bar=None, color=T.BAR, line=T.BORDER_STRONG, fill=T.PANEL):
+            r = QRectF(x - w / 2, y - 24, w, 48)
+            p.setPen(QPen(T.qc(line), 1.4))
+            p.setBrush(T.qc(fill))
+            p.drawRoundedRect(r, 8, 8)
+            p.setFont(fn)
+            p.setPen(T.qc(T.TEXT))
+            p.drawText(QRectF(r.left() + 10, r.top() + 5, w - 20, 18), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, name)
+            if bar is not None:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(T.qc(T.TRACK))
+                p.drawRoundedRect(QRectF(r.left() + 10, r.bottom() - 17, w - 20, 7), 2, 2)
+                p.setBrush(T.qc(color))
+                p.drawRoundedRect(QRectF(r.left() + 10, r.bottom() - 17, (w - 20) * bar, 7), 2, 2)
+            return r
+
+        def hand(x, y):
+            p.setPen(QPen(T.qc(T.PANEL), 1.4))
+            p.setBrush(T.qc(T.TEXT))
+            p.drawPolygon(QPolygonF([QPointF(x + dx, y + dy) for dx, dy in ((0, 0), (0, 17), (4.2, 13), (7, 19.5), (10, 18), (7.2, 11.8), (12.5, 11.8))]))
+
+        def arrow(x1, x2, y, pen=Qt.PenStyle.SolidLine):
+            p.setPen(QPen(T.qc(T.ACCENT), 2, pen, Qt.PenCapStyle.RoundCap))
+            p.drawLine(QPointF(x1, y), QPointF(x2 - 8, y))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(T.qc(T.ACCENT))
+            p.drawPolygon(QPolygonF([QPointF(x2, y), QPointF(x2 - 9, y - 4.5), QPointF(x2 - 9, y + 4.5)]))
+
+        # 1: a double click makes a node
+        for rad, alpha in ((17, 40), (10, 90)):
+            p.setPen(QPen(T.qc(T.ACCENT, alpha), 2))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(QPointF(-220, 2), rad, rad)
+        hand(-220, 2)
+        # 2: drag from the edge of one to another
+        a_ = box(-54, 0, 74, "Rain", 0.3)
+        b_ = box(54, 0, 74, "Late", 0.5)
+        arrow(a_.right() + 2, b_.left() - 1, 0)
+        p.setPen(QPen(T.qc(T.PANEL), 1.4))
+        p.setBrush(T.qc(T.ACCENT))
+        p.drawEllipse(QPointF(a_.right(), 0), 4.5, 4.5)
+        # 3: click what you know, the rest follows
+        c_ = box(182, 0, 74, "Rain", 1.0, T.EVIDENCE, T.EVIDENCE, T.EVIDENCE_SOFT)
+        d_ = box(288, 0, 74, "Late", 0.78)
+        arrow(c_.right() + 2, d_.left() - 1, 0)
+        r = QRectF(d_.right() - 36, d_.top() - 8, 30, 16)
+        p.setPen(QPen(T.mix(T.UP, T.UP_SOFT, 0.35), 1))
+        p.setBrush(T.qc(T.UP_SOFT))
+        p.drawRoundedRect(r, 8, 8)
+        p.setPen(T.qc(T.UP))
+        p.setFont(_fonts()[3][0])
+        p.drawText(r, both, "▲")
+        hand(178, 14)
+        p.setFont(T.font(10))
+        p.setPen(T.qc(T.TEXT_2))
+        for x, text in zip((-220, 0, 235), self.hint.split("\n")):
+            p.drawText(QRectF(x - 100, 44, 200, 22), both, text)
 
     # ---- drag and drop
     def dragEnterEvent(self, ev):
@@ -1477,6 +1617,10 @@ class CanvasView(QGraphicsView):
         r = r.adjusted(-30, -30, 30, 30)
         sel = sc.selectedItems()
         sc.blockSignals(True)
+        look = T.tokens() if T.dark() else None     # a picture is for a white page, whatever the theme
+        if look is not None:
+            T.use(T.THEMES["lagoon"][1])
+        sc.changes.hidden = True
         for i in sel:
             i.setSelected(False)
         ext = os.path.splitext(path)[1].lower()
@@ -1515,6 +1659,9 @@ class CanvasView(QGraphicsView):
                 p.end()
                 img.save(path)
         finally:
+            sc.changes.hidden = False
+            if look is not None:
+                T.use(look)
             for i in sel:
                 i.setSelected(True)
             sc.blockSignals(False)

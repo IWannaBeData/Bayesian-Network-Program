@@ -40,7 +40,7 @@ class OutlinePanel(QWidget):
         lay.setContentsMargins(8, 8, 8, 8)
         lay.setSpacing(6)
         self.filter = QLineEdit()
-        self.filter.setPlaceholderText("Filter by name, tag or status")
+        self.filter.setPlaceholderText("Filter")
         self.filter.setClearButtonEnabled(True)
         self.filter.textChanged.connect(lambda _t: self.rebuild())
         lay.addWidget(self.filter)
@@ -271,13 +271,13 @@ class LibraryPanel(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(8, 8, 8, 8)
         lay.setSpacing(6)
-        lay.addWidget(row(hint("Nodes you saved for reuse, with their numbers and sources."), HelpButton("nodelib"), spacing=2))
+        lay.addWidget(row(hint("Saved for reuse"), HelpButton("nodelib"), spacing=2))
         self.list = _DragList(self)
         self.list.itemDoubleClicked.connect(lambda it: self.insert_requested.emit(self.entries[self.list.row(it)]["payload"]))
         self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._menu)
         lay.addWidget(self.list, 1)
-        lay.addWidget(hint("Double-click or drag onto the canvas to insert. To add one, right-click nodes on the canvas and choose Save to library."))
+        lay.addWidget(hint("Drag onto the canvas"))
         self.entries = []
         self.load()
 
@@ -424,7 +424,7 @@ class MiniMap(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(QPen(QColor(T.BORDER_STRONG), 1))
-        p.setBrush(QColor(255, 255, 255, 235))
+        p.setBrush(T.qc(T.PANEL, 235))
         p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6)
         items, vis, s, ox, oy = self._map()
         net = self.view.scene().ctx.net
@@ -433,7 +433,7 @@ class MiniMap(QWidget):
             r = it.sceneBoundingRect()
             rr = QRectF(r.left() * s + ox, r.top() * s + oy, max(2.0, r.width() * s), max(1.5, r.height() * s))
             nid = getattr(it, "nid", None)
-            col = QColor("#B9C2CF")
+            col = QColor(T.BAR_CALM)
             if nid is not None:
                 e = net.evidence.get(nid)
                 if e:
@@ -441,12 +441,12 @@ class MiniMap(QWidget):
                 elif net.nodes[nid].target:
                     col = QColor(T.ACCENT)
             else:
-                col = QColor("#8FA0B8")
+                col = QColor(T.SECTION)
             if it.isSelected():
                 col = QColor(T.ACCENT_DARK)
             p.setBrush(col)
             p.drawRect(rr)
-        p.setBrush(QColor(43, 102, 217, 28))
+        p.setBrush(T.qc(T.ACCENT, 28))
         p.setPen(QPen(QColor(T.ACCENT), 1.2))
         p.drawRect(QRectF(vis.left() * s + ox, vis.top() * s + oy, vis.width() * s, vis.height() * s))
 
@@ -485,7 +485,7 @@ class TwoLineDelegate(QStyledItemDelegate):
             p.drawRoundedRect(r, 5, 5)
         elif opt.state & QStyle.StateFlag.State_MouseOver:
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor("#F1F3F6"))
+            p.setBrush(QColor(T.ROW_HOVER))
             p.drawRoundedRect(r, 5, 5)
         x = r.left() + 9
         icon = idx.data(Qt.ItemDataRole.DecorationRole)
@@ -745,15 +745,10 @@ class Welcome(QDialog):
         full = QLabel(FULL_NAME)
         full.setProperty("role", "hint")
         left.addWidget(full)
-        s = QLabel("Draw how things influence each other, put numbers and sources behind every link, and ask questions in both directions.")
-        s.setWordWrap(True)
-        s.setProperty("role", "hint")
-        s.setMaximumWidth(300)
-        left.addWidget(s)
         left.addSpacing(10)
         b1 = button("New network", lambda: self._pick(("new", None)), primary=True)
         b2 = button("Open a file…", lambda: self._pick(("open", None)))
-        b3 = button("Three-minute tour", lambda: self._pick(("tour", None)))
+        b3 = button("Tour", lambda: self._pick(("tour", None)))
         for b in (b1, b2, b3):
             b.setMinimumHeight(32)
             left.addWidget(b)

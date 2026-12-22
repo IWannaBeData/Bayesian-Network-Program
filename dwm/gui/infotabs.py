@@ -571,7 +571,7 @@ class SourceDialog(QDialog):
         fo.add(self.quote)
         self.long_quote = QPlainTextEdit(s0.long_quote)
         self.long_quote.setFixedHeight(52)
-        self.long_quote.setPlaceholderText("Longer quote: the passage around it, if you want to keep it")
+        self.long_quote.setPlaceholderText("Longer quote")
         self.long_quote.setTabChangesFocus(True)
         fo.add(self.long_quote)
         self.notes = QPlainTextEdit(s0.notes)
@@ -855,7 +855,7 @@ class SourceCard(Card):
         if state in ("Retracted", "Expression of concern", "Corrected"):
             c = T.BAD if state == "Retracted" else T.WARN
             mark = QLabel("RETRACTED" if state == "Retracted" else "Concern" if state == "Expression of concern" else state)
-            mark.setStyleSheet(f"background: {c}; color: white; border-radius: 8px; padding: 1px 8px; font-weight: 600;")
+            mark.setStyleSheet(f"background: {c}; color: {T.ON_ACCENT}; border-radius: 8px; padding: 1px 8px; font-weight: 600;")
             mark.setToolTip(src.corrections + (f"\n{src.correction_note}" if src.correction_note else ""))
             top.addWidget(mark)
         if src.used:
@@ -950,7 +950,7 @@ class SourceCard(Card):
             # A tick beside a number looks as if it put the number to work. The button does put it to work.
             use = button("Use this number", lambda: tab.use_number(self.uid, self.key),
                          tip="Put this number into the calculation, and mark this study as the one used")
-            self.lay.addWidget(row(use, hint("Marked as used, but the arrow has no effect in the numbers yet.")
+            self.lay.addWidget(row(use, hint("No effect in the numbers yet")
                                    if src.used else None, spacing=8))
         if can and not src.used:
             used.hide()                 # (never "show" here: it has no parent yet and would be a window for an instant)
@@ -1071,9 +1071,7 @@ class SourcesTab(QWidget):
             pick.activated.connect(lambda _i, p=pick: self._show_type(p.currentData()))
             self.cards.addWidget(row(QLabel("Show"), pick, None))
         if not own.sources and not any(a.sources for _k, a, _t in arrows):
-            self.cards.addWidget(hint("No sources yet. Add what this is based on: the citation, the measure exactly as "
-                                      "reported, where it is written, a quote, and pictures or files (a screenshot of the "
-                                      "table, the PDF). Sources travel with the file."))
+            self.cards.addWidget(hint("No sources yet"))
         if self.total() > self.OPEN_UP_TO:
             self.cards.addWidget(row(None, link("Open all", lambda: self.set_all_open(True), "Show the details of every source"),
                                      link("Close all", lambda: self.set_all_open(False), "Show every source as one line"),
@@ -1612,8 +1610,7 @@ class FiguresTab(QWidget):
         self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._menu)
         lay.addWidget(self.list, 1)
-        self.empty = hint("Nothing embedded yet. Paste a screenshot of the figure or table a number came from, or add the PDF. "
-                          "Files are stored inside the network file.")
+        self.empty = hint("Paste a screenshot, or drop a file here")
         lay.addWidget(self.empty)
         self.build()
 
