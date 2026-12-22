@@ -52,6 +52,7 @@ Fixed
 - No arrow runs through the label of another one: a label without a free spot shows when its arrow is pointed at.
 - Fields show small numbers with three figures: 0.00537, no longer 0.0054.
 - A right-click on a node while its name, or another one, was being typed could fail.
+- Resizing the window no longer closes the name box.
 
 ## 1.3.0 (22 December 2026)
 

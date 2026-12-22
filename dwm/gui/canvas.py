@@ -1528,6 +1528,7 @@ class CanvasView(QGraphicsView):
         self.hint = ""
         self.show_grid = True
         self._strip = 0
+        self.resizing = False           # the scroll bars move by themselves then, not because someone scrolls
         self.legend = S.Legend(self)
 
     def strip(self) -> int:
@@ -1537,7 +1538,11 @@ class CanvasView(QGraphicsView):
     def set_strip(self, height: int):
         if height != self._strip:
             self._strip = height
-            self.setViewportMargins(0, 0, 0, height)
+            before, self.resizing = self.resizing, True
+            try:
+                self.setViewportMargins(0, 0, 0, height)
+            finally:
+                self.resizing = before
 
     def tall(self) -> int:
         """The height of the drawing area together with the band under it."""
@@ -1575,7 +1580,11 @@ class CanvasView(QGraphicsView):
         self.zoom_changed.emit(self.zoom())
 
     def resizeEvent(self, ev):
-        super().resizeEvent(ev)
+        before, self.resizing = self.resizing, True
+        try:
+            super().resizeEvent(ev)
+        finally:
+            self.resizing = before
         self.legend.refresh()
         self.resized.emit()
 

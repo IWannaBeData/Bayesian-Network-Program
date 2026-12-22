@@ -438,8 +438,8 @@ class MainWindow(QMainWindow):
         self.view.zoom_changed.connect(lambda z: self.zoom_label.setText(f"{round(z * 100)}%"))
         # a name being typed in place belongs to one spot on screen: keep what was typed when the view moves
         self.view.zoom_changed.connect(lambda _z: self._commit_rename())
-        self.view.horizontalScrollBar().valueChanged.connect(lambda _v: self._commit_rename())
-        self.view.verticalScrollBar().valueChanged.connect(lambda _v: self._commit_rename())
+        self.view.horizontalScrollBar().valueChanged.connect(self._scrolled)
+        self.view.verticalScrollBar().valueChanged.connect(self._scrolled)
         self.outline.node_chosen.connect(self.go_to_node)
         self.outline.submodel_chosen.connect(self.enter_submodel)
         self.outline.node_menu.connect(self.node_menu)
@@ -1725,6 +1725,12 @@ class MainWindow(QMainWindow):
     def _pressed_on_canvas(self, key: str):
         """A press anywhere but on the box being renamed closes its name box (what was typed is kept)."""
         if self._rename_edit is not None and key != self.scene.ctx.renaming:
+            self._commit_rename()
+
+    def _scrolled(self, _value):
+        if self.view.resizing:              # only the drawing area changed its size: the name box moves with its box
+            self._place_rename()
+        else:
             self._commit_rename()
 
     def _commit_rename(self):
