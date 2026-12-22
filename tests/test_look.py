@@ -315,3 +315,26 @@ def test_the_whole_network_fits_above_the_key(win):
     assert win.view.legend.isVisibleTo(win.view)
     for it in win.scene.ctx.items.values():
         assert win.view.mapFromScene(it.sceneBoundingRect()).boundingRect().bottom() <= top
+
+
+def test_on_a_low_canvas_the_key_and_the_map_make_room_until_asked_for(win):
+    object.__setattr__(win.doc.net.nodes["smoker"], "evidence_type", "Behavior")
+    key = win.view.legend
+    win.view.set_zoom(2.0)                  # part of the network is out of sight: a case for the map
+    QTest.qWait(200)
+    key.refresh()
+    assert key.open and not win.minimap.isHidden()
+    win.resize(1500, 900)
+    win.dock_bottom.show()
+    win.resizeDocks([win.dock_bottom], [420], __import__("PySide6.QtCore", fromlist=["Qt"]).Qt.Orientation.Vertical)
+    QTest.qWait(150)
+    assert win.view.viewport().height() < 500
+    key.refresh()
+    assert not key.open and key.height() == 24 and win.minimap.isHidden()
+    key.mousePressEvent(None)
+    win._toggle_minimap(True)
+    assert key.open and not win.minimap.isHidden()
+    win.dock_bottom.hide()
+    QTest.qWait(150)
+    key.refresh()
+    assert key.open

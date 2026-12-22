@@ -1504,6 +1504,7 @@ class MainWindow(QMainWindow):
         settings().setValue("snap", on)
 
     def _toggle_minimap(self, on):
+        self.minimap.asked = bool(on)
         self.minimap.set_enabled(on)
         settings().setValue("minimap", on)
         self.minimap.place()

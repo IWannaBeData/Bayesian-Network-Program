@@ -15,6 +15,7 @@ from ..core import find as FD
 from ..core.model import CHANCE, DECISION, UTILITY
 from .. import APP_NAME, FULL_NAME
 from . import theme as T
+from .signs import LOW
 from .document import CLIP_MIME, app_data_dir
 from .knowledge import outside
 from .widgets import HelpButton, natural_key, ask_text, button, hint, row
@@ -365,6 +366,7 @@ class MiniMap(QWidget):
         self._timer.setInterval(60)
         self._timer.timeout.connect(self._tick)
         self.enabled = True
+        self.asked = False              # switched on by hand: then it also shows on a low canvas
         # bound methods, not lambdas: Qt drops these connections by itself when the map is destroyed with its window
         view.horizontalScrollBar().valueChanged.connect(self._kick)
         view.verticalScrollBar().valueChanged.connect(self._kick)
@@ -384,7 +386,8 @@ class MiniMap(QWidget):
     def _tick(self):
         """The map only earns its space when part of the network is out of sight."""
         vp = self.view.viewport().size()
-        room = vp.width() >= 2.5 * self.width() and vp.height() >= 2 * self.height()   # never cover a small canvas
+        room = vp.width() >= 2.5 * self.width() and vp.height() >= 2 * self.height() and \
+            (self.asked or vp.height() >= LOW)          # never cover a small canvas
         want = self.enabled and room and self._something_hidden()
         if want != self.isVisibleTo(self.view):
             self.setVisible(want)
