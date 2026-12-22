@@ -7,6 +7,7 @@ import pytest
 from PySide6.QtWidgets import QApplication
 
 from dwm import io as IO
+from dwm.io.tabular import xlsx_first_row
 from dwm.core import layout as LY
 from dwm.core import medical as MD
 from dwm.core.model import Network, Source, slugify as slug
@@ -77,15 +78,13 @@ def test_a_file_says_or_shows_whether_it_is_medical():
 
 @pytest.mark.parametrize("on", [True, False])
 def test_the_switch_of_an_export_decides_about_the_column(tmp_path, on):
-    import openpyxl
     net = small()
     chosen = next(n for n in net.nodes.values() if n.name == "Thirst")
     chosen.diagnostic_type = MD.HISTORY
     net.settings["medical"] = on
     path = str(tmp_path / "n.xlsx")
     IO.save(net, path)
-    ws = openpyxl.load_workbook(path)["Nodes"]
-    head = [c.value for c in ws[1]]
+    head = xlsx_first_row(path, "Nodes")
     assert ("Diagnostic type" in head) == on
     assert "Evidence type" in head
     back = IO.load(path)
