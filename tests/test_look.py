@@ -33,6 +33,7 @@ def win(gui):
     w = MainWindow()
     w.resize(1400, 900)
     w.show()
+    w.dock_bottom.hide()        # another test may have left it open, and that is remembered
     w.open_example("asia")
     QTest.qWait(80)
     errors = []
@@ -342,14 +343,6 @@ def test_on_a_low_canvas_the_key_and_the_map_make_room_until_asked_for(win):
     assert key.open
 
 
-def test_a_line_through_a_label_is_found():
-    from PySide6.QtCore import QPointF as P, QRectF
-    from dwm.gui.canvas import _crosses
-    r = QRectF(0, 0, 10, 4)
-    assert _crosses(r, P(-5, -5), P(15, 9)) and _crosses(r, P(5, -9), P(5, 9)) and _crosses(r, P(1, 1), P(2, 2))
-    assert not _crosses(r, P(-5, 5), P(15, 5)) and not _crosses(r, P(-5, 2), P(-1, 2)) and not _crosses(r, P(12, -9), P(12, 9))
-
-
 def test_the_map_opens_from_its_button_where_it_hides_least(win):
     view, m = win.view, win.minimap
     view.set_zoom(2.0)
@@ -383,3 +376,57 @@ def test_selecting_does_not_change_the_size_of_the_drawing_area(win):
     win.go_to_node("smoker")
     QTest.qWait(250)
     assert win.view.legend.isVisibleTo(win.view) and win.view.viewport().size() == before
+
+
+def _through(win):
+    """Arrows that run through the shown label of another arrow (worked out by Qt, not by the program)."""
+    from PySide6.QtCore import QLineF
+    from dwm.gui.canvas import ArcItem
+    arcs = [i for i in win.scene.items() if isinstance(i, ArcItem)]
+    found = []
+    for a in arcs:
+        r = a._label_rect
+        if a._crowded or r.isNull():
+            continue
+        sides = [QLineF(r.topLeft(), r.topRight()), QLineF(r.topRight(), r.bottomRight()),
+                 QLineF(r.bottomRight(), r.bottomLeft()), QLineF(r.bottomLeft(), r.topLeft())]
+        for b in arcs:
+            line = QLineF(b.p1, b.p2)
+            if b is not a and (r.contains(b.p1) or any(line.intersects(x)[0] == QLineF.IntersectionType.BoundedIntersection for x in sides)):
+                found.append((a.label(), b.arc.key))
+    return [a for a in arcs if not a._crowded and a.label()], found
+
+
+def test_no_arrow_runs_through_the_label_of_another(win):
+    from dwm.core.model import Network
+    net = Network("Fan")
+    hub = net.add_node("hub", x=0, y=0)
+    for k in range(12):
+        n = net.add_node(f"leaf_{k}", x=260 + 220 * (k % 2), y=-440 + 75 * k)
+        net.add_arc(hub.id, n.id).label = f"OR {k}.54"
+    win.doc.net = net
+    win.scene.rebuild()
+    shown, found = _through(win)
+    assert len(shown) >= 8 and not found
+    win.scene.node_item(hub.id).setPos(-60, 200)            # a moved box: the labels settle again a moment later
+    QTest.qWait(300)
+    shown, found = _through(win)
+    assert len(shown) >= 8 and not found
+
+
+def test_an_arrow_that_is_picked_shows_its_label_over_the_others(win):
+    from dwm.gui.canvas import ArcItem
+    a = next(i for i in win.scene.items() if isinstance(i, ArcItem))
+    a.setSelected(True)
+    assert a.zValue() == 6
+    a.setSelected(False)
+    assert a.zValue() == 5
+
+
+def test_a_field_shows_small_numbers_with_three_figures(gui):
+    from dwm.gui.widgets import NumberEdit
+    e = NumberEdit(True, width=64)
+    for v, text in ((0.0053689, "0.00537"), (0.000123456, "0.000123"), (0.0123456, "0.0123"), (0.5, "0.5"), (0, "0"), (None, "")):
+        e.set_value(v)
+        assert e.text() == text and e.value() == v
+        assert e.fontMetrics().horizontalAdvance(text) + 8 < e.width()

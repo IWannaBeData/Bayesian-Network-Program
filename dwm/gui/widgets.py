@@ -1,6 +1,7 @@
 """Small shared widgets: help buttons, headings, tag chips, color swatches, number fields."""
 from __future__ import annotations
 
+import math
 import re
 
 from PySide6.QtCore import QObject, QPoint, QRect, QSize, Qt, Signal
@@ -470,6 +471,7 @@ class NumberEdit(QLineEdit):
         super().__init__(parent)
         self.probability = probability
         self._value = None
+        self._width = width
         self.setPlaceholderText(placeholder)
         if width:
             self.setFixedWidth(width)
@@ -481,9 +483,13 @@ class NumberEdit(QLineEdit):
 
     def set_value(self, v, digits: int = 4):
         self._value = None if v is None else float(v)
+        if v is not None and 0 < abs(float(v)) < 0.01:      # a small number keeps three figures: 0.00537, not 0.0054
+            digits = max(digits, 2 - math.floor(math.log10(abs(float(v)))))
         self.blockSignals(True)
         self.setText("" if v is None else fmt(v, digits))
         self.blockSignals(False)
+        if self._width:
+            self.setFixedWidth(max(self._width, self.fontMetrics().horizontalAdvance(self.text()) + 18))
         self._shown = self.text()
         self._mark(False)
 

@@ -50,6 +50,7 @@ Fixed
 - The key lies under the network, no longer over it. The overview map opens from the Map button beside the key, in the
   corner where it hides the fewest nodes.
 - No arrow runs through the label of another one: a label without a free spot shows when its arrow is pointed at.
+- Fields show small numbers with three figures: 0.00537, no longer 0.0054.
 
 ## 1.3.0 (22 December 2026)
 

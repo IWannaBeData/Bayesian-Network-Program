@@ -42,17 +42,52 @@ def _fonts():
     return _F_NAME, _F_STATE, _F_SMALL, _F_MARK
 
 
-def _crosses(r: QRectF, a: QPointF, b: QPointF) -> bool:
-    """Does the line from a to b run through r?"""
-    t0, t1 = 0.0, 1.0
-    for start, step, lo, hi in ((a.x(), b.x() - a.x(), r.left(), r.right()), (a.y(), b.y() - a.y(), r.top(), r.bottom())):
-        if abs(step) < 1e-9:
-            if not lo <= start <= hi:
-                return False
-            continue
-        u, v = sorted(((lo - start) / step, (hi - start) / step))
-        t0, t1 = max(t0, u), min(t1, v)
+def _hits(rects: np.ndarray, lines: np.ndarray) -> np.ndarray:
+    """Which rectangles (left, top, right, bottom) does each line (x1, y1, x2, y2) run through? rects x lines."""
+    t0, t1 = np.zeros((len(rects), len(lines))), np.ones((len(rects), len(lines)))
+    for k in (0, 1):
+        lo, hi, start = rects[:, k, None], rects[:, k + 2, None], lines[None, :, k]
+        step = lines[None, :, k + 2] - start
+        step = np.where(np.abs(step) < 1e-9, 1e-9, step)
+        u, v = (lo - start) / step, (hi - start) / step
+        t0, t1 = np.maximum(t0, np.minimum(u, v)), np.minimum(t1, np.maximum(u, v))
     return t0 <= t1
+
+
+def _overlap(rects: np.ndarray, others: np.ndarray) -> np.ndarray:
+    """Does each rectangle share ground with any of the others?"""
+    a, b = rects[:, None, :], others[None, :, :]
+    return ((a[..., 0] < b[..., 2]) & (a[..., 2] > b[..., 0]) & (a[..., 1] < b[..., 3]) & (a[..., 3] > b[..., 1])).any(axis=1)
+
+
+def place_labels(arrows: list, boxes: list):
+    """Give every arrow label a spot along its own arrow, as near the middle as it can be, where it covers no box and
+    no other label and no other arrow runs through it. A label with no such spot shows only when its arrow is pointed
+    at or selected."""
+    arrows = [a for a in arrows if QLineF(a.p1, a.p2).length() >= 4]
+    lines = np.array([(a.p1.x(), a.p1.y(), a.p2.x(), a.p2.y()) for a in arrows], dtype=float).reshape(-1, 4)
+    # the 9 px around a box are its margin; above it a change mark may stand
+    solid = np.array([(r.left(), r.top(), r.right(), r.bottom())
+                      for r in (it.sceneBoundingRect().adjusted(9, 0, -9, -9) for it in boxes)], dtype=float).reshape(-1, 4)
+    spots = np.array(sorted(np.linspace(0.08, 0.92, 57), key=lambda t: (round(abs(t - 0.5), 6), t)))
+    waiting = []
+    for k, a in enumerate(arrows):
+        if a._label_rect.isNull():
+            continue
+        x, y = lines[k, 0] + (lines[k, 2] - lines[k, 0]) * spots, lines[k, 1] + (lines[k, 3] - lines[k, 1]) * spots
+        w, h = a._label_rect.width() / 2 + 2, a._label_rect.height() / 2 + 2        # a little air around the label
+        rects = np.stack([x - w, y - h, x + w, y + h], axis=1)
+        tip = np.array([[lines[k, 2] - 7, lines[k, 3] - 7, lines[k, 2] + 7, lines[k, 3] + 7]])
+        clear = ~_overlap(rects, solid) & ~_overlap(rects, tip)
+        ok = clear & ~_hits(rects, np.delete(lines, k, axis=0)).any(axis=1)
+        waiting.append((int(ok.sum()), k, a, rects, ok, clear))
+    taken = np.empty((0, 4))
+    for _n, _k, a, rects, ok, clear in sorted(waiting, key=lambda v: v[:2]):       # the ones with the least choice come first
+        good = np.flatnonzero(ok & ~_overlap(rects, taken))
+        near = good if len(good) else np.flatnonzero(clear)      # while it is pointed at it lies over the other arrows
+        a.put_label(spots[near[0]] if len(near) else 0.5, crowded=not len(good))
+        if len(good):
+            taken = np.vstack([taken, rects[good[0]]])
 
 
 class Ctx:
@@ -892,6 +927,8 @@ class ArcItem(QGraphicsItem):
         self._shape = QPainterPath()
         self._label_rect = QRectF()
         self._crowded = False           # no free spot for the label
+        self._label_at = 0.5
+        self._line_shape = QPainterPath()
         self._drawn = None
         src.arcs.append(self)
         dst.arcs.append(self)
@@ -962,31 +999,28 @@ class ArcItem(QGraphicsItem):
         k = len(self.arc.sources)
         return " ".join(t for t in (words, f"({k})" if words else f"{k} studies") if t) if k > 1 else words
 
-    def _place_label(self, w: float) -> QRectF:
-        """The first spot along the arrow where the label covers no other box and no other label. In a very large
-        network, and where every spot is taken, it stays in the middle; a crowded one shows only when asked for."""
-        def at(t):
-            m = self.p1 + (self.p2 - self.p1) * t
-            return QRectF(m.x() - w / 2, m.y() - 8, w, 16)
-        self._crowded = False
-        boxes = self.ctx.items
-        if len(boxes) > 150:
-            return at(0.5)
-        taken = [it.sceneBoundingRect().adjusted(9, 0, -9, -9) for it in boxes.values()]     # a mark may stand on top
-        lines = []
-        seen = {id(self)}
-        for it in boxes.values():
-            for a in it.arcs:
-                if id(a) not in seen:
-                    lines.append((a.p1, a.p2))
-                    if not a._label_rect.isNull() and not a._crowded:
-                        taken.append(a._label_rect)
-                seen.add(id(a))
-        free = [r for r in map(at, (0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.18, 0.82)) if not any(r.intersects(x) for x in taken)]
-        if free:                        # best where no other arrow runs through it, else where the fewest do
-            return min(free, key=lambda r: sum(_crosses(r, a, b) for a, b in lines))
-        self._crowded = True
-        return at(0.5)
+    def put_label(self, at: float, crowded: bool = False):
+        """Move the label to a share of the way along the arrow."""
+        m = self.p1 + (self.p2 - self.p1) * float(at)
+        r = QRectF(m.x() - self._label_rect.width() / 2, m.y() - 8, self._label_rect.width(), 16)
+        self._label_at = float(at)
+        if r == self._label_rect and crowded == self._crowded:
+            return
+        self.prepareGeometryChange()
+        self._label_rect, self._crowded = r, crowded
+        self._shape = QPainterPath(self._line_shape)
+        if not crowded:
+            self._shape.addRect(r)
+        self.update()
+
+    def _raise(self):
+        """The arrow that is pointed at or selected lies over the others, so nothing runs through its label."""
+        self.setZValue(6 if self.hover or self.isSelected() else 5)
+
+    def itemChange(self, change, value):
+        if change == QGraphicsItem.GraphicsItemChange.ItemSelectedHasChanged:
+            self._raise()
+        return super().itemChange(change, value)
 
     def update_geometry(self):
         c1, c2 = self.src.pos(), self.dst.pos()
@@ -1007,16 +1041,15 @@ class ArcItem(QGraphicsItem):
         self._path = path
         st = QPainterPathStroker()
         st.setWidth(18)          # generous, so an arrow is easy to click
-        self._shape = st.createStroke(path)
+        self._shape = self._line_shape = st.createStroke(path)
         if lab:
-            fm = _fonts()[2][1]
-            w = fm.horizontalAdvance(lab) + 12
-            self._label_rect = QRectF()
-            self._label_rect = self._place_label(w)
-            if not self._crowded:
-                self._shape.addRect(self._label_rect)
+            self._label_rect = QRectF(0, 0, _fonts()[2][1].horizontalAdvance(lab) + 12, 16)
+            self.put_label(self._label_at, self._crowded)
         else:
             self._label_rect = QRectF()
+        sc = self.scene()
+        if sc is not None and not getattr(sc, "_loading", False):
+            sc.labels_later()
 
     def boundingRect(self):
         return self._shape.boundingRect().united(self._label_rect).adjusted(-8, -8, 8, 8)
@@ -1118,10 +1151,12 @@ class ArcItem(QGraphicsItem):
                 tip += f"\n  … and {len(a.sources) - 6} more"
             tip += "\nClick to see everything this arrow holds"
         self.setToolTip(tip)
+        self._raise()
         self.update()
 
     def hoverLeaveEvent(self, ev):
         self.hover = False
+        self._raise()
         self.update()
 
     def contextMenuEvent(self, ev):
@@ -1223,6 +1258,8 @@ class CanvasScene(QGraphicsScene):
         self.tool = "select"
         self.moved = False
         self.snap = False
+        self._label_timer = QTimer(self, singleShot=True, interval=120)
+        self._label_timer.timeout.connect(self.settle_labels)
         self._loading = False
         self._link_src = None
         self._link_line = None
@@ -1319,16 +1356,22 @@ class CanvasScene(QGraphicsScene):
             for it in self.items():
                 if isinstance(it, ArcItem) and not it.aggregated and it.arc.key in sel_arcs:
                     it.setSelected(True)
-        if len(items) <= 150:           # now that every arrow lies in its place, the labels can keep clear of all of them
-            for it in self.items():
-                if isinstance(it, ArcItem) and it.label():
-                    it._drawn = None
-                    it.update_geometry()
+        self.settle_labels()
         self.blockSignals(False)
         self._loading = False
         self.changes.rebuilt()
         self.update_scene_rect()
         self.selectionChanged.emit()
+
+    def labels_later(self):
+        """A box moved or a label changed: once things are still, the labels look for their spots again."""
+        self._label_timer.start()
+
+    def settle_labels(self):
+        """In a very large network the labels stay in the middle of their arrows."""
+        self._label_timer.stop()
+        if len(self.ctx.items) <= 150:
+            place_labels([it for it in self.items() if isinstance(it, ArcItem)], list(self.ctx.items.values()))
 
     def update_scene_rect(self):
         r = self.itemsBoundingRect()
