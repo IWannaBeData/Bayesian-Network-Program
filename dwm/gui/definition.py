@@ -167,7 +167,7 @@ class NoisyEditor(_Base):
                                        self.doc.message.emit), r, 3)
         r += 1
         if not n.parents:
-            g.addWidget(hint("This node has no parents yet. Draw arrows into it and each parent becomes a cause here."), r, 0, 1, 4)
+            g.addWidget(hint("No parents yet. Draw an arrow into it."), r, 0, 1, 4)
             r += 1
         for pid in n.parents:
             p = net.nodes[pid]
@@ -291,7 +291,7 @@ class EffectsEditor(_Base):
                                        self.doc.message.emit), r, 4)
         r += 1
         if not n.parents:
-            g.addWidget(hint("This node has no parents yet. Draw arrows into it and each parent becomes a risk factor here."),
+            g.addWidget(hint("No parents yet. Draw an arrow into it."),
                         r, 0, 1, 5)
             r += 1
         for pid in n.parents:
@@ -530,11 +530,10 @@ class DefinitionEditor(QWidget):
         if n is None:
             return
         if n.kind == DECISION:
-            self.lay.addWidget(hint("A decision is a choice you control, so it has no probabilities. Its options are the states above. "
-                                    "Connect it to a utility node to compare options."))
+            self.lay.addWidget(hint("A choice, so no probabilities. Connect it to a utility node."))
             return
         if n.kind == UTILITY:
-            self.lay.addWidget(hint("Give a score to every combination of the parents. Any scale works; higher is better."))
+            self.lay.addWidget(hint("Any scale. Higher is better."))
             self.table = CptView(self.doc, self.nid, True)
             self._fit(self.table)
             self.lay.addWidget(self.table)
@@ -561,7 +560,7 @@ class DefinitionEditor(QWidget):
             hb.addWidget(b)
         self.lay.addWidget(seg)
         title, topic, text = TYPE_INFO[n.def_type]
-        self.lay.addWidget(row(hint(text), HelpButton(topic), spacing=2))
+        seg.layout().addWidget(HelpButton(topic, text))
         if n.def_type == DEF_TABLE:
             tools = row(link("From a reported measure…", self._measure, "Fill in from sensitivity/specificity, counts, an OR or an RR"),
                         None, link("Normalize", lambda: self.table.m.normalize(), "Rescale every row to add up to 100%"))
@@ -570,8 +569,7 @@ class DefinitionEditor(QWidget):
             self.table.measure_requested.connect(self._measure)
             self._fit(self.table)
             self.lay.addWidget(self.table)
-            self.lay.addWidget(hint("Type 0.1, 10% or 12/120. Add a 95% interval as 0.10 (0.07-0.14). "
-                                    "Each row is one situation and adds up to 100%."))
+            self.lay.addWidget(hint("0.1   10%   12/120   0.10 (0.07-0.14)"))
         else:
             self.sub = {DEF_NOISY: NoisyEditor, DEF_EFFECTS: EffectsEditor, DEF_EXPR: FormulaEditor}[n.def_type](self.doc, self.nid)
             self.lay.addWidget(self.sub)
@@ -584,7 +582,7 @@ class DefinitionEditor(QWidget):
                 self._fit(self.preview, 8)
                 self.lay.addWidget(self.preview)
             else:
-                self.lay.addWidget(hint(f"The full table would have {size:,} rows, so it is not shown. The app never needs to build it."))
+                self.lay.addWidget(hint(f"Full table: {size:,} rows, not shown"))
         self.problem = warn("")
         self.lay.addWidget(self.problem)
         self._validate()
@@ -650,7 +648,7 @@ class StatesEditor(QWidget):
         self.tw.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.tw.itemChanged.connect(self._item_changed)
         lay.addWidget(self.tw)
-        self.ordered = QCheckBox("States form a scale (first is the most, last the least)")
+        self.ordered = QCheckBox("States form a scale, most first")
         self.ordered.toggled.connect(self._ordered)
         btns = row(tool("plus", "Add a state", self._add, size=15), tool("minus", "Remove the selected state", self._remove, size=15),
                    tool("up", "Move up", lambda: self._move(-1), size=15), tool("down", "Move down", lambda: self._move(1), size=15),

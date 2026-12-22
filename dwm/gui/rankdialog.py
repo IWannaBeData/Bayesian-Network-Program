@@ -24,8 +24,7 @@ class RankDialog(QDialog):
         st = RK.settings(net)
         lay = QVBoxLayout(self)
         lay.setSpacing(6)
-        lay.addWidget(row(reading("Tick what counts, and put the most important at the top. Studies are compared by the first "
-                                  "one; only a tie goes on to the next."), HelpButton("ranking"), spacing=4))
+        lay.addWidget(row(reading("Most important on top. Ties go to the next."), HelpButton("ranking"), spacing=4))
         self.criteria = self._list(150)
         for k in st["order"] + st["off"]:
             it = QListWidgetItem(f"{RK.CRITERIA[k][0]}   ({RK.CRITERIA[k][1]})")
@@ -44,8 +43,7 @@ class RankDialog(QDialog):
         self.types_fold.add(row(link("Add a type…", self._new_type), link("Remove", self._remove_type), None))
         lay.addWidget(self.types_fold)
         self.types_fold.refresh_summary()
-        lay.addWidget(hint("This only sorts the studies. It never changes a number in the model. A study that does not give a "
-                           "fact comes after those that do. “My rank” on a study (1 = first) goes before all of this."))
+        lay.addWidget(hint("Sorting only: no number changes. “My rank” on a study comes first."))
         lay.addWidget(row(link("Back to the usual order", self._reset), None))
         lay.addStretch(1)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)

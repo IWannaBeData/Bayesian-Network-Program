@@ -8,13 +8,14 @@ from PySide6.QtGui import QPen
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHeaderView, QLabel, QRadioButton, QScrollArea, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
+from ..core import definitions as D
 from ..core import flow as F
 from ..core import linknumbers as K
 from ..core import ranking as RK
 from ..core import review as R
 from ..core.model import CHANCE, RELATIONS, ModelError
 from . import theme as T
-from .charts import ChartWidget, num, pct
+from .charts import ChartWidget, EffectBars, StrengthMeter, num, pct
 from .arrownumbers import open_arrow_numbers
 from .infotabs import TextBox
 from .widgets import ElidedLabel, ask_text, button, clear_layout, fmt, heading, hint, link, reading, row, warn
@@ -195,46 +196,44 @@ class RelationTab(QWidget):
         lay = QVBoxLayout(w)
         lay.setContentsMargins(10, 8, 10, 10)
         lay.setSpacing(6)
-        lay.addWidget(heading("What the model uses", "strength"))
+        lay.addWidget(heading("Effect", "strength"))
         self.model = QWidget()
         self.model_lay = QVBoxLayout(self.model)
         self.model_lay.setContentsMargins(0, 0, 0, 0)
         self.model_lay.setSpacing(6)
         lay.addWidget(self.model)
-        lay.addWidget(heading("How the two relate", "arrowinfo"))
+        lay.addWidget(heading("In words", "arrowinfo"))
         self.first, self.second = ElidedLabel(""), ElidedLabel("")
         for lab in (self.first, self.second):
             lab.setStyleSheet("font-weight: 600;")
         self.relation = QComboBox()
         self.relation.setEditable(True)
         self.relation.addItems(RELATIONS)
-        self.relation.lineEdit().setPlaceholderText("choose or type, for example: causes")
+        self.relation.lineEdit().setPlaceholderText("causes, predicts, …")
         self.relation.setToolTip("In words, how the first node relates to the second. It is a note for readers; the numbers come from the tables.")
         self.relation.activated.connect(lambda _i: self._set_relation())
         self.relation.lineEdit().editingFinished.connect(self._set_relation)
-        lay.addWidget(self.first)
         lay.addWidget(self.relation)
-        lay.addWidget(self.second)
-        self.description = TextBox(height=46, placeholder="The relationship in a sentence: how it works, when it holds")
+        self.description = TextBox(height=46, placeholder="Notes")
         self.description.committed.connect(self._set_description)
         lay.addWidget(self.description)
         # ---- the arrow button: could something else explain this link?
-        lay.addWidget(heading("Could something else explain this link?", "confounding"))
+        lay.addWidget(heading("Confounding", "confounding"))
         self.conf = {}
         for code, text, tip in (
                 ("", "Not set", "Nothing is claimed either way. The arrow works exactly the same for every question."),
-                ("none", "No: clean", "You are confident that nothing else sits behind both nodes: changing the first really changes the second."),
-                ("possible", "Maybe something else", "Something else may move both nodes, so part of this link may not be cause and effect.")):
+                ("none", "Clean", "You are confident that nothing else sits behind both nodes: changing the first really changes the second."),
+                ("possible", "Maybe", "Something else may move both nodes, so part of this link may not be cause and effect.")):
             b = QRadioButton(text)
             b.setToolTip(tip + "\nThis mark never changes a number. It is listed with the answer when you set a node by intervention.")
             b.toggled.connect(lambda on, c=code: self._set_confounding(c) if on else None)
             self.conf[code] = b
         lay.addWidget(row(self.conf[""], self.conf["none"], self.conf["possible"], None, spacing=12))
-        self.conf_more = row(link("Add the “something else” as a node…", self._add_shared_cause,
+        self.conf_more = row(link("Add the other cause as a node…", self._add_shared_cause,
                                   "Add a node that points at both ends of this arrow, so the model itself holds the other explanation"), None)
         lay.addWidget(self.conf_more)
-        self.studies_head = heading("What the studies report", "arrowinfo", extra=[
-            link("Open the list", lambda: self.show_sources() if self.show_sources else None,
+        self.studies_head = heading("Studies", "arrowinfo", extra=[
+            link("Open", lambda: self.show_sources() if self.show_sources else None,
                  "Every detail of each study: citation, excerpt, pictures and files"),
             link("Add a study", lambda: self.add_study() if self.add_study else None,
                  "Add a study about these two nodes to this arrow")])
@@ -315,12 +314,11 @@ class RelationTab(QWidget):
         if a is None:
             return
         if not a.sources:
-            self.studies_lay.addWidget(hint("No study on this arrow yet. Add each study that reports on these two nodes: "
-                                            "several studies can sit side by side here, each with its own number."))
+            self.studies_lay.addWidget(hint("None yet"))
             return
         used = sum(1 for s in a.sources if s.used)
         n = len(a.sources)
-        text = f"{n} stud{'y' if n == 1 else 'ies'} on this arrow" + (f", {used} used for the model's numbers." if used else ". None is marked as used in the model.")
+        text = f"{n} stud{'y' if n == 1 else 'ies'}, {used or 'none'} used"
         self.studies_lay.addWidget(_caption(text))
         gone = [s for s in a.sources if RK.is_retracted(s)]
         if gone:
@@ -339,8 +337,6 @@ class RelationTab(QWidget):
             rest = [r for r in rows if r[1] is None]
             if rest:
                 self.studies_lay.addWidget(hint(f"{measure}: " + "; ".join(f"{r[0]} {r[5]}".strip() for r in rest)))
-        self.studies_lay.addWidget(hint("Values are shown exactly as reported, most important first. Nothing is pooled or converted. To put one into "
-                                        "the calculation, open the list and click “Use this number”."))
 
     # ---- the model
     def build_model(self):
@@ -351,8 +347,7 @@ class RelationTab(QWidget):
         net = self.doc.net
         p, c = net.nodes[a.parent], net.nodes[a.child]
         if not a.used:
-            self.model_lay.addWidget(reading("Nothing: this arrow is for reference only. It records the relationship and its "
-                                             "studies, and changes no result."))
+            self.model_lay.addWidget(reading("For reference only: changes no result."))
             if self.set_used is not None:
                 self.model_lay.addWidget(row(button("Use it in the calculation", lambda: self.set_used(True),
                                                     tip=f"Make {p.name} a parent of {c.name}, so its table gets a column for it"), None))
@@ -363,17 +358,17 @@ class RelationTab(QWidget):
         if not K.why_not(net, a.parent, a.child):
             flat = F.matters(net, a.child, a.parent) is False
             if flat:
-                self.model_lay.addWidget(warn(f"This arrow has no effect yet: {c.name} has the same chances whatever {p.name} is."))
-            self.model_lay.addWidget(row(button("Set the numbers…" if flat else "Change the numbers…",
+                self.model_lay.addWidget(warn("No effect yet."))
+            self.model_lay.addWidget(row(button("Set the numbers…" if flat else "Change…",
                                                 lambda: open_arrow_numbers(self.doc, self.key, parent=self), primary=flat,
                                                 tip=f"Two numbers: how common {c.name} is without {p.name}, and how much {p.name} changes that"),
                                          None))
             if flat:
                 return
         st, sign = self.doc.influences().get(self.key, (0.0, 0))
-        word = "very weak" if st < 0.02 else "weak" if st < 0.1 else "moderate" if st < 0.3 else "strong" if st < 0.6 else "very strong"
-        lab = reading(f"A {word} influence (strength {fmt(st, 2)} on a scale from 0 to 1). {direction_text(p, c, sign)}")
-        lab.setToolTip("Strength is the average distance between the rows of the child's table for different states of this parent,\n"
+        lab = StrengthMeter(st, sign)
+        lab.setToolTip(f"Strength {fmt(st, 2)} on a scale from 0 to 1. {direction_text(p, c, sign)}\n"
+                       "Strength is the average distance between the rows of the child's table for different states of this parent,\n"
                        "with every combination of the other parents counted equally. 0 means the parent changes nothing,\n"
                        "1 means it decides the child completely. It is what Arrow strength draws as thickness.")
         self.model_lay.addWidget(lab)
@@ -385,6 +380,27 @@ class RelationTab(QWidget):
         if err or not rows:
             if err:
                 self.model_lay.addWidget(hint("The table could not be worked out: " + err))
+            return
+        if c.n == 2:                    # one bar for each state of the parent says it all
+            yes = K.outcome(net, c.id)
+            out = c.states[yes].label or c.states[yes].name
+            quiet = D.absent_state(p)
+            order = [i for i in range(len(rows)) if i != quiet] + [quiet]
+            bars = EffectBars()
+            bars.set_rows([(f"{p.name}: {rows[i][0]}", rows[i][1][yes]) for i in order],
+                          f"{c.name} = {out}, when only {p.name} is known")
+            self.model_lay.addWidget(_caption(f"{c.name}: {out}"))
+            self.model_lay.addWidget(bars)
+            if len(rows) == 2:
+                p1, p0 = rows[order[0]][1][yes], rows[quiet][1][yes]
+                bits = [f"{(p1 - p0) * 100:+.3g} points"]
+                if p0 > 0:
+                    bits.append(f"RR {num(p1 / p0)}")
+                if 0 < p0 < 1 and 0 < p1 < 1:
+                    bits.append(f"OR {num((p1 / (1 - p1)) / (p0 / (1 - p0)))}")
+                lab = hint("In the model:  " + "    ".join(bits))
+                lab.setToolTip("Worked out from the model, to compare with the studies. Not reported values.")
+                self.model_lay.addWidget(lab)
             return
         t = QTableWidget(len(rows), c.n)
         t.setHorizontalHeaderLabels([s.label or s.name for s in c.states])
@@ -401,18 +417,8 @@ class RelationTab(QWidget):
                 t.setItem(i, j, it)
         t.setFixedHeight(t.horizontalHeader().sizeHint().height() + 24 * len(rows) + 4)
         t.setToolTip(f"What the model gives for {c.name} when {p.name} is known and nothing else is")
-        self.model_lay.addWidget(_caption(f"{c.name}, when only {p.name} is known:"))
+        self.model_lay.addWidget(_caption(c.name))
         self.model_lay.addWidget(t)
-        if len(rows) == 2 and c.n == 2:
-            p1, p0 = rows[0][1][0], rows[1][1][0]
-            bits = [f"difference {fmt((p1 - p0) * 100, 3)} points"]
-            if p0 > 0:
-                bits.append(f"risk ratio {num(p1 / p0)}")
-            if 0 < p0 < 1 and 0 < p1 < 1:
-                bits.append(f"odds ratio {num((p1 / (1 - p1)) / (p0 / (1 - p0)))}")
-            self.model_lay.addWidget(hint(f"So the model has, for {c.states[0].label or c.states[0].name} with "
-                                          f"{p.name} = {rows[0][0]} against {rows[1][0]}: " + ", ".join(bits) +
-                                          ". These are worked out from the model for comparison with the studies; they are not reported values."))
 
     def _ask(self):
         self._asked = True

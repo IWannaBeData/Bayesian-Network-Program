@@ -12,10 +12,10 @@ def _default_look():
         except Exception:       # noqa: BLE001 - a test of the core alone, no Qt
             return
         st = settings()
-        for key in ("decimals", "look_accent", "look_canvas", "inspector_open"):
+        for key in ("decimals", "look_accent", "look_canvas", "look_theme", "motion", "inspector_open"):
             st.remove(key)
         set_decimals(1)
-        T.set_look("blue", "default")
+        T.set_look("", "default", T.DEFAULT_THEME)
     reset()
     yield
     reset()

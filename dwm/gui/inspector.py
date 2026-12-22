@@ -21,6 +21,7 @@ from .charts import DistributionChart, pct
 from . import charts as CH
 from .document import settings
 from .definition import DefinitionEditor, StatesEditor
+from .motion import quiet_states
 from .infotabs import FiguresTab, NotesTab, SourcesTab
 from .relation import RelationTab
 from .response import ResponsePanel
@@ -44,9 +45,8 @@ def soft_evidence_dialog(doc, nid: str, parent=None) -> bool:
     dlg = QDialog(parent)
     dlg.setWindowTitle(f"Uncertain evidence: {n.name}")
     lay = QVBoxLayout(dlg)
-    lay.addWidget(row(QLabel("How strongly does what you saw point to each state?"), HelpButton("soft"), None))
-    lay.addWidget(hint("Give a weight to each state. Only the ratios matter: 80 and 20 means the finding is four times "
-                       "more likely under the first state than under the second."))
+    lay.addWidget(row(QLabel("Weight of each state"), HelpButton("soft"), None))
+    lay.addWidget(hint("80 and 20: four times more likely under the first."))
     form = QFormLayout()
     cur = doc.net.evidence.get(nid, {})
     like = cur.get("likelihood") if cur.get("kind") == "soft" else None
@@ -143,16 +143,16 @@ class StateButtons(QWidget):
         for b, st in self.buttons:
             on = (st == state) if kind != "soft" else False
             b.setChecked(on)
-            b.setStyleSheet(f"QPushButton {{ background: {color}; color: white; border: 1px solid {color}; font-weight: 600; }}"
+            b.setStyleSheet(f"QPushButton {{ background: {color}; color: {T.ON_ACCENT}; border: 1px solid {color}; font-weight: 600; }}"
                             if on and st is not None else "")
         if self.combo is not None:
             self.combo.setCurrentIndex(max(0, self.combo.findData(state)) if kind != "soft" else -1)
         text = ""
         if kind == "do":
-            text = "Set from outside (an intervention): this says nothing about its causes."
+            text = "Set from outside: its causes stay put."
         elif kind == "soft":
             total = sum(ev.get("likelihood") or []) or 1
-            text = "Not certain, weights " + " / ".join(fmt(v * 100 / total, 3) for v in ev.get("likelihood") or []) + "."
+            text = "Not certain: " + " / ".join(fmt(v * 100 / total, 3) for v in ev.get("likelihood") or [])
         self.note.setText(text)
         self.note.setVisible(bool(text))
 
@@ -183,9 +183,10 @@ class NodePage(QWidget):
         self.ident.setFixedWidth(170)
         self.ident.setToolTip("The identifier used in formulas, the console and exported code.\nLetters, digits and underscores.")
         self.ident.editingFinished.connect(self._reident)
-        kind = QLabel(KIND_NAMES[n.kind])
+        kind = QLabel("" if n.kind == CHANCE else KIND_NAMES[n.kind])
         kind.setProperty("role", "hint")
-        hl.addWidget(row(kind, None, QLabel("id"), self.ident, HelpButton("code"), spacing=5))
+        self.ident.setProperty("role", "quiet")
+        hl.addWidget(row(self.ident, None, kind, HelpButton("code"), spacing=5))
         lay.addWidget(head)
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
@@ -199,7 +200,7 @@ class NodePage(QWidget):
         self.chart = None
         self.util_label = None
         if n.kind != UTILITY:
-            bl.addWidget(heading("What do you know about it?" if n.kind == CHANCE else "Which option is chosen?", "evidence",
+            bl.addWidget(heading("Evidence" if n.kind == CHANCE else "Choice", "evidence",
                                  extra=[link("More…", self._more_evidence, "Uncertain evidence, or setting it from outside "
                                              "(an intervention)")] if n.kind == CHANCE else None))
             self.known = StateButtons(self)
@@ -272,7 +273,7 @@ class NodePage(QWidget):
         fl.setContentsMargins(12, 12, 12, 12)
         fl.setVerticalSpacing(9)
         self.display = QComboBox()
-        for label, v in (("Same as the rest of the network", ""), ("Bars", "bars"), ("Pie", "pie"), ("Name only", "name")):
+        for label, v in (("Default", ""), ("Bars", "bars"), ("Pie", "pie"), ("Name only", "name")):
             self.display.addItem(label, v)
         self.display.activated.connect(lambda _i: self._look("display", self.display.currentData()))
         fl.addRow(row(QLabel("Show as"), HelpButton("display"), None, spacing=3), self.display)
@@ -286,9 +287,9 @@ class NodePage(QWidget):
         self.width.setSuffix(" px")
         self.width.editingFinished.connect(lambda: self._look("w", self.width.value()))
         fl.addRow("Width", self.width)
-        self.target = QCheckBox("Target (a node you are trying to work out)")
+        self.target = QCheckBox("Target")
         self.target.toggled.connect(lambda on: self._look("target", on))
-        self.watch = QCheckBox("Keep in the Watch panel")
+        self.watch = QCheckBox("Watch")
         self.watch.toggled.connect(lambda on: self._look("watch", on))
         fl.addRow(row(self.target, HelpButton("target"), None, spacing=3))
         fl.addRow(self.watch)
@@ -329,8 +330,7 @@ class NodePage(QWidget):
         if n.kind != CHANCE:
             return ""
         names = {"table": "A table", "noisy": "Independent causes", "effects": "Risk factors", "expression": "An equation"}
-        return names.get(n.def_type, "") + (f" over {len(n.parents)} parent{'s' if len(n.parents) != 1 else ''}"
-                                             if n.parents else ", no parents")
+        return names.get(n.def_type, "")
 
     def _change_rows(self):
         n = self.node
@@ -346,8 +346,8 @@ class NodePage(QWidget):
             return ""
         name, was, now = max(rows, key=lambda r: abs(r[2] - r[1]))
         if was != was or now != now or abs(now - was) < 5e-5:
-            return "what you entered does not change this node"
-        return f"{name}: {pct(was)} before the findings, {pct(now)} now"
+            return "no change"
+        return f"{name} {pct(was)} → {pct(now)}"
 
     def _refresh_change(self):
         fo = self.change_fold
@@ -480,6 +480,7 @@ class NodePage(QWidget):
             band = doc.band(self.nid)
             se = doc.se(self.nid)
             self.chart.se = [float(x) for x in se] if se is not None else None
+            self.chart.quiet = quiet_states(n)
             self.chart.observed_color = T.INTERVENE if ev and ev.get("kind") == "do" else T.EVIDENCE
             self.chart.set_data([s.label or s.name for s in n.states], [("", vals, T.BAR)],
                                 prior=[float(x) for x in base] if base is not None and len(base) == n.n else None,
@@ -490,15 +491,14 @@ class NodePage(QWidget):
             eu = doc.utilities.get(self.nid)
             if eu:
                 best = max(eu, key=lambda k: eu[k] if eu[k] == eu[k] else -1e300)
-                text = "Expected utility of each option:  " + ",  ".join(f"{k}: {fmt(v, 4)}" for k, v in eu.items())
+                text = "Expected utility: " + ",  ".join(f"{k}: {fmt(v, 4)}" for k, v in eu.items())
                 text += f".  Best: <b>{best}</b>."
                 self.util_label.setText(text)
                 self.util_label.show()
             else:
                 self.util_label.hide()
         elif n.kind == UTILITY and self.util_label is not None:
-            self.util_label.setText("A utility node scores outcomes. Connect a decision node and the outcomes that matter to it, "
-                                    "fill in the scores below, and each option's expected utility appears on the decision node.")
+            self.util_label.setText("Scores outcomes for a decision.")
 
     # ---- actions
     def _rename(self):
@@ -609,11 +609,12 @@ class ArcPage(QWidget):
         title.setProperty("role", "title")
         title.setWordWrap(True)
         hl.addWidget(title)
-        k = QLabel("Arrow")
-        k.setProperty("role", "hint")
-        hl.addWidget(row(k, None, link("Go to parent", lambda: insp.select_node.emit(self.key[0])),
-                         link("Go to child", lambda: insp.select_node.emit(self.key[1])), spacing=8))
-        self.used = QCheckBox("Use in the calculation")
+        title.setTextFormat(Qt.TextFormat.RichText)         # each name opens its node
+        title.setText("  →  ".join(f"<a href='{i}' style='color:{T.TEXT}; text-decoration:none'>{html.escape(net.nodes[k].name)}</a>"
+                                  for i, k in enumerate(self.key)))
+        title.setToolTip("Click a name to open that node")
+        title.linkActivated.connect(lambda i: insp.select_node.emit(self.key[int(i)]))
+        self.used = QCheckBox("Used in the calculation")
         self.used.setToolTip("Off: the arrow is kept for reference only. It holds sources and notes but changes no result.")
         self.used.toggled.connect(self._set_used)
         hl.addWidget(row(self.used, HelpButton("reference"), None, spacing=3))
@@ -658,7 +659,6 @@ class ArcPage(QWidget):
         fl.addRow(line())
         fl.addRow(row(button("Reverse arrow", self._reverse, tip="Turn the arrow around and recompute both tables so every answer stays the same"),
                       button("Delete", lambda: self.doc.delete(arcs=[self.key])), None))
-        fl.addRow(hint("Reversing keeps every answer of the network the same. Both nodes then share each other's parents."))
         self.tabs.addTab(look, "Arrow")
         self.refresh_all()
 
@@ -684,14 +684,9 @@ class ArcPage(QWidget):
         for w in (self.used, self.label, self.width, self.color, self.style):
             w.blockSignals(False)
         p, c = net.nodes[a.parent], net.nodes[a.child]
-        k = len(a.sources)
-        holds = f"It holds {k} stud{'y' if k == 1 else 'ies'}." if k else "It holds no study yet."
         if a.relation:
-            self.reading.setText(f"{p.name} {a.relation} {c.name}. {holds}")
-        elif not a.used:
-            self.reading.setText(f"Reference only: it records the relationship and changes no result. {holds}")
-        else:
-            self.reading.setText(f"This arrow holds what is known about {p.name} and {c.name} together. {holds}")
+            self.reading.setText(f"{p.name} {a.relation} {c.name}")
+        self.reading.setVisible(bool(a.relation))
         self.tabs.setTabText(self.tabs.indexOf(self.sources), f"Sources {self.sources.count()}" if self.sources.count() else "Sources")
         self.tabs.setTabText(self.tabs.indexOf(self.figures), f"Figures {self.figures.count()}" if self.figures.count() else "Figures")
 
@@ -842,10 +837,6 @@ class NetworkPage(QWidget):
         self.name.setProperty("role", "title")
         self.name.editingFinished.connect(self._rename)
         hl.addWidget(self.name)
-        k = QLabel("The network. Click a node or an arrow to see its details here.")
-        k.setProperty("role", "hint")
-        k.setWordWrap(True)
-        hl.addWidget(k)
         lay.addWidget(head)
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
@@ -905,12 +896,13 @@ class NetworkPage(QWidget):
             by_status[n.status or "not set"] = by_status.get(n.status or "not set", 0) + 1
         rows = [("Nodes", f"{len(nodes):,}"), ("Arrows", f"{used:,}" + (f" (+ {ref:,} reference-only)" if ref else "")),
                 ("Sections", f"{len(net.submodels):,}"), ("Sources", f"{nsrc:,}"), ("Figures and files", f"{nfig:,}"),
-                ("Findings entered", f"{len(net.evidence):,}")]
+                ("Evidence", f"{len(net.evidence):,}")]
+        rows = rows[:2] + [x for x in rows[2:] if x[1] != "0"]
         if any(k != "not set" for k in by_status):
             rows.append(("Status", ", ".join(f"{v} {k}" for k, v in by_status.items())))
         r = self.doc.results
         if r is not None and not r.error:
-            rows.append(("Calculation", "exact" if r.method == "exact" else ("exact for targets, sampled elsewhere" if r.method == "mixed" else "sampling (approximate)")))
+            rows.append(("Calculation", "exact" if r.method == "exact" else ("exact for targets" if r.method == "mixed" else "sampled")))
         self.stats.setText("<table cellspacing='0' cellpadding='3'>" + "".join(
             f"<tr><td style='color:{T.TEXT_2}'>{a}&nbsp;&nbsp;</td><td><b>{b}</b></td></tr>" for a, b in rows) + "</table>")
         if checks:
@@ -920,8 +912,7 @@ class NetworkPage(QWidget):
         net = self.doc.net
         self.checks.clear()
         if not asked and self.doc.heavy():
-            it = QListWidgetItem("This is a large network, so it is not checked after every change. "
-                                 "Click Refresh above to run the checks now.")
+            it = QListWidgetItem("Large network: click Refresh to check it.")
             it.setForeground(T.qc(T.TEXT_2))
             self.checks.addItem(it)
             return
@@ -959,22 +950,22 @@ class NetworkPage(QWidget):
                                   T.BAD if s.used else T.WARN))
         flat = F.flat_arrows(net)
         for p, c in flat[:12]:
-            items.append((("arc", p, c), f"The arrow {net.nodes[p].name} → {net.nodes[c].name} has no effect yet: give it numbers.", T.WARN))
+            items.append((("arc", p, c), f"{net.nodes[p].name} → {net.nodes[c].name} has no effect yet", T.WARN))
         if len(flat) > 12:
             items.append(("", f"… and {len(flat) - 12:,} more arrows without effect", T.WARN))
 
         review = [n for n in net.nodes.values() if n.status == "needs review"]
-        group(review, lambda n: f"{n.name} is marked “needs review”.", "marked “needs review”", T.WARN)
+        group(review, lambda n: f"{n.name}: needs review", "to review", T.WARN)
         connected = {a.parent for a in net.arcs.values()} | {a.child for a in net.arcs.values()}
         lonely = [n for n in net.nodes.values() if n.id not in connected]
         if len(net.nodes) > 1:
-            group(lonely, lambda n: f"{n.name} is not connected to anything.", "not connected to anything", T.WARN)
+            group(lonely, lambda n: f"{n.name}: not connected", "not connected", T.WARN)
         backed = {a.child for a in net.arcs.values() if a.sources}
         nosrc = [n for n in net.nodes.values() if n.kind == CHANCE and not n.sources and n.id not in backed]
         if nosrc and len(nosrc) < len(net.nodes):
-            group(nosrc, lambda n: f"{n.name} has no source, on the node or on an arrow into it.", "without a source", T.TEXT_3)
+            group(nosrc, lambda n: f"{n.name}: no source", "without a source", T.TEXT_3)
         if not items:
-            it = QListWidgetItem("Nothing needs attention.")
+            it = QListWidgetItem("✓  All good")
             it.setForeground(T.qc(T.GOOD))
             self.checks.addItem(it)
         for nid, text, col in items:
@@ -1021,8 +1012,7 @@ class BundlePage(QWidget):
         self.title.setProperty("role", "title")
         self.title.setWordWrap(True)
         lay.addWidget(self.title)
-        lay.addWidget(row(hint("This line stands for the arrows listed here, which cross between sections. "
-                               "Click one to see its sources, notes and settings."), HelpButton("submodels"), spacing=3))
+        lay.addWidget(row(hint("Click one to open it"), HelpButton("submodels"), spacing=3))
         self.list = QListWidget()
         self.list.setWordWrap(True)
         self.list.itemClicked.connect(lambda it: self.insp.show_arc(it.data(Qt.ItemDataRole.UserRole), back=self.keys))
@@ -1078,7 +1068,6 @@ class MultiPage(QWidget):
         t.setWordWrap(True)
         lay.addWidget(t)
         if self.nodes:
-            lay.addWidget(hint("Changes below apply to every selected node."))
             form = QFormLayout()
             form.setVerticalSpacing(9)
             self.tag = QLineEdit()

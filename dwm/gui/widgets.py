@@ -112,7 +112,7 @@ def button(text: str, slot=None, primary: bool = False, icon: str = "", tip: str
     if primary:
         b.setProperty("primary", "true")
     if icon:
-        b.setIcon(T.icon(icon, "#FFFFFF" if primary else T.TEXT_2, 15))
+        b.setIcon(T.icon(icon, T.ON_ACCENT if primary else T.TEXT_2, 15))
     if tip:
         b.setToolTip(tip)
     if slot is not None:
@@ -325,8 +325,8 @@ class Chip(QFrame):
         lay.setContentsMargins(8, 2, 4 if removable else 8, 2)
         lay.setSpacing(3)
         col = color or T.TEXT_2
-        bg = T.mix(col, "#FFFFFF", 0.86).name()
-        self.setStyleSheet(f"Chip {{ background: {bg}; border-radius: 9px; }} QLabel {{ color: {T.mix(col, '#000000', 0.25).name()}; }}")
+        bg = T.mix(col, T.PANEL, 0.86).name()
+        self.setStyleSheet(f"Chip {{ background: {bg}; border-radius: 9px; }} QLabel {{ color: {T.mix(col, T.TEXT, 0.35).name()}; }}")
         lay.addWidget(QLabel(text))
         if removable:
             x = QToolButton()

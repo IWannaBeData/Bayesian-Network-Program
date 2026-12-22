@@ -186,7 +186,12 @@ def main(argv=None, splash=None) -> int:
     app.setApplicationVersion(__version__)
     app.setOrganizationName("OpenSourceBayesianNetwork")
     from .gui.document import settings as _settings
-    theme.set_look(_settings().value("look_accent", "blue"), _settings().value("look_canvas", "default"))
+    st = _settings()
+    if not st.contains("look_theme"):       # themes are new: start from the theme's own accent and canvas
+        for key in ("look_accent", "look_canvas"):
+            st.remove(key)
+        st.setValue("look_theme", theme.DEFAULT_THEME)
+    theme.set_look(st.value("look_accent", ""), st.value("look_canvas", "default"), st.value("look_theme"))
     theme.apply(app)
     app.setWindowIcon(theme.app_icon())
     _install_error_reporting()

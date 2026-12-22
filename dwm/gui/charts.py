@@ -231,6 +231,7 @@ class DistributionChart(ChartWidget):
         self.band: tuple[list[float], list[float]] | None = None
         self.observed: int | None = None
         self.se: list[float] | None = None        # standard errors of a sampled answer: unsettled digits are left off
+        self.quiet: set = set()                  # states drawn in the quiet color ("no", "absent")
         self.observed_color = T.EVIDENCE         # the inspector switches it for a value set by intervention
         self.setMinimumHeight(60)
 
@@ -286,7 +287,8 @@ class DistributionChart(ChartWidget):
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(T.qc(T.TRACK))
                 p.drawRoundedRect(br, 2, 2)
-                colr = T.qc(self.observed_color if (self.observed == i and ns == 1) else col)
+                colr = T.qc(self.observed_color if (self.observed == i and ns == 1) else
+                            T.BAR_CALM if (i in self.quiet and ns == 1) else col)
                 p.setBrush(colr)
                 if v > 0:
                     p.drawRoundedRect(QRectF(br.left(), br.top(), max(1.5, br.width() * v), br.height()), 2, 2)
@@ -325,6 +327,77 @@ class DistributionChart(ChartWidget):
                 tw = fm.horizontalAdvance(lab)
                 p.drawText(QPointF(lx + 13, ly + 10.5), lab)
                 lx += tw + 28
+
+
+class EffectBars(ChartWidget):
+    """One bar per situation: how likely the outcome is without a cause and with it. The longest bar sets the scale,
+    so that 1% against 3% is as easy to see as 20% against 60%; the numbers stand beside the bars."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.rows: list[tuple[str, float]] = []         # (words, chance); the last one is the situation without the cause
+        self.says = ""
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def set_rows(self, rows, says: str = ""):
+        self.rows, self.says = list(rows), says
+        self.setFixedHeight(self.sizeHint().height())
+        self.setAccessibleName(says)
+        self.update()
+
+    def sizeHint(self):
+        return QSize(260, 16 + 24 * max(1, len(self.rows)))
+
+    def paint(self, p, r):
+        f = T.font(9)
+        p.setFont(f)
+        fm = QFontMetricsF(f)
+        if not self.rows:
+            return
+        top = max((v for _t, v in self.rows if v == v), default=0.0) or 1.0
+        label_w = min(r.width() * 0.45, max(fm.horizontalAdvance(t) for t, _v in self.rows) + 12)
+        val_w = max(fm.horizontalAdvance(pct(v)) for _t, v in self.rows) + 10
+        w = max(20.0, r.width() - label_w - val_w)
+        for i, (text, v) in enumerate(self.rows):
+            y = r.top() + 24 * i
+            p.setPen(T.qc(T.TEXT))
+            p.drawText(QRectF(r.left(), y, label_w - 10, 24), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                       _elide(fm, text, label_w - 10))
+            length = 0.0 if v != v else max(2.0, w * min(1.0, v / top))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(T.qc(T.BAR_CALM if i == len(self.rows) - 1 else T.BAR))
+            p.drawRoundedRect(QRectF(r.left() + label_w, y + 5, length, 14), 3, 3)
+            p.setPen(T.qc(T.TEXT))
+            p.drawText(QRectF(r.left() + label_w + length + 6, y, val_w, 24),
+                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, pct(v))
+            self._hit.append((QRectF(r.left(), y, r.width(), 24), i, self.says))
+
+
+class StrengthMeter(QWidget):
+    """Five small steps, filled as far as the influence is strong, and the word for it."""
+    WORDS = ((0.02, "very weak"), (0.1, "weak"), (0.3, "moderate"), (0.6, "strong"), (math.inf, "very strong"))
+
+    def __init__(self, value: float, sign: int, parent=None):
+        super().__init__(parent)
+        self.value, self.sign = value, sign
+        self.step = next(i for i, (top, _w) in enumerate(self.WORDS) if value < top)
+        self.word = self.WORDS[self.step][1]
+        self.setFixedHeight(22)
+
+    def paintEvent(self, ev):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        color = {1: T.UP, -1: T.DOWN, 0: T.ARROW_MIXED}[self.sign]
+        for i in range(5):
+            h = 6 + 2.4 * i
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(T.qc(color if i <= self.step else T.BORDER))
+            p.drawRoundedRect(QRectF(2 + 8 * i, 19 - h, 5.5, h), 1.5, 1.5)
+        p.setFont(T.font(9))
+        p.setPen(T.qc(T.TEXT))
+        arrow = {1: "▲ raises it", -1: "▼ lowers it", 0: "depends on the others"}[self.sign]
+        p.drawText(QRectF(50, 0, self.width() - 50, 22), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                   f"{self.word.capitalize()}, {arrow}")
 
 
 class PieChart(ChartWidget):

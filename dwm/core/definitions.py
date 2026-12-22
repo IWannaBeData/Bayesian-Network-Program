@@ -291,10 +291,14 @@ def default_effects(net, n: Node, scale="odds") -> dict:
 _NO_WORDS = {"no", "none", "absent", "never", "false", "0", "negative", "neg", "n", "normal", "not present", "without", "off"}
 
 
+def says_absent(s) -> bool:
+    """Does the name of this state say that something is not there ("no", "absent", "negative", ...)?"""
+    return any(" ".join(str(t or "").lower().split()) in _NO_WORDS for t in (s.name, s.label))
+
+
 def absent_state(p: Node) -> int:
     """The state of a parent that means "it is not there": the only one whose name says so, else the last."""
-    says = [i for i, s in enumerate(p.states)
-            if any(" ".join(str(t or "").lower().split()) in _NO_WORDS for t in (s.name, s.label))]
+    says = [i for i, s in enumerate(p.states) if says_absent(s)]
     return says[0] if len(says) == 1 else p.n - 1
 
 

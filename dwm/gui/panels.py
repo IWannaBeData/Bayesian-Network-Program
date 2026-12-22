@@ -20,6 +20,7 @@ from ..core import analysis as A
 from ..core import review as R
 from ..core.model import CHANCE, DECISION, Case, ModelError
 from . import theme as T
+from .motion import quiet_states
 from .charts import CurveChart, DistributionChart, TornadoChart, WaterfallChart, num, pct, sampled_note
 from .widgets import (Card, ElidedLabel, FlowLayout, HelpButton, natural_key, NumberEdit, ask_text, button, fmt, hint, link, reading,
                       row, run_dialog, tool)
@@ -263,6 +264,7 @@ class WatchCard(Card):
             observed = None
             if ev and ev.get("kind", "hard") != "soft" and ev.get("state") in n.state_names:
                 observed = n.state_names.index(ev["state"])
+            self.chart.quiet = quiet_states(n)
             self.chart.set_data([s.label or s.name for s in n.states], [("", vals, T.BAR)],
                                 prior=[float(x) for x in base] if base is not None and len(base) == n.n else None,
                                 band=([float(x) for x in band["lo"]], [float(x) for x in band["hi"]]) if band else None,
@@ -341,10 +343,9 @@ class WatchPanel(Panel):
                 if n is not None:
                     c.title.setText(("◎ " if n.target else "") + n.name)
         if ids:
-            self.head.setText("Targets and watched nodes. The gray tick on a bar is the value before any evidence. Click a bar to observe that state.")
+            self.head.setText("")
         else:
-            self.head.setText("Nothing is being watched yet. Select a node and press T to make it a target, or W to watch it. "
-                              "Targets and watched nodes stay in view here while you work.")
+            self.head.setText("Select a node and press W to watch it, T for a target.")
         self._stale = True
 
     def unwatch(self, nid):
@@ -398,7 +399,7 @@ class AskNextPanel(Panel):
             return
         t = net.nodes[nid]
         if nid in net.evidence and net.evidence[nid].get("kind") != "soft":
-            self.reading.setText(f"{t.name} is already known, so nothing more can be learned about it. Pick another target or clear its evidence.")
+            self.reading.setText(f"{t.name} is already known.")
             return
         r = self.doc.results
         if r is None or r.error:
@@ -413,13 +414,11 @@ class AskNextPanel(Panel):
         cur = float(marg[t.state_index(st)]) if marg is not None else float("nan")
         rows = [x for x in rows if x["mi"] > 1e-9][:200]
         if not rows:
-            self.reading.setText(f"No remaining finding would change {t.name}. Either everything relevant is already known, or nothing else is connected to it.")
+            self.reading.setText(f"Nothing left would change {t.name}.")
             return
         top = rows[0]
         tn = net.nodes[top["node"]]
-        self.reading.setText(f"<b>{tn.name}</b> is the most useful thing to find out next. It would remove about "
-                             f"{fmt(top['share'] * 100, 3)}% of the remaining uncertainty about {t.name}, and could move "
-                             f"“{st}” from {pct(cur)} to anywhere between {pct(top['lo'])} and {pct(top['hi'])}.")
+        self.reading.setText(f"Ask about <b>{tn.name}</b>:  {t.name} = {st}  {pct(cur)} → {pct(top['lo'])} to {pct(top['hi'])}")
         self.table.setRowCount(len(rows))
         for i, x in enumerate(rows):
             n = net.nodes[x["node"]]
@@ -428,7 +427,7 @@ class AskNextPanel(Panel):
             it.setData(BAR_ROLE, (0.0, min(1.0, x["share"]), T.BAR))
             self.table.setItem(i, 1, it)
             it = cell("", tip=f"Now {pct(cur)}. After learning {n.name}: between {pct(x['lo'])} and {pct(x['hi'])}")
-            it.setData(BAR_ROLE, (x["lo"], x["hi"], "#9DB9F3"))
+            it.setData(BAR_ROLE, (x["lo"], x["hi"], T.mix(T.BAR, T.PANEL, 0.35).name()))
             it.setData(BAR_ROLE + 1, cur)
             self.table.setItem(i, 2, it)
             parts = [f"{s}: {pct(v)}" for s, v in x["by_state"].items() if v is not None]
@@ -454,7 +453,7 @@ class SensitivityPanel(Panel):
         self.goal.returnPressed.connect(self.seek)
         lay.addWidget(row(self.picker, button("Run", self.run, primary=True), 14, QLabel("Goal seek"), self.goal,
                           button("Find", self.seek), HelpButton("goal"), None, HelpButton("sensitivity")))
-        self.reading = reading("Pick a target and click Run to see which numbers in the model matter most for it.")
+        self.reading = reading("Pick a target and click Run.")
         lay.addWidget(self.reading)
         split = QSplitter(Qt.Orientation.Horizontal)
         self.tornado = TornadoChart()
@@ -506,7 +505,7 @@ class SensitivityPanel(Panel):
     def refresh(self):
         net = self.doc.net
         if self.key is not None and self.key != (net.struct_rev, net.param_rev, net.evid_rev):
-            self.reading.setText("The network changed since this was calculated. Click Run to update.")
+            self.reading.setText("The network changed. Click Run.")
 
     def run(self):
         net = self.doc.net
@@ -660,7 +659,7 @@ class ImpactPanel(Panel):
         t = net.nodes[nid]
         obs = {k: v for k, v in net.evidence.items() if k != nid}
         if not obs:
-            self.reading.setText("No findings entered yet. Click a node and then one of its states, then come back here to see what each finding did.")
+            self.reading.setText("No evidence yet. Click a state on a node.")
             return
         try:
             res = A.evidence_impact(net, nid, st)
@@ -684,20 +683,18 @@ class ImpactPanel(Panel):
         if f:
             top = f[0]
             verb = "raised" if top["delta"] > 0 else "lowered"
-            self.reading.setText(f"P({t.name} = {st}) went from {pct(res['prior'])} before any finding to <b>{pct(res['posterior'])}</b>. "
-                                 f"The finding with the largest effect is <b>{top['label']}</b>: it {verb} the result by "
-                                 f"{fmt(abs(top['delta']) * 100, 3)} points (without it: {pct(top['without'])}).")
+            self.reading.setText(f"{t.name} = {st}:  {pct(res['prior'])} → <b>{pct(res['posterior'])}</b>.  Most from <b>{top['label']}</b> "
+                                 f"({verb} it {fmt(abs(top['delta']) * 100, 3)} points).")
         c = con["conflict"]
         if con["n"] >= 2:
             if c > 1.0:
-                self.conflict.setText(f"<span style='color:{T.BAD}'><b>The findings conflict</b></span> (score {fmt(c, 3)}). "
-                                      "Together they are much less likely than each is separately: a rare case, a wrong finding, or a gap in the model.")
+                self.conflict.setText(f"<span style='color:{T.BAD}'><b>The findings conflict</b></span> (score {fmt(c, 3)}): rare case, wrong finding, or model gap.")
             elif c > 0:
-                self.conflict.setText(f"Mild tension between the findings (score {fmt(c, 3)}). Usually nothing to worry about.")
+                self.conflict.setText(f"Mild tension between the findings (score {fmt(c, 3)}).")
             else:
                 self.conflict.setText(f"The findings fit together (conflict score {fmt(c, 3)}).")
         else:
-            self.conflict.setText("Enter two or more findings to check whether they fit together.")
+            self.conflict.setText("")
 
 
 # ------------------------------------------------------------------ scenarios
@@ -916,13 +913,11 @@ class ScenariosPanel(Panel):
                     elif v == min(good):
                         self.table.item(i, 1 + j).setForeground(QColor(T.BAD))
         if not net.cases:
-            self.reading.setText("A scenario is a saved set of findings: one case you want to come back to. Enter some evidence, click "
-                                 "Save current, and build up a few to compare.")
+            self.reading.setText("Enter evidence, then Save current.")
         elif not ticked:
-            self.reading.setText("Tick two or more scenarios to compare them side by side. Double-click one to load it.")
+            self.reading.setText("Tick scenarios to compare. Double-click to load.")
         else:
-            self.reading.setText("Each column is one scenario. Green is the highest value in a row, red the lowest. "
-                                 "Rows are your targets and watched nodes.")
+            self.reading.setText("Green: highest in the row. Red: lowest.")
 
     def _cell(self, r, c):
         it = self.table.item(r, 0)

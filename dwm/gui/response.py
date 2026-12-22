@@ -201,11 +201,10 @@ class ResponsePanel(QWidget):
             show_v = lambda v: pct(v)
         a, b = vals[0], vals[-1]
         if max(vals) - min(vals) < 1e-9:
-            self.text.setText(f"{p.name} makes no difference here: {what} is {show_v(a)} at every one of its states.")
+            self.text.setText(f"No difference: always {show_v(a)}")
         elif len(vals) == 2:
             change = points(abs(a - b) * 100) if (n.n == 2 or exp is None) else num(abs(a - b), 3)
-            self.text.setText(f"With {p.name} = {names[0]}, {what} is {show_v(a)}. With {names[1]} it is {show_v(b)}: "
-                              f"{change} {'higher' if a > b else 'lower' if a < b else 'apart'} with {names[0]}.")
+            self.text.setText(f"{names[0]} {show_v(a)}, {names[1]} {show_v(b)}: {change} {'higher' if a > b else 'lower' if a < b else 'apart'} with {names[0]}")
         else:
             k_hi = max(range(len(vals)), key=lambda i: vals[i])
             k_lo = min(range(len(vals)), key=lambda i: vals[i])
@@ -366,7 +365,7 @@ class RegressionDialog(QDialog):
         if self.base is not None and self.kind == "logistic":
             self._intercept_typed()
         if not n.parents:
-            lay.addWidget(hint("This node has no parents yet, so the equation is only its intercept. Draw arrows into it first."))
+            lay.addWidget(hint("No parents yet. Draw an arrow into it."))
         self.preview = QLabel()
         self.preview.setWordWrap(True)
         self.preview.setFont(T.font(9.5, mono=True))
@@ -402,12 +401,10 @@ class RegressionDialog(QDialog):
         self.base_row.setVisible(logistic)
         self.zero_note.setVisible(not logistic)
         if logistic:
-            self.intro.setText(f"Logistic regression: the chance that {n.name} is {self.first_name} is worked out from a score, "
-                               "score = intercept + coefficient × each parent, and chance = 1 / (1 + e^−score).")
+            self.intro.setText("score = intercept + coefficient × each parent,   chance = 1 / (1 + e^−score)")
             self.col_title.setText("Odds ratio" if self.as_or.isChecked() else "Coefficient")
         else:
-            self.intro.setText(f"Linear: the chance that {n.name} is {self.first_name} = intercept + coefficient × each parent. "
-                               "A coefficient of 0.10 adds ten percentage points. A result below 0% or above 100% is held at the edge.")
+            self.intro.setText("chance = intercept + coefficient × each parent   (0.10 adds 10 points)")
             self.col_title.setText("Adds to the chance")
         QTimer.singleShot(0, self._fit)
 
@@ -522,20 +519,18 @@ class RegressionDialog(QDialog):
         self.ok_button.setEnabled(spec is not None)
         if spec is None:
             self.preview.setText("")
-            self.says.setText("One of the numbers cannot be read yet. An odds ratio must be above zero; the spread must be above zero.")
+            self.says.setText("A number is missing or not above zero.")
             return
         self.preview.setText(D.regression_formula(spec))
         n = self.doc.net.nodes[self.nid]
         if self.kind == "logistic":
             p0 = 1 / (1 + math.exp(-spec["intercept"]))
-            self.says.setText(f"With every term at zero the chance of {n.states[0].label or n.states[0].name} is {pct(p0)}. "
-                              "A coefficient of 0.69 doubles the odds for each step; 0 leaves them unchanged.")
+            self.says.setText(f"All terms zero: {pct(p0)}.  Coefficient 0.69 doubles the odds.")
         elif self.kind == "additive":
             p0 = min(1.0, max(0.0, spec["intercept"]))
-            self.says.setText(f"With every term at zero the chance of {n.states[0].label or n.states[0].name} is {pct(p0)}. "
-                              "Each coefficient is added to that chance for one step of its parent.")
+            self.says.setText(f"All terms zero: {pct(p0)}")
         else:
-            self.says.setText(f"With every term at zero the average of {n.name} is {num(spec['intercept'], 4)}.")
+            self.says.setText(f"All terms zero: average {num(spec['intercept'], 4)}")
 
     def _accept(self):
         spec = self.spec()
