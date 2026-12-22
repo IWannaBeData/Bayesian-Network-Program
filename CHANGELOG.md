@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.9.0 (22 December 2026)
+
+- Data > Test accuracy replaces "Test against cases": add one or more tables of real people (or a whole folder), choose the outcome, and see for each
+  table how far the network is off, how well it ranks people, and a picture of the real share and the network's answer per group.
+- Survey weights are used, a yes/no column can stand for one state of a node, columns can be matched by hand, and the results can be saved
+  as a workbook.
+
 ## 1.8.1 (22 December 2026)
 
 - Fixed: "Open" (the button, File > Open and Ctrl+O) stopped with an error since 1.6.0. No button or menu entry can hand its command a wrong value

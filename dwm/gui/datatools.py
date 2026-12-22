@@ -1,5 +1,4 @@
-"""Working with data files: update the tables from new cases, test the model against cases,
-score a file, generate cases, and the most-likely-explanation readout."""
+"""Working with data files: update the tables from new cases, score a file, generate cases, and the most-likely-explanation readout."""
 from __future__ import annotations
 
 import os
@@ -15,7 +14,7 @@ from ..core import learn as L
 from ..core.model import CHANCE, UTILITY
 from ..io import tabular
 from . import theme as T
-from .charts import CalibrationChart, pct
+from .charts import pct
 from .document import settings
 from .panels import TargetPicker, cell, make_table
 from .widgets import HelpButton, natural_key, button, fmt, heading, hint, link, reading, row
@@ -349,66 +348,6 @@ class UpdateDialog(QDialog):
         self.doc.commit("Update from data", "params")
         self.doc.message.emit(f"Updated {len(ids)} table{'s' if len(ids) != 1 else ''} from data. Undo (Ctrl+Z) reverses it.")
         self.accept()
-
-
-# ------------------------------------------------------------------ test against cases
-
-class TestDialog(QDialog):
-    def __init__(self, doc, parent=None):
-        super().__init__(parent)
-        self.doc = doc
-        self.setWindowTitle("Test the model against cases")
-        self.resize(940, 720)
-        lay = QVBoxLayout(self)
-        lay.setSpacing(8)
-        lay.addWidget(row(QLabel("Hide the target in each case, predict it from the other columns, and compare with the truth."),
-                          HelpButton("test"), None))
-        self.file = DataFile(doc)
-        lay.addWidget(self.file)
-        self.picker = TargetPicker(doc, "Predict")
-        lay.addWidget(row(self.picker, None, button("Run the test", self.run, primary=True)))
-        self.reading = reading("Choose a file with a column for the target, then run the test.")
-        lay.addWidget(self.reading)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        self.calib = CalibrationChart()
-        split.addWidget(self.calib)
-        self.conf = make_table(["True state"], 0)
-        split.addWidget(self.conf)
-        lay.addWidget(split, 1)
-        lay.addWidget(row(None, button("Close", self.reject)))
-
-    def run(self):
-        data = self.file.data()
-        nid, st = self.picker.current()
-        if not data or nid is None:
-            self.reading.setText("Choose a file first.")
-            return
-        net = self.doc.net
-        try:
-            res = _busy(lambda: L.score_cases(net, data, nid, st))
-        except Exception as e:      # noqa: BLE001
-            self.reading.setText(f"Could not run the test: {e}")
-            return
-        t = net.nodes[nid]
-        auc = res["auc"]
-        if auc != auc:
-            auc_text = "AUC cannot be computed because the cases contain only one outcome"
-        else:
-            word = "no better than chance" if auc < 0.6 else "fair" if auc < 0.7 else "good" if auc < 0.8 else "very good" if auc < 0.9 else "excellent"
-            auc_text = f"AUC {fmt(auc, 3)} ({word} at ranking cases)"
-        self.reading.setText(f"<b>{res['n']:,} cases.</b> Accuracy {pct(res['accuracy'])}: the most likely state was the true one that often. "
-                             f"{auc_text}. Brier score {fmt(res['brier'], 3)} and log loss {fmt(res['log_loss'], 3)} (lower is better for both).")
-        self.calib.set_data(res["calibration"], title=f"Calibration for {t.name} = {res['state']}")
-        states = res["states"]
-        self.conf.setColumnCount(1 + len(states))
-        self.conf.setHorizontalHeaderLabels(["True state ↓ / predicted →"] + states)
-        self.conf.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self.conf.setRowCount(len(states))
-        m = res["confusion"]
-        for i, s in enumerate(states):
-            self.conf.setItem(i, 0, cell(s, bold=True))
-            for j in range(len(states)):
-                self.conf.setItem(i, 1 + j, cell(f"{int(m[i, j]):,}", True, color=T.GOOD if i == j else (T.BAD if m[i, j] else T.TEXT_3)))
 
 
 # ------------------------------------------------------------------ score a file

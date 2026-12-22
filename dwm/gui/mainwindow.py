@@ -28,7 +28,8 @@ from ..io import excel as XL
 from . import theme as T
 from .arrownumbers import asks_when_drawn, open_arrow_numbers, usable
 from .canvas import ArcItem, BoxItem, CanvasScene, CanvasView, NoteItem
-from .datatools import BatchDialog, GenerateDialog, MpeDialog, TestDialog, UpdateDialog
+from .accuracyview import AccuracyDialog
+from .datatools import BatchDialog, GenerateDialog, MpeDialog, UpdateDialog
 from .document import CLIP_MIME, Document, app_data_dir, recent_files, settings
 from .evlib import EvidenceLibraryWindow, Library
 from .extras import ReportDialog, add_test_dialog
@@ -719,7 +720,8 @@ class MainWindow(QMainWindow):
         self.a_continue = A_("Continue the long run", self.doc.continue_run, tip="Go on with a long run that was stopped or saved with the file", menu_path="Analyze")
 
         self.a_update = A_("Update from new data…", lambda: run_dialog(UpdateDialog(self.doc, self)), None, "data", menu_path="Data")
-        self.a_test = A_("Test against cases…", lambda: run_dialog(TestDialog(self.doc, self)), None, "flask", menu_path="Data")
+        self.a_test = A_("Test accuracy…", lambda: run_dialog(AccuracyDialog(self.doc, self)), None, "flask",
+                         tip="Compare the network with one or more tables of real people", menu_path="Data")
         self.a_batch = A_("Score a file of cases…", lambda: run_dialog(BatchDialog(self.doc, self)), menu_path="Data")
         self.a_generate = A_("Generate cases…", lambda: run_dialog(GenerateDialog(self.doc, self)), menu_path="Data")
         self.a_evlib = A_("Evidence Library…", self.evidence_library, None, "library",
@@ -2721,7 +2723,7 @@ class MainWindow(QMainWindow):
                  "A workbook becomes a network when it has a sheet named Nodes (one row per node), or a sheet with the "
                  "two columns From and To (one row per arrow). File > Export > Excel workbook writes the network you have open as one, to see how it is laid out.\n\n"
                  "If its rows are cases, one row per person or event, use it from the Data menu instead: "
-                 "Update from new data, Test against cases, or Score a file of cases.")
+                 "Update from new data, Test accuracy, or Score a file of cases.")
             return None
         if not isinstance(net, Network):            # a library too big for one web: choose from it first
             self.evidence_library(net)

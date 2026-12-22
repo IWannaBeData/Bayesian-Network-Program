@@ -1023,24 +1023,31 @@ TOPICS = [
             "the dialog, and <b>Only “section”</b> ticks just the section you had open. <b>Leave verified nodes unticked</b> "
             "protects numbers you have already reviewed. The line above the list also says how well the tables fit this file "
             "before and after: the typical probability they gave to each recorded value. It always rises a little, because the "
-            "tables are being fitted to these very cases; for a fair check use <b>Data → Test against cases</b> with a file the "
+            "tables are being fitted to these very cases; for a fair check use <b>Data → Test accuracy</b> with a file the "
             "network has not seen.")
      + note("Only table nodes are updated. Nodes defined by independent causes, risk factors or equations are left alone and listed as skipped.")),
 
-    ("test", "Working with data", "Testing the model against cases",
-     "Hide the answer in each case, predict it, and see how often the model is right.",
-     "<p>With a file of real cases you can check the model. For each case the app hides the target, enters everything else as evidence, "
-     "and compares the prediction with the truth.</p>"
-     "<ul><li><b>Accuracy</b>: how often the most likely state was the true one.</li>"
-     "<li><b>AUC</b>: how well the model ranks cases, from 0.5 (no better than chance) to 1 (perfect).</li>"
-     "<li><b>Calibration</b>: when the model says 30%, does it happen about 30% of the time? Points on the diagonal are well calibrated.</li>"
-     "<li><b>Confusion table</b>: counts of each true state against each predicted state.</li></ul>"
-     + ex("Say a file holds 200 deliveries with the true outcome in one column (made-up numbers). The app predicts each outcome "
-          "from the other columns. If the most likely state is right for 170 of them, accuracy is 85%. If the model said “about 30%” "
-          "for 50 of the deliveries and 14 of those were late (28%), that point sits close to the diagonal: well calibrated. "
-          "To try it without data of your own, use <b>Data → Generate cases…</b> to make a file, and test "
-          "against that file.")
-     + here("<b>Data → Test against cases…</b>")),
+    ("test", "Working with data", "Test accuracy",
+     "Compare the network with one or more tables of real people.",
+     "<p>Add the data sets, choose the outcome and click <b>Run the test</b>. The app puts people in groups by what is known about them "
+     "(the same age group, smoking, blood pressure and so on), counts how many in each group really have the outcome, and asks the "
+     "network the same question.</p>"
+     "<p><b>The data.</b> A .csv or .xlsx file with one row per person (or case) and one column per node, named like the node. The cells "
+     "hold the node's states, such as yes and no; empty means not known. A yes/no column can also be named like one state of a node with several. "
+     "If a column has another name, select the data set and click <b>Columns…</b> A column named “Survey weight” is used as the "
+     "weight of each person; with columns “Stratum” or “Cluster” the ranges are made wider, as a rough allowance.</p>"
+     "<ul><li><b>Off by</b>: how far the network is from the real share of a group, in percentage points, averaged over people. Compare it with "
+     "how far off you would be by giving everybody the average.</li>"
+     "<li><b>Ranking</b>: of one person who has it and one who does not, how often the network gives the first the higher chance. 50% is a coin "
+     "toss, 100% is perfect. It is also called AUC.</li>"
+     "<li><b>Groups in range</b>: in how many groups the network's answer lies inside the 95% range of the real share.</li></ul>"
+     + ex("In a made-up file, 200 smokers over 60 include 24 with the outcome: really 12%, and with 200 people the 95% range is 8% to 17%. If the "
+          "network says 15% it is off by 3 points and inside the range.")
+     + here("<b>Data → Test accuracy…</b> Every data set gets a row of its own; click one to see its groups. <b>Known about each person</b> "
+            "lists what the network is told. The app takes up to four things that come before the outcome in the network and tell the most about it, "
+            "and leaves out a column that is part of how the outcome is defined.")
+     + note("Test with people the network's numbers do not come from. A network does well on the data it was made from, and that says little "
+            "about other people. Groups of fewer than 60 people are not compared, because their real share is too uncertain.")),
 
     ("batch", "Working with data", "Scoring many cases and generating cases",
      "Run a whole file through the model, or simulate cases from it.",
