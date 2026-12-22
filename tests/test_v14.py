@@ -13,6 +13,12 @@ from dwm.io import excel, native
 from dwm.io import tabular as TB
 
 
+@pytest.fixture(scope="module")
+def gui():
+    widgets = pytest.importorskip("PySide6.QtWidgets")
+    yield widgets.QApplication.instance() or widgets.QApplication([])
+
+
 def random_net(rng, n=6):
     net = Network("t")
     ids = [f"n{i}" for i in range(n)]
