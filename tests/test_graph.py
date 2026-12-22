@@ -403,6 +403,21 @@ def test_the_window_follows_the_network(gui):
     assert w.gone and not graph._windows(doc)
 
 
+def test_the_value_that_is_set_is_marked(gui):
+    doc, w = show(gui)
+    assert w.chart.here is None
+    doc.set_value("speed", 70)
+    settle(gui)
+    assert w.chart.here == pytest.approx((70, 44)) and w.chart.grab().width() > 0
+    doc.clear_all_evidence()
+    settle(gui)
+    assert w.chart.here is None
+    w.close()
+    doc, w = show(gui, "crash")
+    assert w._want == "speed"               # the parent with numbers comes first
+    w.close()
+
+
 def test_pictures_and_themes(gui):
     from dwm.gui import theme as T
     doc, w = show(gui)

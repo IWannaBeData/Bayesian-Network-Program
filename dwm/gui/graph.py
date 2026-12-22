@@ -43,6 +43,7 @@ class DataChart(ChartWidget):
         self.xlabel = self.ylabel = ""
         self.curve = None                   # (xs, ys) of the equation
         self.dots = []                      # (x, y) of the equation, one per state, where it has no curve
+        self.here = None                    # (x, y) of the value this parent is set to now
         self.names = None                   # [(x, name)] where X stands for named states
         self.points = []
         self.fit = None
@@ -170,6 +171,11 @@ class DataChart(ChartWidget):
         for x, y in self.dots:
             c = px(x, y)
             p.drawRect(QRectF(c.x() - 4, c.y() - 4, 8, 8))
+        if self.here:
+            c = px(*self.here)
+            p.setPen(QPen(T.qc(T.EVIDENCE), 1.4))
+            p.setBrush(T.qc(T.SET_BAR))
+            p.drawPolygon([QPointF(c.x(), c.y() - 6), QPointF(c.x() + 6, c.y()), QPointF(c.x(), c.y() + 6), QPointF(c.x() - 6, c.y())])
         if self.over is not None and not self.hold and xa <= self.over <= xb:
             p.setPen(QPen(T.qc(T.TEXT_3, 120), 1, Qt.PenStyle.DotLine))
             x = px(self.over, ya).x()
@@ -216,6 +222,8 @@ class DataChart(ChartWidget):
         parts = []
         if self.curve or self.dots:
             parts.append(("Equation", "line" if self.curve else "square"))
+        if self.here:
+            parts.append(("Set now", "set"))
         kinds = {pt.get("from") == "equation" for pt in self.points if F.drawable(pt, self.chance)}
         if False in kinds:
             parts.append(("Your points", "dot"))
@@ -238,6 +246,10 @@ class DataChart(ChartWidget):
                 p.setPen(QPen(T.qc(T.ACCENT), 1.6))
                 p.setBrush(T.qc(T.ACCENT_SOFT))
                 p.drawRect(QRectF(x + 8, y - 4, 8, 8))
+            elif kind == "set":
+                p.setPen(QPen(T.qc(T.EVIDENCE), 1.4))
+                p.setBrush(T.qc(T.SET_BAR))
+                p.drawPolygon([QPointF(x + 13, y - 5), QPointF(x + 18, y), QPointF(x + 13, y + 5), QPointF(x + 8, y)])
             else:
                 p.setPen(QPen(T.qc(T.TEXT), 1.3))
                 p.setBrush(T.qc(T.TEXT) if kind == "dot" else T.qc(T.PANEL))
@@ -571,7 +583,7 @@ class GraphWindow(QDialog):
             return
         net = self.doc.net
         if self._want not in n.parents:
-            self._want = n.parents[0]
+            self._want = next((q for q in n.parents if net.nodes[q].measured()), n.parents[0])     # a curve, if there is one
         shown = [(self.pick.itemData(i), self.pick.itemText(i)) for i in range(self.pick.count())]
         now = [(q, net.nodes[q].name) for q in n.parents]
         if shown != now:
@@ -594,7 +606,7 @@ class GraphWindow(QDialog):
     def _read_equation(self, n, p):
         """The curve of the node along this parent, from its own definition, with the other parents as they are now."""
         c, net = self.chart, self.doc.net
-        c.curve, c.dots, self.why = None, [], ""
+        c.curve, c.dots, c.here, self.why = None, [], None, ""
         held = []
         c.chance = n.n == 2
         self.plottable = n.n == 2 or n.state_values() is not None
@@ -625,6 +637,9 @@ class GraphWindow(QDialog):
                     c.dots = [(x, float(y)) for x, y in zip(xs, ys)]
             except Exception as e:      # noqa: BLE001 - shown to the user
                 self.why = "The equation could not be worked out: " + str(e)
+        at = (net.evidence.get(p.id) or {}).get("value")
+        if at is not None and c.curve and c.curve[0][0] <= at <= c.curve[0][-1]:
+            c.here = (float(at), self._along(float(at)))
         self.equation.setText(f"{n.id} = {n.expression}" if n.def_type == DEF_EXPR else "")
         self.equation.setVisible(n.def_type == DEF_EXPR)
         bits = [self.why] if self.why else []
@@ -632,8 +647,9 @@ class GraphWindow(QDialog):
         if free > 0 and not self.why:
             bits.append("The other parent is averaged at its current chances." if free == 1 else
                         f"The other {free} parents are averaged at their current chances.")
-        for q, s in held:
-            bits.append(f"{net.nodes[q].name} is kept at “{s}”, because how common it is, is not known.")
+        if held:
+            bits.append("Not known how common, so kept at: " + ", ".join(f"{net.nodes[q].name} = {s}" for q, s in held)
+                        + ". Set them in the network to see another case.")
         self.note.setText(" ".join(bits))
         self.note.setVisible(bool(bits))
 
@@ -884,14 +900,15 @@ class GraphWindow(QDialog):
         self._say_fit()
 
     def shape(self) -> str:
-        """The kind of line: what was chosen, else what the node's equation is, else straight."""
+        """The kind of line: what was chosen, else straight where the node's equation is a straight
+        line, else an S-curve, which never leaves 0% to 100%."""
         if not self.chart.chance:
             return "straight"
         if self.data["line"]:
             return self.data["line"]
         n = self.node
         spec = D.parse_regression(n.expression) if n is not None and n.def_type == DEF_EXPR else None
-        return "s" if spec and spec["kind"] == "logistic" else "straight"
+        return "straight" if spec and spec["kind"] == "additive" else "s"
 
     def _redraw(self, keep=False):
         c = self.chart
@@ -919,10 +936,7 @@ class GraphWindow(QDialog):
             return
         bits = []
         if c.curve and c.curve[0][0] <= x <= c.curve[0][-1]:
-            xs, ys = c.curve
-            j = min(max(1, bisect.bisect_left(xs, x)), len(xs) - 1)
-            f = (x - xs[j - 1]) / ((xs[j] - xs[j - 1]) or 1.0)
-            bits.append("equation " + self._short(ys[j - 1] + f * (ys[j] - ys[j - 1])))
+            bits.append("equation " + self._short(self._along(x)))
         bits += ["equation " + self._short(y) for v, y in c.dots if abs(v - x) < 1e-9]
         if self.fit and self.fit["ok"]:
             y, lo, hi = self.fit["at"]([x])
@@ -930,6 +944,13 @@ class GraphWindow(QDialog):
             bits.append(t + (f" ({self._short(lo[0])} to {self._short(hi[0])})" if lo is not None else ""))
         step = c.rounded(x, 0.0)[0]
         self.readout.setText(f"{c.xlabel} {self._x_text(step)}:  " + ",  ".join(bits) if bits else " ")
+
+    def _along(self, x: float) -> float:
+        """The equation's curve at x."""
+        xs, ys = self.chart.curve
+        j = min(max(1, bisect.bisect_left(xs, x)), len(xs) - 1)
+        f = (x - xs[j - 1]) / ((xs[j] - xs[j - 1]) or 1.0)
+        return ys[j - 1] + f * (ys[j] - ys[j - 1])
 
     def _short(self, v):
         if v != v:
@@ -974,7 +995,9 @@ class GraphWindow(QDialog):
         if f and not f["ok"]:
             text = f["why"]
         elif f:
-            num = lambda v, d=4: fmt(v, d).replace("-", "\u2212")               # noqa: E731
+            def num(v, d=4):                # small numbers keep three figures: 0.00372
+                d = max(d, 2 - math.floor(math.log10(abs(v)))) if 1e-4 <= abs(v) < 1 else d
+                return fmt(v, d).replace("-", "\u2212")
             sign = "−" if f["b"] < 0 else "+"
             body = f"{num(f['a'])} {sign} {num(abs(f['b']))} × X"
             text = f"<b>Y = {body}</b>" if f["line"] == "straight" else f"<b>log odds = {body}</b>"
@@ -996,7 +1019,7 @@ class GraphWindow(QDialog):
             elif f["bars"]:
                 bits.append(f"Only {f['bars']} of {f['n']} points have an error bar, so all points count the same")
             if f["scatter"]:
-                bits.append("The points scatter more than their error bars allow, so the interval is wider")
+                bits.append("The interval also allows for scatter beyond the error bars")
             made = sum(1 for p in pts if p.get("from") == "equation" and F.drawable(p, c.chance))
             if made:
                 bits.append(f"{'All' if made == f['n'] else made} {'points were' if made > 1 else 'point was'} read off the equation, not measured")

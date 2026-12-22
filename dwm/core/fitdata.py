@@ -332,7 +332,7 @@ def fit(points: list, chance: bool, line: str = "straight", bars: str = "95") ->
     """Fit y = a + b x, or (line "s") chance = 1 / (1 + e^-(a + b x)).
 
     -> {"ok": False, "why": text} or {"ok": True, "a", "b", "a_ci", "b_ci" (None: too few points to say), "n",
-    "weighted", "r2", "sd" (scatter around the line, unweighted), "scatter" (more than the bars allow), "at"(xs) ->
+    "weighted", "r2", "sd" (scatter around the line, unweighted), "scatter" (the interval was widened for it), "at"(xs) ->
     (y, low, high) with low and high None where a_ci is None}."""
     use = [p for p in points if drawable(p, chance)]
     if len(use) < 2:
@@ -391,7 +391,7 @@ def fit(points: list, chance: bool, line: str = "straight", bars: str = "95") ->
         factor = Z
         if weighted and dof > 0:
             over = t975(dof) * math.sqrt(chi2 / dof)
-            out["scatter"] = chi2 / dof > 1 and over > Z
+            out["scatter"] = over > Z
             factor = max(Z, over)
     else:
         factor = t975(dof) * math.sqrt(chi2 / dof) if dof > 0 else None
