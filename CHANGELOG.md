@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.1 (22 December 2026)
+
+- The double-counting check compares an arrow with its study's number also when the measure has a remark, as in "OR (matched
+  case-control)". Before, a number that was corrected by hand passed for the study's own, and could be corrected twice.
+
 ## 1.7.0 (22 December 2026)
 
 Double counting

@@ -589,3 +589,19 @@ def test_an_arrow_solved_along_the_way_never_turns_round_in_silence():
                 assert math.log(v) * math.log(papers[y]) > -1e-6
             kept += 1
     assert stopped > 3 and kept > 20
+
+
+@pytest.mark.parametrize("measure", ["OR", "OR (prevalent, matched case-control)", "odds of the event, crude"])
+def test_a_number_corrected_by_hand_is_not_taken_for_the_papers(measure):
+    net = triangle("none")
+    O.subtract(net, "Obesity", "Stroke")
+    a = net.arcs["Obesity", "Stroke"]
+    said = a.overlap["paper"]["yes"]["v"]
+    a.overlap = {}                                  # as in a file that was corrected elsewhere
+    s = O.study_of(net, ("Obesity", "Stroke"))
+    s.measure = measure
+    f = get(net, "Obesity", "Stroke")
+    assert f.status == O.YES and f.paper == pytest.approx(said) and not f.fix
+    K.set_ratio(net, "Obesity", "Stroke", {"yes": (1.4, None, None)}, "odds")
+    s.used = True
+    assert not get(net, "Obesity", "Stroke").fix

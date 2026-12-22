@@ -459,6 +459,14 @@ def check(net: Network) -> list[Finding]:
 _CHANGED = "a double count was taken out here, and the number was changed afterwards"
 
 
+def _same_kind(measure: str, scale: str) -> bool:
+    """Is the paper's number the kind of ratio the node works with, so that the two can be compared? "OR (matched study)"
+    is an OR. A measure nobody knows counts as the same: a different number on the arrow must never pass for the paper's."""
+    short = re.sub(r"[(\[].*?[)\]]", " ", str(measure or "")).split(",")[0].strip()
+    kind = K.kind_of(measure) or K.kind_of(short)
+    return kind == scale or not kind and not K.like_rr(measure) and not K.like_rr(short)
+
+
 def _look(net: Network, m: _Map, x: str, c: str, ties: list[Tie], read: "_Reader | None" = None) -> Finding:
     ratios = read.ratios if read is not None else lambda *a: network_ratios(net, *a)
     f = Finding(c, x, ties=ties)
@@ -479,7 +487,7 @@ def _look(net: Network, m: _Map, x: str, c: str, ties: list[Tie], read: "_Reader
         by_hand = False
         if level is not None:
             f.paper = turn(paper[level])
-            said = s.number()[0] if s is not None and not rec and len(paper) == 1 and K.kind_of(s.measure) == n.effects.get("scale", "odds") else None
+            said = s.number()[0] if s is not None and not rec and len(paper) == 1 and _same_kind(s.measure, n.effects.get("scale", "odds")) else None
             if said and said > 0 and abs(math.log(said / f.paper)) > 0.01 and abs(math.log(said * f.paper)) > 0.01:
                 by_hand = True                      # the arrow holds another number than its paper
         if real and level is not None:
