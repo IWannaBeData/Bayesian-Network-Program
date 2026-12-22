@@ -20,8 +20,8 @@ There are 62 theorems. None uses `sorry` (Lean's word for a skipped proof), and 
 | Logistic regression is the same thing as the odds ratio rule | `oddsRule_is_logistic` | `Logistic.lean` |
 | A number such as age: each unit multiplies the odds by the same factor | `per_unit` | `Logistic.lean` |
 | A hazard ratio of 1 or more, used as a relative risk, can only overstate the chance | `hazardChance_le_risk` | `Hazard.lean` |
-| Relative risks where every cause has its own chance (planned for version 1.7): one cause alone gives exactly its relative risk, the chance never passes 100%, and it is never more than multiplying gives | `ownChance_one_raises`, `ownChance_one_lowers`, `ownChance_mem`, `ownRaise_le_mul` | `OwnChance.lean` |
-| Correcting unadjusted odds ratios for risk factors that occur together has at most one answer (a method being tried out, not in the program yet) | `overlap_unique` | `Overlap.lean` |
+| Relative risks where every cause has its own chance (since version 1.7): one cause alone gives exactly its relative risk, the chance never passes 100%, and it is never more than multiplying gives | `ownChance_one_raises`, `ownChance_one_lowers`, `ownChance_mem`, `ownRaise_le_mul` | `OwnChance.lean` |
+| Correcting unadjusted odds ratios for risk factors that occur together has at most one answer (used since version 1.7 by “Check for double counting”) | `overlap_unique` | `Overlap.lean` |
 | The exact checker equals the full sum over every combination | `total_eq_bruteForce` | `Checker.lean` |
 
 `Limits.lean` holds counterexamples: what is **not** valid. A relative risk is not an odds ratio, relative risks lose
