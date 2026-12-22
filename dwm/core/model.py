@@ -129,17 +129,26 @@ class Source:
     used: bool = False      # True when numbers in the model were derived from it
     row_id: str = ""        # row id in the Evidence Library, if imported
     figures: list = field(default_factory=list)   # attachment uids
+    # for ranking studies that disagree (see ranking.py); kept as typed
+    journal: str = ""
+    impact_factor: str = ""
+    citations: str = ""     # how often the paper was cited
+    corrections: str = ""   # one of ranking.CORRECTIONS; "" = nobody checked
+    correction_note: str = ""   # link to or words of the notice
+    rank: str = ""          # the person's own rank (1 = most important)
+    custom: dict = field(default_factory=dict)    # fields of your own
 
     FIELDS = ["uid", "citation", "paper_id", "doi", "pmid", "url", "year", "study_type", "measure",
               "value", "ci_low", "ci_high", "p_value", "adjustment", "comparator", "population", "n",
-              "followup", "setting", "location", "quote", "notes", "used", "row_id", "figures"]
+              "followup", "setting", "location", "quote", "notes", "used", "row_id", "figures", "journal",
+              "impact_factor", "citations", "corrections", "correction_note", "rank", "custom"]
 
     def to_dict(self):
         d = {}
         for k in self.FIELDS:
             v = getattr(self, k)
-            if v not in ("", [], False, None) or k == "uid":
-                d[k] = v
+            if v not in ("", [], {}, False, None) or k == "uid":
+                d[k] = copy.deepcopy(v) if isinstance(v, (list, dict)) else v
         return d
 
     @classmethod
@@ -147,7 +156,7 @@ class Source:
         s = cls()
         for k in cls.FIELDS:
             if k in d:
-                setattr(s, k, d[k])
+                setattr(s, k, copy.deepcopy(d[k]) if isinstance(d[k], (list, dict)) else d[k])
         return s
 
     def short(self) -> str:
@@ -936,7 +945,10 @@ class Network(Info):
         if c.noisy:
             c.noisy.setdefault("strengths", {})[p.id] = {}
         if c.effects:
+            from .definitions import absent_state
             c.effects.setdefault("factors", {})[p.id] = {}
+            if absent_state(p) != p.n - 1:
+                c.effects.setdefault("ref", {})[p.id] = p.states[absent_state(p)].name
         c.invalidate()
 
     def _detach_parent(self, c: Node, pid: str):

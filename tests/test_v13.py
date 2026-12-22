@@ -412,3 +412,236 @@ def test_time_steps_leave_quoted_states_alone():
     for s in range(3):
         assert r[index[("flare", s)]][0] == pytest.approx(p)
         p = 0.8 * p + 0.1 * (1 - p)
+
+
+# ------------------------------------------------------------------ Excel
+
+def book(tmp_path, **sheets):
+    from openpyxl import Workbook
+    from dwm.io import excel
+    wb = Workbook()
+    wb.remove(wb.active)
+    for name, rows in sheets.items():
+        ws = wb.create_sheet(name.replace("_", " "))
+        for r in rows:
+            ws.append(r)
+    path = str(tmp_path / "book.xlsx")
+    wb.save(path)
+    net = excel.load(path)
+    return net, " ".join(net.import_report.lines())
+
+
+def test_states_that_differ_by_a_sign_are_two_states(tmp_path):
+    net, said = book(tmp_path, Nodes=[["Node", "States"], ["BMI", "<30; >=30"], ["Knee pain", "yes; no"]],
+                     Connections=[["From", "To"], ["BMI", "Knee pain"]],
+                     Probabilities=[["Node", "When", "State", "Probability"], ["BMI", "", "<30", 0.7],
+                                    ["Knee pain", "BMI = <30", "yes", 0.1], ["Knee pain", "BMI = >=30", "yes", 0.4]])
+    n = net.nodes["knee_pain"]
+    assert np.allclose(n.table, [[0.1, 0.9], [0.4, 0.6]]) and net.nodes["bmi"].table[0] == pytest.approx(0.7)
+    net, said = book(tmp_path, Connections=[["From", "To"], ["HbA1c <7", "x"], ["HbA1c >7", "x"], ["糖尿病", "x"], ["抑うつ", "x"]])
+    assert len(net.nodes) == 5
+
+
+def test_names_with_the_separating_signs_inside(tmp_path):
+    net, said = book(tmp_path, Nodes=[["Node"], ["Is a smoker"], ["LDL = high"], ["Cough"]],
+                     Connections=[["From", "To"], ["Is a smoker", "Cough"], ["LDL = high", "Cough"]],
+                     Probabilities=[["Node", "When", "State", "Probability"],
+                                    ["Cough", "Is a smoker: yes; LDL = high = no", "yes", 0.3]])
+    assert net.nodes["cough"].table[0, 1, 0] == pytest.approx(0.3), said
+
+
+def test_a_number_for_the_no_state_is_not_given_to_yes(tmp_path):
+    net, said = book(tmp_path, Nodes=[["Node"], ["A"], ["B"]], Connections=[["From", "To"], ["A", "B"]],
+                     Model_numbers=[["Node", "What", "Parent", "Parent level", "State", "Value", "95% low", "95% high"],
+                                    ["B", "baseline chance", "", "", "no", 0.9, 0.85, 0.95],
+                                    ["B", "odds ratio", "A", "yes", "no", 0.5, 0.25, 0.8],
+                                    ["B", "odds ratio", "A", "yes", "perhaps", 7, "", ""]])
+    e = net.nodes["b"].effects
+    assert e["baseline"] == pytest.approx([0.1, 0.9]) and e["baseline_ci"] == pytest.approx([0.05, 0.15])
+    assert e["factors"]["a"]["yes"]["v"] == pytest.approx([2.0]) and e["factors"]["a"]["yes"]["hi"] == pytest.approx([4.0])
+    assert "no state “perhaps”" in said
+
+
+def test_a_ratio_on_an_arrow_is_about_the_parent_being_present(tmp_path):
+    net, said = book(tmp_path, Nodes=[["Node", "States", "Baseline chance"], ["A", "no; yes", 0.7], ["B", "yes; no", 0.1]],
+                     Connections=[["From", "To", "Ratio", "Ratio kind"], ["A", "B", 3, "OR"]])
+    assert net.query("b", {"a": "yes"})["yes"] == pytest.approx(0.25)
+    assert net.query("b", {"a": "no"})["yes"] == pytest.approx(0.1)
+
+
+def test_a_starting_chance_on_a_node_with_arrows_is_kept(tmp_path):
+    net, said = book(tmp_path, Nodes=[["Node", "Baseline chance"], ["A", 0.2], ["B", 0.1]],
+                     Connections=[["From", "To", "Measure", "Value", "Used in the model"], ["A", "B", "OR", 3, "yes"]])
+    assert net.query("b")["yes"] == pytest.approx(0.1) and "Use this number" in said
+
+
+def test_every_ranking_column_goes_out_and_in(tmp_path):
+    from dwm.io import excel
+    net, said = book(tmp_path, Connections=[["From", "To"], ["A", "B"]],
+                     Sources=[["From", "To", "Citation", "Journal", "Journal Impact Factor", "Number of citations", "Year", "Study type",
+                               "Corrections/Retractions", "Correction notice", "My rank", "Reviewer"],
+                              ["A", "B", "Example 1", "J Example", 12.3, 240, 2019, "cohort", "retracted in 2021", "doi:x", 2, "me"]])
+    s = net.arcs[("a", "b")].sources[0]
+    assert (s.journal, s.impact_factor, s.citations, s.year, s.study_type, s.corrections, s.correction_note, s.rank, s.custom) == \
+        ("J Example", "12.3", "240", "2019", "cohort", "Retracted", "doi:x", "2", {"Reviewer": "me"})
+    for k in ("Publication year", "Article type"):
+        assert k in [c[1] for c in excel.SOURCE_FIELDS]
+    path = str(tmp_path / "out.xlsx")
+    excel.save(net, path)
+    assert excel.load(path).arcs[("a", "b")].sources[0].to_dict() == s.to_dict()
+
+
+def test_arrow_marks_that_begin_with_no():
+    from dwm.io.excel import _confounding
+    assert [_confounding(x) for x in ("not set", "not sure", "no: clean", "None", "maybe", "normal")] == ["", "possible", "none", "none", "possible", ""]
+
+
+def test_a_decimal_comma_is_not_a_thousand():
+    from dwm.core.measures import parse_number
+    assert [parse_number(x) for x in ("1,37", "0,125", "1,234", "12,345,678", "1,234.5", "<0,05")] == [1.37, 0.125, 1234, 12345678, 1234.5, 0.05]
+
+
+def test_an_error_cell_is_an_empty_cell(tmp_path):
+    from openpyxl import Workbook
+    from dwm.io import tabular
+    wb = Workbook()
+    wb.active.append(["a", "b"])
+    wb.active.append(["#N/A", 1])
+    assert wb.active["A2"].data_type == "e"
+    wb.save(tmp_path / "e.xlsx")
+    assert tabular.read_xlsx(str(tmp_path / "e.xlsx"))[1] == ["", "1"]
+
+
+# ------------------------------------------------------------------ ranking
+
+def test_ranking_follows_the_persons_order():
+    from dwm.core import ranking as R
+    from dwm.core.model import Source
+    net = Network("t")
+    old_big = Source(citation="old", year="1999", impact_factor="40", study_type="Meta-analysis of cohort studies", citations="1,200")
+    new_small = Source(citation="new", year="2022", impact_factor="3.1", study_type="randomised controlled trial", citations="9")
+    bare = Source(citation="bare")
+    gone = Source(citation="gone", year="2023", impact_factor="90", study_type="Systematic review", corrections="Retracted")
+    all_ = [bare, gone, new_small, old_big]
+
+    def order():
+        return [s.citation for s in R.ranked(all_, net)]
+    assert order() == ["old", "new", "bare", "gone"]
+    R.set_settings(net, order=["year"])
+    assert order() == ["gone", "new", "old", "bare"]
+    R.set_settings(net, order=["corrections", "impact_factor"])
+    assert order() == ["old", "new", "bare", "gone"]
+    R.set_settings(net, order=["corrections", "article_type"], types=["Randomized trial", "Meta-analysis"])
+    assert order()[0] == "new" and "article type" in R.reason(new_small, old_big, net)
+    bare.rank = "1"
+    assert order()[0] == "bare" and R.reason(bare, new_small, net).startswith("your rank 1")
+    assert Network.from_dict(net.to_dict()).settings["ranking"] == net.settings["ranking"]
+
+
+@pytest.mark.parametrize("text,state", [("retracted 2021", "Retracted"), ("No retraction", "None found"), ("erratum published", "Corrected"),
+                                        ("not checked", ""), ("Expression of Concern", "Expression of concern"), ("", ""), ("??", ""),
+                                        ("None found", "None found"), ("corrected", "Corrected")])
+def test_correction_words(text, state):
+    from dwm.core.ranking import correction_state
+    assert correction_state(text) == state
+
+
+def test_a_non_randomized_trial_is_not_a_randomized_one():
+    from dwm.core.ranking import DEFAULT_TYPES, type_place
+    assert type_place("non-randomized trial", DEFAULT_TYPES) is None
+    assert DEFAULT_TYPES[type_place("RCT", DEFAULT_TYPES)] == "Randomized trial"
+    assert DEFAULT_TYPES[type_place("systematic review with meta-analysis", DEFAULT_TYPES)] == "Systematic review and meta-analysis"
+
+
+# ------------------------------------------------------------------ using a study's number
+
+def study(measure, value, lo="", hi=""):
+    from dwm.core.model import Source
+    return Source(citation="Example (made up)", measure=measure, value=value, ci_low=lo, ci_high=hi)
+
+
+def test_a_study_puts_its_odds_ratio_into_the_math():
+    from dwm.core import linknumbers as K
+    net = Network("t")
+    net.add_node("diabetes", "Diabetes", cpt=[0.1, 0.9])
+    net.add_node("depression", "Depression", parents=["diabetes"])
+    s = study("OR", "2", "1.5", "2.7")
+    net.arcs[("diabetes", "depression")].sources.append(s)
+    where = ("arc", "diabetes", "depression")
+    with pytest.raises(ModelError, match="How common"):
+        K.use_study(net, where, s)
+    K.use_study(net, where, s, base=0.08)
+    assert s.used
+    assert net.query("depression", {"diabetes": "no"})["yes"] == pytest.approx(0.08)
+    assert net.query("depression", {"diabetes": "yes"})["yes"] == pytest.approx(2 * 0.08 / 0.92 / (1 + 2 * 0.08 / 0.92))
+    K.use_study(net, where, s, base=0.08, overall=True)
+    assert net.query("depression")["yes"] == pytest.approx(0.08)
+    t = study("RR", "3")
+    net.arcs[("diabetes", "depression")].sources.append(t)
+    K.use_study(net, where, t, base=0.08)
+    assert t.used and not s.used and net.query("depression", {"diabetes": "yes"})["yes"] == pytest.approx(0.24)
+
+
+def test_a_second_ratio_of_the_other_kind_means_the_same_change():
+    from dwm.core import linknumbers as K
+    net = two()                                 # cough: 30%, OR 3 for smoking
+    net.add_node("cold", "Cold", cpt=[0.2, 0.8])
+    net.add_arc("cold", "cough")
+    said = K.set_ratio(net, "cold", "cough", {"yes": (2.0, 1.5, 2.5)}, "risk")
+    assert "odds ratios" in said[0]
+    assert net.query("cough", {"smoking": "no", "cold": "yes"})["yes"] == pytest.approx(0.6)
+    assert net.query("cough", {"smoking": "yes", "cold": "no"})["yes"] == pytest.approx(0.5625)
+    before = net.to_dict()
+    with pytest.raises(ModelError, match="100%"):
+        K.set_ratio(net, "cold", "cough", {"yes": (4.0, None, None)}, "risk")
+    assert net.to_dict() == before
+
+
+def test_prevalence_and_test_accuracy():
+    from dwm.core import linknumbers as K
+    net = Network("t")
+    net.add_node("flu", "Flu")
+    net.add_node("test", "Test", states=["positive", "negative"], parents=["flu"])
+    K.use_study(net, ("node", "flu"), study("Prevalence", "5%", "3%", "8%"))
+    K.use_study(net, ("arc", "flu", "test"), study("Sensitivity", "0.9"))
+    K.use_study(net, ("arc", "flu", "test"), study("Specificity", "95", "90", "98"))
+    assert net.query("flu")["yes"] == pytest.approx(0.05) and net.nodes["flu"].table_hi[0] == pytest.approx(0.08)
+    assert np.allclose(net.nodes["test"].table, [[0.9, 0.1], [0.05, 0.95]])
+    assert net.nodes["test"].table_hi[1, 0] == pytest.approx(0.1)
+
+
+def test_why_nothing_moved():
+    from dwm.core import flow as F
+    net = Network("t")
+    for i in ("a", "b", "c", "d"):
+        net.add_node(i, i.upper(), cpt=[0.3, 0.7])
+    net.add_arc("a", "b")
+    net.observe("a", "yes")
+    w = F.why_still(net, "a", "b")
+    assert w["arrow"] == ("a", "b") and "same whether A is yes or no" in w["text"]
+    net.set_table("b", [[0.6, 0.4], [0.1, 0.9]])
+    net.add_arc("b", "c")
+    net.set_table("c", [[0.6, 0.4], [0.1, 0.9]])
+    net.observe("b", "yes")
+    assert "B lies between" in F.why_still(net, "a", "c")["text"]
+    net.clear_evidence("b")
+    net.add_arc("d", "b")
+    net.set_table("b", [[[0.6, 0.4], [0.3, 0.7]], [[0.5, 0.5], [0.1, 0.9]]])
+    assert "separate causes of B" in F.why_still(net, "a", "d")["text"]
+    assert "No arrows" in F.why_still(Network.from_dict({"nodes": [{"id": "x"}, {"id": "y"}]}), "x", "y")["text"]
+
+
+def test_a_regression_read_from_text_keeps_every_term():
+    net = Network("t")
+    net.add_node("a", "A")
+    net.add_node("b", "B", states=["x", "y", "z"])
+    net.add_node("c", "C", states=["lo", "hi"])
+    net.nodes["c"].states[0].value, net.nodes["c"].states[1].value = 1, 5
+    n = net.add_node("n", "N", parents=["a", "b", "c"])
+    n.def_type = "expression"
+    n.expression = 'logistic(-1 + 2*(a == "no") + 0.5*(b == "z") + 0.3*b + 0.7*(c == "hi") - 0.1*c)'
+    net.touch_structure()
+    want = np.array(D.full_cpt(net, n))
+    n.expression = D.regression_formula(D.plain_terms(net, n, D.parse_regression(n.expression)))
+    net.touch_params(n)
+    assert np.allclose(D.full_cpt(net, n), want)

@@ -283,7 +283,30 @@ def noisy_from_table(net, n: Node) -> dict:
 
 def default_effects(net, n: Node, scale="odds") -> dict:
     base = [0.1 / max(1, n.n - 1)] * (n.n - 1) + [0.9]
-    return {"scale": scale, "baseline": base, "ref": {}, "factors": {p: {} for p in n.parents}}
+    ref = {p: net.nodes[p].states[absent_state(net.nodes[p])].name for p in n.parents
+           if absent_state(net.nodes[p]) != net.nodes[p].n - 1}
+    return {"scale": scale, "baseline": base, "ref": ref, "factors": {p: {} for p in n.parents}}
+
+
+_NO_WORDS = {"no", "none", "absent", "never", "false", "0", "negative", "neg", "n", "normal", "not present", "without", "off"}
+
+
+def absent_state(p: Node) -> int:
+    """The state of a parent that means "it is not there": the only one whose name says so, else the last."""
+    says = [i for i, s in enumerate(p.states)
+            if any(" ".join(str(t or "").lower().split()) in _NO_WORDS for t in (s.name, s.label))]
+    return says[0] if len(says) == 1 else p.n - 1
+
+
+def noisy_levels(net, n: Node, pid: str) -> list[int]:
+    """The parent's states that need a strength: all but the one that means absent."""
+    p = net.nodes[pid]
+    off = [i for i, s in enumerate(p.states) if noisy_strength(net, n, pid, s.name)[-1] >= 1.0]
+    absent = absent_state(p)
+    skip = absent if absent in off or not off else (off[-1] if off else None)
+    if not off:
+        return list(range(p.n))
+    return [i for i in range(p.n) if i != skip]
 
 
 def effects_ref_index(net, n: Node, pid: str) -> int:
@@ -1038,6 +1061,50 @@ def parse_regression(text: str) -> dict | None:
             return None
         spec["sd"] = sd
     return spec
+
+
+def plain_terms(net, n: Node, spec: dict) -> dict:
+    """The same regression with one kind of term per parent, the kind the regression window shows: the parent's
+    number for a yes/no parent and for one whose states have numbers, one term per state (all but the last) for
+    any other. A term for a state of a parent with numbers of its own has no such form and stays as it is."""
+    out = {k: v for k, v in spec.items() if k != "terms"}
+    b0 = float(spec.get("intercept", 0.0))
+    coef: dict[tuple, float] = {}
+
+    def add(pid, state, c):
+        coef[(pid, state)] = coef.get((pid, state), 0.0) + c
+    for t in spec.get("terms", []):
+        pid, c = t["parent"], float(t["coef"])
+        p = net.nodes.get(pid)
+        if p is None or pid not in n.parents:
+            add(pid, t.get("state"), c)
+            continue
+        numbers = p.state_values()
+        state = t.get("state")
+        if state is not None:
+            try:
+                i = p.state_index(state)
+            except ModelError:
+                continue                        # never true: no effect
+            if numbers is not None:
+                add(pid, p.states[i].name, c)
+            elif p.n == 2:
+                b0 += c * i
+                add(pid, None, c if i == 0 else -c)
+            elif i == p.n - 1:
+                b0 += c
+                for s in p.states[:-1]:
+                    add(pid, s.name, -c)
+            else:
+                add(pid, p.states[i].name, c)
+        elif numbers is None and p.n > 2:
+            for i, s in enumerate(p.states[:-1]):
+                add(pid, s.name, c * _state_number(p, i, None))
+        else:
+            add(pid, None, c)
+    out["intercept"] = b0
+    out["terms"] = [{"parent": pid, "state": st, "coef": c} for (pid, st), c in coef.items()]
+    return out
 
 
 def expression_at(net, n: Node, values: dict):

@@ -1,0 +1,157 @@
+"""Which study comes first when several report on the same thing.
+
+The person decides: a list of criteria, in the order they matter, kept in the network's settings. Studies are
+compared by the first criterion; only a tie there is settled by the next one, and so on. A study without that
+piece of information comes after those that have it. "My rank" on a study (1 = first) beats everything.
+
+Ranking only sorts. It never changes a number in the model."""
+from __future__ import annotations
+
+import re
+
+from .measures import parse_number
+
+CRITERIA = {
+    "corrections": ("Corrections/retractions", "nothing found first, then corrected, concern raised, retracted last"),
+    "article_type": ("Article type", "in the order of your list of types"),
+    "year": ("Publication year", "newest first"),
+    "impact_factor": ("Journal impact factor", "highest first"),
+    "citations": ("Number of citations", "most cited first"),
+    "sample_size": ("Sample size", "largest first"),
+}
+DEFAULT_ORDER = ["corrections", "article_type", "year", "citations", "impact_factor", "sample_size"]
+DEFAULT_OFF = ["sample_size"]
+DEFAULT_TYPES = ["Systematic review and meta-analysis", "Meta-analysis", "Systematic review", "Randomized trial",
+                 "Cohort", "Case-control", "Cross-sectional", "Survey", "Registry", "Case series", "Case report",
+                 "Narrative review", "Guideline", "Expert opinion"]
+
+CORRECTIONS = ["", "None found", "Corrected", "Expression of concern", "Retracted"]
+_CORRECTION_LEVEL = {"None found": 0, "Corrected": 1, "Expression of concern": 2, "Retracted": 3}
+
+
+def correction_state(text) -> str:
+    """One of CORRECTIONS from what was typed ("retracted 2021" -> Retracted). "" when it says nothing clear."""
+    t = " ".join(re.sub(r"[^a-z]+", " ", str(text or "").lower()).split())
+    if not t:
+        return ""
+    if re.match(r"(no|none|not|never|clean|nothing|without)\b", t):
+        return "None found" if not re.search(r"\b(checked|sure|known|assessed|searched)\b", t) else ""
+    if "retract" in t or "withdrawn" in t:
+        return "Retracted"
+    if "concern" in t:
+        return "Expression of concern"
+    if re.search(r"correct|errat|corrig|amend", t):
+        return "Corrected"
+    return ""
+
+
+def is_retracted(source) -> bool:
+    return correction_state(source.corrections) == "Retracted"
+
+
+def number(text):
+    """A plain number from a field ("12.3", "1,204"), else None."""
+    v = parse_number(text)
+    return v if v is not None and v == v else None
+
+
+def _words(text) -> list[str]:
+    t = str(text or "").lower().replace("randomis", "randomiz").replace("metaanal", "meta anal")
+    t = re.sub(r"\b(rct|randomized controlled trial|randomized clinical trial)\b", "randomized trial", t)
+    return [w for w in re.sub(r"[^\w]+", " ", t).split() if w not in ("and", "with", "of", "the", "a", "study", "studies")]
+
+
+def type_place(text, types) -> int | None:
+    """Where a study's article type stands in the list: the first entry whose words all occur in it."""
+    have = _words(text)
+    if not have:
+        return None
+    for i, t in enumerate(types):               # the very same words settle it
+        if _words(t) == have:
+            return i
+    for i, t in enumerate(types):
+        want = _words(t)
+        if want and all(w in have for w in want) and not (
+                want[0] in have and have.index(want[0]) > 0 and have[have.index(want[0]) - 1] in ("non", "not", "un")):
+            return i
+    return None
+
+
+def settings(net) -> dict:
+    """{"order": [criteria in use], "off": [criteria not in use], "types": [article types, best first]}"""
+    d = net.settings.get("ranking") if net is not None else None
+    d = d if isinstance(d, dict) else {}
+    order = [k for k in dict.fromkeys(d.get("order") or []) if k in CRITERIA] if "order" in d else \
+        [k for k in DEFAULT_ORDER if k not in DEFAULT_OFF]
+    off = [k for k in CRITERIA if k not in order]
+    types = [str(t).strip() for t in d.get("types") or [] if str(t).strip()] if "types" in d else list(DEFAULT_TYPES)
+    return {"order": order, "off": off, "types": list(dict.fromkeys(types))}
+
+
+def set_settings(net, order=None, types=None):
+    d = settings(net)
+    if order is not None:
+        d["order"] = [k for k in dict.fromkeys(order) if k in CRITERIA]
+    if types is not None:
+        d["types"] = list(dict.fromkeys(str(t).strip() for t in types if str(t).strip()))
+    net.settings["ranking"] = {"order": d["order"], "types": d["types"]}
+
+
+def _place(source, key, types):
+    """The study's place on one criterion, smaller = earlier; None when the study does not say."""
+    if key == "corrections":
+        return _CORRECTION_LEVEL.get(correction_state(source.corrections))
+    if key == "article_type":
+        return type_place(source.study_type, types)
+    text = {"year": source.year, "impact_factor": source.impact_factor, "citations": source.citations,
+            "sample_size": source.n}[key]
+    if key == "year":
+        m = re.search(r"\b(1[5-9]|20|21)\d\d\b", str(text or ""))
+        return -float(m.group(0)) if m else None
+    v = number(text)
+    return -v if v is not None else None
+
+
+def _step(source, key, types):
+    p = _place(source, key, types)
+    if key == "corrections":                    # not checked is worse than checked and fine, better than a correction
+        return 0.5 if p is None else float(p)
+    return (0, float(p)) if p is not None else (1, 0.0)
+
+
+def my_rank(source):
+    v = number(source.rank)
+    return v if v is not None and v > 0 else None
+
+
+def sort_key(source, net_or_settings):
+    st = net_or_settings if isinstance(net_or_settings, dict) else settings(net_or_settings)
+    mine = my_rank(source)
+    return ((0, mine) if mine is not None else (1, 0.0),
+            tuple(_step(source, k, st["types"]) for k in st["order"]))
+
+
+def ranked(sources, net) -> list:
+    """The studies, most important first. Studies that tie keep the order they were in."""
+    st = settings(net)
+    return sorted(sources, key=lambda s: sort_key(s, st))
+
+
+def reason(first, second, net) -> str:
+    """Why `first` stands before `second`, as a short phrase; "" when they tie."""
+    st = settings(net)
+    a, b = my_rank(first), my_rank(second)
+    if a is not None or b is not None:
+        if a != b:
+            return f"your rank {a:g}" + (f" against {b:g}" if b is not None else " against none")
+    for k in st["order"]:
+        x, y = _step(first, k, st["types"]), _step(second, k, st["types"])
+        if x != y:
+            return f"{CRITERIA[k][0].lower()}: {_shown(first, k)} before {_shown(second, k)}"
+    return ""
+
+
+def _shown(s, key) -> str:
+    v = {"corrections": correction_state(s.corrections) or "not checked", "article_type": s.study_type, "year": s.year,
+         "impact_factor": s.impact_factor, "citations": s.citations, "sample_size": s.n}[key]
+    return str(v).strip() or "not given"

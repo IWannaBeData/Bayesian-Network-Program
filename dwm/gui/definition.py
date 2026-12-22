@@ -171,7 +171,7 @@ class NoisyEditor(_Base):
             r += 1
         for pid in n.parents:
             p = net.nodes[pid]
-            for si, st in enumerate(p.states[:-1]):
+            for si, st in enumerate(p.states[i] for i in D.noisy_levels(net, n, pid)):
                 g.addWidget(_lab(p.name if si == 0 else "", tip=p.description), r, 0)
                 g.addWidget(_lab(st.label or st.name, "hint"), r, 1)
                 vec = D.noisy_strength(net, n, pid, st.name)

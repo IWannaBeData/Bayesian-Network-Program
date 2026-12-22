@@ -75,6 +75,8 @@ def read_xlsx(path: str, sheet: str | None = None) -> list[list[str]]:
                     text = shared[int(v.text)] if int(v.text) < len(shared) else ""
                 elif t == "inlineStr":
                     text = "".join(x.text or "" for x in c.iter("{%s}t" % _NS["m"]))
+                elif t == "e":
+                    text = ""                   # #N/A, #DIV/0! and the like hold no value
                 elif t == "b" and v is not None:
                     text = "TRUE" if v.text == "1" else "FALSE"
                 elif v is not None and v.text is not None:

@@ -14,7 +14,10 @@ def parse_number(text) -> float | None:
         return None
     if isinstance(text, (int, float)):
         return float(text)
-    s = str(text).strip().replace(",", "")
+    s = str(text).strip()
+    if re.fullmatch(r"[^\d]*(0|\d+),(\d{1,2}|\d{4,})\D*|[^\d]*0,\d+\D*", s) and "." not in s:
+        s = s.replace(",", ".")                 # 1,37 as written in much of Europe, not 137
+    s = s.replace(",", "")
     if not s:
         return None
     pct = s.endswith("%")

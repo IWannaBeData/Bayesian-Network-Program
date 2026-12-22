@@ -25,7 +25,9 @@ import re
 import numpy as np
 
 from ..core import definitions as D
+from ..core import flow as F
 from ..core import measures as M
+from ..core import ranking as R
 from ..core.model import (CHANCE, DECISION, DEF_EFFECTS, DEF_EXPR, DEF_NOISY, DEF_TABLE, RELATIONS, STATUSES, UTILITY,
                           Attachment, Case, ModelError, Network, Source, TextBox, file_type, slugify, unique_id)
 from . import tabular as TB
@@ -63,8 +65,15 @@ SOURCE_FIELDS = [
     ("doi", "DOI", 20, ()),
     ("pmid", "PMID", 11, ()),
     ("url", "Link", 26, ("url", "web address")),
-    ("year", "Year", 7, ()),
-    ("study_type", "Study type", 16, ("design",)),
+    ("journal", "Journal", 24, ("journal name",)),
+    ("impact_factor", "Journal impact factor", 11, ("impact factor", "jif", "journal if")),
+    ("citations", "Number of citations", 11, ("citation count", "citations", "times cited", "cited by", "no of citations")),
+    ("year", "Publication year", 11, ("year", "year of publication", "published")),
+    ("study_type", "Article type", 20, ("study type", "design", "study design", "type of study", "publication type")),
+    ("corrections", "Corrections/retractions", 18, ("corrections", "retractions", "correction", "retraction", "correction status",
+                                                    "retraction status", "corrections or retractions", "corrections and retractions")),
+    ("correction_note", "Correction notice", 24, ("retraction notice", "correction note", "notice")),
+    ("rank", "My rank", 9, ("rank", "importance")),
     ("measure", "Measure", 13, ("measure type",)),
     ("value", "Value", 10, ("reported value",)),
     ("ci_low", "95% low", 9, ("95% ci low", "ci low", "lower", "low")),
@@ -178,16 +187,20 @@ def _confounding(text) -> str:
     w = " ".join(str(text or "").lower().replace(":", " ").split())
     if not w:
         return ""
-    if w.startswith(("no", "clean", "none")):
-        return "none"
-    if w.startswith(("maybe", "possible", "yes", "perhaps", "unsure", "not sure")):
+    if w.startswith(("maybe", "possib", "yes", "perhaps", "unsure", "not sure")):
         return "possible"
+    if w.startswith(("not set", "not known", "not checked", "not assessed")):
+        return ""
+    if re.match(r"(no|clean|none|nothing)\b", w):
+        return "none"
     return ""
 
 
 def _norm(text) -> str:
-    """A header or a name reduced to what matters for matching: lower case, letters and digits, single spaces."""
-    return " ".join(re.sub(r"[^a-z0-9%+]+", " ", str(text or "").lower()).split())
+    """A header or a name reduced to what matters for matching: lower case, letters (of any alphabet) and digits,
+    single spaces. Signs that tell two names apart (<30 and ≥30) stay."""
+    t = str(text or "").lower().replace(">=", "≥").replace("<=", "≤")
+    return " ".join(re.sub(r"[^\w%+<>≤≥]+|_+", " ", t).split())
 
 
 def _yes(text, default=None):
@@ -261,6 +274,10 @@ class _Table:
         return str(row[i]).strip() if i is not None and i < len(row) else ""
 
 
+def _exact(text) -> str:
+    return " ".join(str(text or "").lower().split())
+
+
 class Report:
     """What an import did and what it could not place."""
 
@@ -319,7 +336,9 @@ README = [
     ("Sources: where the information comes from, one row per study. Fill Node for a study about one node, "
      "From and To for a study about the link between two, or Section for one about a whole section. Several rows may "
      "name the same node or the same pair, and one study may be repeated on several rows to file it in several places. "
-     "Values are kept exactly as typed.", TB.STYLE_WRAP),
+     "Values are kept exactly as typed. Journal impact factor, Number of citations, Publication year, Article type and "
+     "Corrections/retractions decide which study comes first when several disagree, in the order you choose in the "
+     "program; My rank (1 = first) beats them all. Leave a cell empty when you do not know: empty is not zero.", TB.STYLE_WRAP),
     ("Probabilities: the numbers of each table, one row per number. When names the situation (Rain = yes; Rush hour = no) "
      "and is left empty for a node without parents. A parent that is not named stands for all of its states. "
      "Leave the last state of a node out and it gets what is left over to 1. 20%, 0.2 and 1/5 all work.", TB.STYLE_WRAP),
@@ -333,7 +352,7 @@ README = [
     ("A workbook with one sheet and two columns, From and To, is enough: the nodes are made from the names and every row "
      "becomes an arrow. Add Citation, Measure, Value, 95% low and 95% high to those rows and each row also becomes a study "
      "on its arrow. Columns are found by their header, in any order.", TB.STYLE_WRAP),
-    ("A column the program does not know (for example Reviewer) is kept as a field of your own on that node or arrow.", TB.STYLE_WRAP),
+    ("A column the program does not know (for example Reviewer) is kept as a field of your own on that node, arrow or study.", TB.STYLE_WRAP),
     ("", None),
     ("Words the program understands", TB.STYLE_KEY),
     ("Kind: chance, decision, utility.   Defined by: table, independent causes, risk factors, equation.", TB.STYLE_WRAP),
@@ -390,6 +409,8 @@ def _node_refs(net: Network):
 
 def _source_row(s: Source, files: str = "") -> dict:
     return {"citation": s.citation, "paper_id": s.paper_id, "doi": s.doi, "pmid": s.pmid, "url": s.url, "year": s.year,
+            "journal": s.journal, "impact_factor": s.impact_factor, "citations": s.citations, "corrections": s.corrections,
+            "correction_note": s.correction_note, "rank": s.rank, **{("custom", k): v for k, v in s.custom.items()},
             "study_type": s.study_type, "measure": s.measure, "value": s.value, "ci_low": s.ci_low, "ci_high": s.ci_high,
             "p_value": s.p_value, "adjustment": s.adjustment, "comparator": s.comparator, "population": s.population,
             "n": s.n, "followup": s.followup, "setting": s.setting, "location": s.location, "quote": s.quote, "src_notes": s.notes,
@@ -500,6 +521,8 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
         for s in sub.sources:
             src_rows.append({"about_section": _section_path(net, sub.id), **_source_row(s, files_for(sub, s))})
 
+    src_custom = sorted({k[1] for d in src_rows for k in d if isinstance(k, tuple)})
+
     # ---- probabilities and model numbers
     prob_rows, model_rows = [], []
     skipped = []
@@ -541,7 +564,7 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
                                    "value": _n(leak[j]), "lo": _n(lci[0]) if n.n == 2 else "", "hi": _n(lci[1]) if n.n == 2 else ""})
             for pid in n.parents:
                 p = net.nodes[pid]
-                for st in p.states[:-1]:
+                for st in [p.states[i] for i in D.noisy_levels(net, n, pid)]:
                     vec = D.noisy_strength(net, n, pid, st.name)
                     ci = (d.get("ci", {}).get(pid) or {}).get(st.name) or [None, None]
                     for j, s in enumerate(n.states[:-1]):
@@ -612,8 +635,8 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
                {"used": ["yes", "no"], "relation": [r for r in RELATIONS if r], "status": [s for s in STATUSES if s],
                 "confounding": [w for w in CONFOUNDING_WORDS.values() if w],
                 "style": ["dash", "dot"]}),
-        _sheet("Sources", SOURCE_ABOUT + SOURCE_FIELDS, src_rows, (), ("citation", "quote", "src_notes"),
-               {"src_used": ["yes", "no"]}),
+        _sheet("Sources", SOURCE_ABOUT + SOURCE_FIELDS, src_rows, src_custom, ("citation", "quote", "src_notes"),
+               {"src_used": ["yes", "no"], "study_type": R.settings(net)["types"], "corrections": [c for c in R.CORRECTIONS if c]}),
         _sheet("Probabilities", PROB_COLS, prob_rows),
         _sheet("Model numbers", MODEL_COLS, model_rows, (),
                (), {"what": ["baseline chance", "background chance", "odds ratio", "relative risk", "chance alone"]}),
@@ -718,6 +741,7 @@ def load(path: str) -> Network:
     net = Network(os.path.splitext(os.path.basename(path))[0])
     later_pending: dict[str, str] = {}      # node id -> name of the node it is the next-step copy of
     by_name: dict[str, str] = {}
+    exact_name: dict[str, str] = {}
 
     def find_node(text, create=True):
         t = str(text or "").strip()
@@ -725,13 +749,13 @@ def load(path: str) -> Network:
             return None
         if t in net.nodes:
             return net.nodes[t]
-        nid = by_name.get(_norm(t))
+        nid = exact_name.get(_exact(t)) or (by_name.get(_norm(t)) if _norm(t) else None)
         if nid:
             return net.nodes[nid]
         if not create:
             return None
         n = net.add_node(unique_id(slugify(t) or "node", net.nodes), t)
-        by_name[_norm(t)] = n.id
+        by_name[_norm(t)] = exact_name[_exact(t)] = n.id
         rep.add("nodes")
         if "nodes" in found:
             rep.note(f"“{t}” was not on the Nodes sheet, so a yes/no node was made for it.", "auto-node")
@@ -787,9 +811,10 @@ def load(path: str) -> Network:
             if not name:
                 continue
             own_id = t.get(row, "id")
-            twin = _norm(name) in by_name and bool(own_id) and own_id not in net.nodes \
+            known = _exact(name) in exact_name or (bool(_norm(name)) and _norm(name) in by_name)
+            twin = known and bool(own_id) and own_id not in net.nodes \
                 and bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", own_id))
-            if _norm(name) in by_name and not twin:    # same name and no ID of its own: the same node again
+            if known and not twin:    # same name and no ID of its own: the same node again
                 rep.note(f"The node “{name}” is listed twice on the Nodes sheet; the first row was used.", "dup-node")
                 continue
             want = t.get(row, "id")
@@ -808,6 +833,7 @@ def load(path: str) -> Network:
                     fixed.append(s if seen[s] == 1 else f"{s} {seen[s]}")
                 states = fixed
             n = net.add_node(nid, name, kind, states, submodel=section_id(t.get(row, "section")) if t.get(row, "section") else "")
+            exact_name.setdefault(_exact(name), n.id)
             by_name.setdefault(_norm(name), n.id)   # a second node of the same name is pointed at by its ID
             rep.add("nodes")
             nums = [x.strip() for x in re.split(r"[;\n]", t.get(row, "numbers"))] if t.get(row, "numbers") else []
@@ -884,8 +910,16 @@ def load(path: str) -> Network:
                 for i, title in t.extra:
                     if i < len(row) and str(row[i]).strip():
                         arc.custom[title] = str(row[i]).strip()
+            else:
+                says = _yes(t.get(row, "used"))
+                if says is not None and says != arc.used:
+                    rep.note(f"The rows of {p.name} → {c.name} disagree on “Used in calculation”; the first row was followed "
+                             f"({'yes' if arc.used else 'no'}).", "used-differs")
             s = _source_from(t, row)
             if s is not None:
+                if not first:                   # what this row says beyond the first one belongs to its study
+                    s.custom = {title: str(row[i]).strip() for i, title in t.extra if i < len(row) and str(row[i]).strip()
+                                and str(row[i]).strip() != arc.custom.get(title)}
                 arc.sources.append(s)
                 rep.add("sources")
             if t.get(row, "q_ratio") or t.get(row, "q_alone"):
@@ -910,11 +944,17 @@ def load(path: str) -> Network:
                                mt.get(row, "value"), mt.get(row, "lo"), mt.get(row, "hi")))
     for cid, pid, kind, ratio, lo, hi, alone in quick:
         p = net.nodes[pid]
+        absent = D.absent_state(p)              # the ratio is about the parent being present, whichever state comes first
+        level = p.states[0 if absent else 1].name
         if ratio:
             w = "rr" if _norm(kind) in WHAT_WORDS["rr"] else "or"
-            model_rows.append((cid, w, p.id, p.states[0].name, "", "", ratio, lo, hi))
+            model_rows.append((cid, w, p.id, level, p.states[absent].name, "", ratio, lo, hi))
         if alone:
-            model_rows.append((cid, "alone", p.id, p.states[0].name, "", "", alone, "", ""))
+            model_rows.append((cid, "alone", p.id, level, "", "", alone, "", ""))
+    has_rows = set()
+    if "probabilities" in found:
+        pt = _Table(*found["probabilities"], PROB_COLS)
+        has_rows = {n.id for n in (find_node(pt.get(r, "node"), create=False) for r in pt.rows) if n is not None}
     kinds_seen: dict[str, set] = {}
     for nid, what, *_rest in model_rows:
         kinds_seen.setdefault(nid, set()).add(what)
@@ -930,6 +970,8 @@ def load(path: str) -> Network:
                 want = DEF_EFFECTS
             elif seen & {"alone", "background"}:
                 want = DEF_NOISY
+            elif n.parents and n.id in baseline and n.id not in has_rows:
+                want = DEF_EFFECTS              # it has a starting chance and arrows, but no ratios yet
             else:
                 want = DEF_TABLE
         if want == DEF_EXPR and not n.expression:
@@ -944,6 +986,11 @@ def load(path: str) -> Network:
         elif want == DEF_EXPR:
             n.def_type = DEF_EXPR
         n.invalidate()
+    for nid, seen in kinds_seen.items():
+        if {"or", "rr"} <= seen and net.nodes[nid].def_type == DEF_EFFECTS:
+            rep.note(f"{net.nodes[nid].name} has both odds ratios and relative risks. One node works with one kind, so all of "
+                     f"them count as {'relative risks' if net.nodes[nid].effects['scale'] == 'risk' else 'odds ratios'}. "
+                     "Convert the others, or check them in the Inspector.", "mixed-ratios")
     for nid, what, parent, level, ref, state, value, lo, hi in model_rows:
         _apply_model_number(net, net.nodes[nid], what, parent, level, ref, state, value, lo, hi, find_node, rep)
     _tidy_intervals(net)
@@ -964,8 +1011,12 @@ def load(path: str) -> Network:
         t = _Table(*found["sources"], SOURCE_ABOUT + SOURCE_FIELDS)
         for row in t.rows:
             s = _source_from(t, row, need_content=False)
+            own = {title: str(row[i]).strip() for i, title in t.extra if i < len(row) and str(row[i]).strip()}
             if s is None:
-                continue
+                if not own:
+                    continue
+                s = Source()
+            s.custom = own
             a_name, b_name, n_name = t.get(row, "from"), t.get(row, "to"), t.get(row, "node")
             holder = None
             if a_name and b_name:
@@ -1045,7 +1096,14 @@ def load(path: str) -> Network:
                 msgs = D.validate(net, n)
             except Exception as e:      # noqa: BLE001
                 msgs = [str(e)]
+            works = not msgs
             if msgs and n.def_type == DEF_EXPR:
+                try:
+                    D.cond_dist(net, n, D.all_configs(net.parent_cards(n))[:4096])
+                    works = True                # it can be calculated; the message is only a warning
+                except Exception:       # noqa: BLE001
+                    pass
+            if not works and n.def_type == DEF_EXPR:
                 # the network must calculate after an import: keep the text, use an even table for now
                 n.notes = (n.notes + "\n" if n.notes else "") + f"Equation from the workbook (not in use): {n.expression}"
                 n.expression = ""
@@ -1057,6 +1115,11 @@ def load(path: str) -> Network:
                          "the equation text is in its notes.", "bad-equation")
             elif msgs:
                 rep.note(f"{n.name}: {msgs[0]}", "validate")
+    waiting = F.waiting_studies(net)
+    if waiting:
+        p, c = (net.nodes[i].name for i in waiting[0])
+        rep.note(f"{len(waiting)} arrow{'s have' if len(waiting) != 1 else ' has'} a study marked “Used in the model”, but no "
+                 f"number in the calculation yet (for example {p} → {c}). Open the arrow and press “Use this number”.")
     if rep.plain_nodes:
         rep.note(f"There is no Nodes sheet, so {'each of the ' + str(rep.plain_nodes) + ' names' if rep.plain_nodes > 1 else 'the one name'} "
                  "on the connections became a yes/no node with an even table.")
@@ -1122,25 +1185,38 @@ def _source_from(t: _Table, row, need_content: bool = True) -> Source | None:
             any_ = True
     if not any_ and (need_content or not t.get(row, "files")):
         return None
+    s.corrections = R.correction_state(s.corrections) or s.corrections
     return s
 
 
 def _state_of(node, text, default=None):
     t = _norm(text)
-    if not t:
+    if not str(text or "").strip():
         return default
     for i, s in enumerate(node.states):
-        if _norm(s.name) == t or (s.label and _norm(s.label) == t):
+        if _exact(s.name) == _exact(text) or (s.label and _exact(s.label) == _exact(text)):
             return i
-    return None
+    same = [i for i, s in enumerate(node.states) if _norm(s.name) == t or (s.label and _norm(s.label) == t)]
+    return same[0] if len(same) == 1 else None
 
 
 def _apply_model_number(net, n, what, parent, level, ref, state, value, lo, hi, find_node, rep):
     k = n.n
     j = _state_of(n, state, 0)
-    if j is None or j >= k - 1 and k > 1 and _norm(state):
-        j = 0 if j is None else j
-    j = min(j or 0, max(0, k - 2))
+    if j is None:
+        rep.note(f"{n.name} has no state “{state}”, so its number {value} was skipped.", "model-own-state")
+        return
+    if j == k - 1 and k > 1:                    # the last state holds what the others leave over
+        if k == 2 and what in ("baseline", "background", "alone") and _prob(value) is not None:
+            j, value = 0, repr(1.0 - _prob(value))
+            lo, hi = (repr(1.0 - _prob(hi)) if _prob(hi) is not None else "", repr(1.0 - _prob(lo)) if _prob(lo) is not None else "")
+        elif k == 2 and what == "or" and (_num(value) or 0) > 0:
+            j, value = 0, repr(1.0 / _num(value))
+            lo, hi = (repr(1.0 / _num(hi)) if (_num(hi) or 0) > 0 else "", repr(1.0 / _num(lo)) if (_num(lo) or 0) > 0 else "")
+        else:
+            rep.note(f"{n.name}: a number for “{n.states[j].name}”, its last state, is not used: that state gets what the "
+                     "others leave over.", "model-last-state")
+            return
     if what in ("baseline", "background"):
         v = _prob(value)
         if v is None:
@@ -1149,6 +1225,8 @@ def _apply_model_number(net, n, what, parent, level, ref, state, value, lo, hi, 
         if n.def_type == DEF_EFFECTS:
             base = list(n.effects.get("baseline") or D.default_effects(net, n)["baseline"])
             base[j] = v
+            if sum(base[:-1]) > 1 + 1e-9:
+                rep.note(f"{n.name}: its starting chances add up to more than 100%.", "model-over")
             base[-1] = max(0.0, round(1.0 - sum(base[:-1]), 15))
             n.effects["baseline"] = base
             a, b = _prob(lo), _prob(hi)
@@ -1189,7 +1267,6 @@ def _apply_model_number(net, n, what, parent, level, ref, state, value, lo, hi, 
         if v is None or v <= 0:
             rep.note(f"{n.name}: the ratio “{value}” for {p.name} is not a number above zero.", "model-value")
             return
-        n.effects["scale"] = "odds" if what == "or" else "risk"
         ri = _state_of(p, ref)
         if ri is not None and (ri != p.n - 1 or p.id in n.effects.get("ref", {})):
             n.effects.setdefault("ref", {})[p.id] = p.states[ri].name
@@ -1236,7 +1313,9 @@ def _apply_baseline(net, n, text, rep):
         leak = vals + [max(0.0, round(1.0 - sum(vals), 15))] if len(vals) == n.n - 1 else vals
         if len(leak) == n.n:
             n.noisy["leak"] = leak
-    elif n.def_type == DEF_TABLE and not n.parents:
+    elif n.def_type == DEF_TABLE and n.parents:
+        rep.note(f"{n.name} has arrows into it and a table of its own, so its baseline chance {text} was not used.", "baseline-table")
+    elif n.def_type == DEF_TABLE:
         row = vals + [max(0.0, round(1.0 - sum(vals), 15))] if len(vals) == n.n - 1 else vals
         if len(row) == n.n and sum(row) > 0:
             n.table = np.array(row, dtype=float)
@@ -1246,6 +1325,21 @@ def _apply_baseline(net, n, text, rep):
 
 
 _WHEN_PART = re.compile(r"(.+?)\s*(?:=|:|\bis\b)\s*(.+)")
+
+
+def _when_pair(n, part: str, find_node):
+    """"Rain = yes" -> (what is before the sign, what is after it). A name may hold the sign itself
+    ("BMI >=30 = yes", "Is a smoker: no"), so the split that names a parent and one of its states is taken."""
+    for sign in (r"=", r":", r"\bis\b"):
+        for m in reversed(list(re.finditer(sign, part, re.I))):
+            a, b = part[:m.start()].strip(), part[m.end():].strip()
+            if not a or not b:
+                continue
+            pn = find_node(a, create=False)
+            if pn is not None and pn.id in n.parents and _state_of(pn, b) is not None:
+                return a, b
+    m = _WHEN_PART.fullmatch(part)
+    return (m.group(1).strip(), m.group(2).strip()) if m else None
 
 
 def _when_parts(n, text: str, find_node) -> list[str]:
@@ -1258,9 +1352,9 @@ def _when_parts(n, text: str, find_node) -> list[str]:
             first = parts
         good = True
         for part in parts:
-            m = _WHEN_PART.fullmatch(part)
-            pn = find_node(m.group(1), create=False) if m else None
-            if pn is None or pn.id not in n.parents or _state_of(pn, m.group(2)) is None:
+            m = _when_pair(n, part, find_node)
+            pn = find_node(m[0], create=False) if m else None
+            if pn is None or pn.id not in n.parents or _state_of(pn, m[1]) is None:
                 good = False
                 break
         if good:
@@ -1285,19 +1379,19 @@ def _read_probabilities(net, t: _Table, find_node, rep: Report):
         ok = True
         said = False
         for part in _when_parts(n, t.get(row, "when"), find_node):
-            m = _WHEN_PART.fullmatch(part)
+            m = _when_pair(n, part, find_node)
             if not m:
                 ok = False
                 break
             said = True
-            pn = find_node(m.group(1), create=False)
+            pn = find_node(m[0], create=False)
             if pn is None or pn.id not in n.parents:
-                rep.note(f"{n.name}: “{m.group(1).strip()}” in the When column is not one of its parents.", "prob-parent")
+                rep.note(f"{n.name}: “{m[0]}” in the When column is not one of its parents.", "prob-parent")
                 ok = False
                 break
-            si = _state_of(pn, m.group(2))
+            si = _state_of(pn, m[1])
             if si is None:
-                rep.note(f"{n.name}: {pn.name} has no state “{m.group(2).strip()}”.", "prob-state")
+                rep.note(f"{n.name}: {pn.name} has no state “{m[1]}”.", "prob-state")
                 ok = False
                 break
             choice[n.parents.index(pn.id)] = si

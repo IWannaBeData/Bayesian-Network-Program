@@ -244,6 +244,8 @@ class RegressionDialog(QDialog):
             self.kind = old["kind"]
         elif old and old.get("kind") != self.kind:
             old = None
+        if old:
+            old = D.plain_terms(net, n, old)
         self.first_name = ""
         self.terms = []         # (parent id, state or None, NumberEdit)
         self.ok_button = None
@@ -340,6 +342,16 @@ class RegressionDialog(QDialog):
                     g.addWidget(_small(f"against {ref.label or ref.name}"), r, 2)
                     self.terms.append((pid, s.name, e))
                     r += 1
+        shown = {(pid, st) for pid, st, _e in self.terms}
+        for (pid, st), c in coef.items():       # terms the lines above have no place for: kept, and shown as they are
+            if (pid, st) not in shown and pid in net.nodes:
+                e = NumberEdit(False, width=90)
+                e.set_value(c, 6)
+                g.addWidget(_name(f"{net.nodes[pid].name} = {st}" if st else net.nodes[pid].name), r, 0)
+                g.addWidget(e, r, 1)
+                g.addWidget(_small("added when it is in that state"), r, 2)
+                self.terms.append((pid, st, e))
+                r += 1
         self.sd = None
         if self.kind == "linear":
             self.sd = NumberEdit(False, width=90)

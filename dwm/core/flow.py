@@ -1,0 +1,160 @@
+"""Does a finding have a way to move a node, and if not, what stands in between, in plain words.
+
+The usual surprise in a new network: an arrow is drawn, a study is filed on it, a state is clicked, and nothing
+moves. The arrow then has no effect in the numbers yet (both columns of the child's table are the same), and the
+study's number is only stored."""
+from __future__ import annotations
+
+import numpy as np
+
+from . import definitions as D
+from .model import CHANCE, DEF_EFFECTS, DEF_EXPR, DEF_NOISY, DEF_TABLE, UTILITY, ModelError, Network
+
+SAME = 1e-9
+
+
+def matters(net: Network, child: str, parent: str) -> bool | None:
+    """Do the child's chances differ between any two states of this parent, with the other parents held still?
+    None when it cannot be worked out."""
+    c = net.nodes[child]
+    if c.kind != CHANCE or parent not in c.parents:
+        return None
+    j = c.parents.index(parent)
+    cards = net.parent_cards(c)
+    try:
+        if c.def_type == DEF_TABLE:
+            t = D.full_cpt(net, c)
+            return bool(np.ptp(t, axis=j).max() > SAME)
+        if int(np.prod([float(x) for x in cards])) <= 4096:
+            cfg = D.all_configs(cards)
+        else:
+            rng = np.random.default_rng(1)
+            cfg = np.stack([rng.integers(0, k, 1000) for k in cards], axis=1)
+        first = None
+        for i in range(cards[j]):
+            at = cfg.copy()
+            at[:, j] = i
+            p = np.asarray(D.cond_dist(net, c, at))
+            if first is None:
+                first = np.array(p)
+            elif np.abs(p - first).max() > SAME:
+                return True
+        return False
+    except Exception:       # noqa: BLE001 - a definition that does not work says so elsewhere
+        return None
+
+
+def flat_arrows(net: Network, limit: int = 2000) -> list[tuple[str, str]]:
+    """(parent, child) of every arrow in the calculation that has no effect on the child's chances yet."""
+    out = []
+    for (p, c), a in net.arcs.items():
+        if a.used and matters(net, c, p) is False:
+            out.append((p, c))
+            if len(out) >= limit:
+                break
+    return out
+
+
+def waiting_studies(net: Network) -> list[tuple[str, str]]:
+    """Arrows whose study is marked "Used in the model" although the arrow has no effect in the numbers."""
+    return [(p, c) for p, c in flat_arrows(net) if any(s.used for s in net.arcs[(p, c)].sources)]
+
+
+def _paths(net: Network, start: str, end: str, limit: int = 400) -> list[list[str]]:
+    """Short ways along arrows (in either direction) from one node to another, shortest first."""
+    from collections import deque
+    ch = net.children_map()
+    out, queue, seen = [], deque([[start]]), 0
+    while queue and seen < limit and len(out) < 20:
+        path = queue.popleft()
+        seen += 1
+        for nxt in list(ch[path[-1]]) + list(net.nodes[path[-1]].parents):
+            if nxt in path or net.nodes[nxt].kind == UTILITY:
+                continue
+            if nxt == end:
+                out.append(path + [nxt])
+            elif len(path) < 8:
+                queue.append(path + [nxt])
+    return out
+
+
+def why_still(net: Network, source: str, target: str, evidence: dict | None = None) -> dict:
+    """Why a finding on `source` does not move `target`.
+
+    -> {"text": one sentence, "arrow": (parent, child) to fix or None, "study": True when a study waits there}"""
+    ev = net.evidence if evidence is None else evidence
+    a, b = net.nodes[source].name, net.nodes[target].name
+    out = {"text": "", "arrow": None, "study": False}
+    if target in ev and ev[target].get("kind", "hard") != "soft":
+        out["text"] = f"{b} is set by you, so nothing else moves it."
+        return out
+    paths = _paths(net, source, target)
+    if not paths:
+        ref = [k for k in ((source, target), (target, source)) if k in net.arcs and not net.arcs[k].used]
+        if ref:
+            out["text"] = f"The arrow between {a} and {b} is for reference only, so it is not used in the calculation."
+            out["arrow"] = ref[0]
+        else:
+            out["text"] = f"No arrows connect {a} and {b}."
+        return out
+    down = net.descendants(source)
+    done = net.ancestors([i for i in ev if i in net.nodes]) | set(ev)
+    reasons = []
+    for path in paths:
+        why = None
+        for i in range(len(path) - 1):          # arrows without effect
+            x, y = path[i], path[i + 1]
+            key = (x, y) if x in net.nodes[y].parents else (y, x)
+            if matters(net, key[1], key[0]) is False:
+                why = ("flat", key)
+                break
+        if why is None:
+            for i in range(1, len(path) - 1):   # a known node in between, or two causes of something not known
+                x, m, y = path[i - 1], path[i], path[i + 1]
+                meets = x in net.nodes[m].parents and y in net.nodes[m].parents
+                if meets and m not in done:
+                    why = ("meet", m)
+                    break
+                if not meets and m in ev and ev[m].get("kind", "hard") != "soft":
+                    why = ("known", m)
+                    break
+                if x in net.nodes[m].parents and not meets and ev.get(m, {}).get("kind") == "do":
+                    why = ("known", m)
+                    break
+        if why is None and ev.get(source, {}).get("kind") == "do" and target not in down:
+            why = ("do", source)
+        reasons.append(why)
+    order = {"flat": 0, "known": 1, "do": 2, "meet": 3}
+    known = sorted([r for r in reasons if r], key=lambda r: order[r[0]])
+    if not known or None in reasons:
+        out["text"] = f"With what is set now, {a} makes no difference to {b}."
+        return out
+    kind, what = known[0]
+    if kind == "flat":
+        p, c = (net.nodes[i] for i in what)
+        out["arrow"] = what
+        out["study"] = any(s.value for s in net.arcs[what].sources) if what in net.arcs else False
+        if c.def_type == DEF_EFFECTS:
+            has = f"no ratio is filled in for {p.name}"
+        elif c.def_type == DEF_NOISY:
+            has = f"no strength is filled in for {p.name}"
+        elif c.def_type == DEF_EXPR:
+            has = f"its equation gives the same chances whatever {p.name} is"
+        else:
+            has = f"its chances are the same whether {p.name} is " + " or ".join(s.label or s.name for s in p.states[:4])
+        out["text"] = f"{b if c.id == target else c.name} does not move: {has}."
+    elif kind == "known":
+        out["text"] = f"{b} does not move: {net.nodes[what].name} lies between it and {a}, and you have set that one."
+    elif kind == "do":
+        out["text"] = f"{b} does not move: you set {a} from outside, and that only changes what comes after it."
+    else:
+        out["text"] = (f"{b} does not move: it and {a} are separate causes of {net.nodes[what].name}. They only say something "
+                       f"about each other once {net.nodes[what].name} is known.")
+    return out
+
+
+_FILLED = {DEF_TABLE: "a table", DEF_NOISY: "Independent causes", DEF_EFFECTS: "Risk factors", DEF_EXPR: "an equation"}
+
+
+def how_filled(node) -> str:
+    return _FILLED.get(node.def_type, "a table")
