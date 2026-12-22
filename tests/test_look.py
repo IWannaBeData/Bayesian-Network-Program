@@ -167,3 +167,87 @@ def test_effect_bars_and_strength_words(gui):
     b.set_rows([], "")
     b.grab()
     assert [StrengthMeter(v, 1).word for v in (0.01, 0.05, 0.2, 0.5, 0.9)] == ["very weak", "weak", "moderate", "strong", "very strong"]
+
+
+def _signs(win, monkeypatch, standing: dict):
+    from dwm.gui.document import Document
+    monkeypatch.setattr(Document, "standing", lambda self, nid: standing.get(nid, "known"), raising=False)
+
+
+def test_a_node_that_is_not_known_shows_no_number(win, monkeypatch):
+    from PySide6.QtGui import QPainter
+    from dwm.gui import canvas as CV
+    _signs(win, monkeypatch, {"smoker": "unknown", "bronchitis": "guess"})
+    win.doc.net.nodes["smoker"].basis = "not known"
+    win.doc.net.nodes["bronchitis"].basis = "guess"
+    win.scene.refresh(relayout=True)
+    written = []
+    real = CV.pct
+    monkeypatch.setattr(CV, "pct", lambda *a, **k: (written.append(a[0]), real(*a, **k))[1])
+    from PySide6.QtGui import QImage
+    from PySide6.QtWidgets import QStyleOptionGraphicsItem
+
+    def draw(nid):
+        written.clear()
+        img = QImage(400, 300, QImage.Format.Format_ARGB32)
+        img.fill(0)
+        p = QPainter(img)
+        p.translate(200, 150)
+        win.scene.ctx.items[nid].paint(p, QStyleOptionGraphicsItem())
+        p.end()
+        return len(written)
+    assert draw("smoker") == 0 and draw("bronchitis") == 2 and draw("lung_cancer") == 2
+    for display in ("name", "pie", "bars"):
+        win.doc.net.nodes["smoker"].display = display
+        win.scene.refresh(relayout=True)
+        assert draw("smoker") == 0
+
+
+def test_arrows_that_are_not_known_or_guessed(win):
+    from PySide6.QtCore import Qt
+    from dwm.gui import theme as T
+    from dwm.gui.canvas import ArcItem
+    arc = win.doc.net.arcs[("smoker", "lung_cancer")]
+    item = next(i for i in win.scene.items() if isinstance(i, ArcItem) and i.arc is arc)
+    arc.basis = "not known"
+    assert item.label() == "?" and item.style()[1].name().lower() == T.MISSING.lower() and item.style()[2] == Qt.PenStyle.DashLine
+    arc.basis = "guess"
+    assert item.label().startswith("≈") and item.style()[2] == Qt.PenStyle.DashLine
+    arc.basis = "reported"
+    assert item.style()[2] == Qt.PenStyle.SolidLine
+
+
+def test_selecting_a_node_shows_what_it_relies_on(win):
+    win.go_to_node("tb_or_cancer")
+    up, down = win.scene.ctx.trace
+    assert up == {("tuberculosis", "tb_or_cancer"), ("lung_cancer", "tb_or_cancer"), ("visit_to_asia", "tuberculosis"),
+                  ("smoker", "lung_cancer")}
+    assert down == {("tb_or_cancer", "xray"), ("tb_or_cancer", "dyspnea")}
+    win.view.legend.refresh()
+    assert [k for k, _t in win.view.legend.rows] == ["up", "down"]
+    win.scene.clearSelection()
+    assert win.scene.ctx.trace is None
+
+
+def test_every_evidence_type_has_its_own_sign_and_the_key_lists_those_in_use(win):
+    from dwm.gui import signs as S, theme as T
+    net = win.doc.net
+    object.__setattr__(net.nodes["smoker"], "evidence_type", "behavior")
+    object.__setattr__(net.nodes["xray"], "evidence_type", "something new")
+    assert S.type_of(net.nodes["smoker"]) == "Behavior" and S.type_of(net.nodes["xray"]) == "Not sorted"
+    assert S.type_of(net.nodes["dyspnea"]) == ""
+    win.scene.refresh(relayout=True)
+    win.view.legend.refresh()
+    assert ("type", "Behavior") in win.view.legend.rows and ("type", "Not sorted") in win.view.legend.rows
+    assert len({b for _c, b in S.TYPES.values()}) == len(S.TYPES) == 12
+    for theme in T.THEMES:
+        T.set_look("", "default", theme)
+        for name in S.TYPES:
+            assert not S.type_icon(name).isNull()
+            c = S.type_color(name)
+            assert contrast(c, T.mix(c, T.PANEL, 0.82).name()) >= 2.7, (theme, name)
+        assert contrast(T.MISSING, T.PANEL) >= 4.4, theme
+    tall = win.view.legend.height()
+    win.view.legend.mousePressEvent(None)
+    assert win.view.legend.height() < tall
+    win.view.legend.mousePressEvent(None)

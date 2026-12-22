@@ -15,6 +15,7 @@ from ..core.model import CHANCE, DECISION, UTILITY, Arc, ModelError, Network, No
 from . import theme as T
 from .charts import paint_pie, pct, num, plain
 from .motion import Changes, quiet_states
+from . import signs as S
 from .trace import note
 from .document import CLIP_MIME, Document
 
@@ -50,6 +51,7 @@ class Ctx:
         self.renaming = ""            # key of the box whose name is being typed in place (its own title is not drawn)
         self.highlight_plain = False        # True: highlighted arrows keep their own look instead of the accent color
         self.items: dict = {}
+        self.trace = None                   # (arrows the selected node relies on, arrows that lead on from it)
         self.changes = None                 # what the last edit did (motion.Changes, set by the scene)
         self.link_target = None             # the box an arrow being drawn would end on
 
@@ -92,7 +94,7 @@ class BoxItem(QGraphicsItem):
         return QRectF(-s.width() / 2, -s.height() / 2, s.width(), s.height())
 
     def boundingRect(self) -> QRectF:
-        return self.box().adjusted(-12, -13, 12, 13)
+        return self.box().adjusted(-12, -14, 12, 13)
 
     def shape(self):
         path = QPainterPath()
@@ -226,7 +228,12 @@ class NodeItem(BoxItem):
         n = self.node
         if n.kind == UTILITY:
             return b.adjusted(18, 2, -18, -2)
-        return QRectF(b.left() + 11, b.top() + 5, b.width() - 20 - self._badge_width(n), self.header_h - 8)
+        k = self._type_width(n)
+        return QRectF(b.left() + 11 + k, b.top() + 5, b.width() - 20 - k - self._badge_width(n), self.header_h - 8)
+
+    @staticmethod
+    def _type_width(n: Node) -> float:
+        return 21.0 if n.kind != UTILITY and S.type_of(n) else 0.0
 
     # ---- layout
     def relayout(self, arrows: bool = True):
@@ -239,7 +246,7 @@ class NodeItem(BoxItem):
         if n.kind == UTILITY:
             mode = "name"
         w = max(n.w or 0.0, NODE_W if mode != "name" else 164.0)
-        text_w = w - 20 - self._badge_width(n)
+        text_w = w - 20 - self._badge_width(n) - self._type_width(n)
         br = fmn.boundingRect(QRectF(0, 0, text_w, 1000), int(Qt.TextFlag.TextWordWrap), n.name)
         lines = 1 if br.height() <= fmn.height() + 2 else 2
         self.header_h = 12.0 + lines * fmn.height()
@@ -295,6 +302,8 @@ class NodeItem(BoxItem):
             p.setOpacity(0.28)
         border = T.BORDER_STRONG
         header_bg = None
+        basis = S.basis_of(n) if not kind else ""
+        stand = S.standing(doc, self.nid) if n.kind == CHANCE and not kind else "known"
         if kind in ("hard", "soft"):
             border, header_bg = T.EVIDENCE, T.EVIDENCE_SOFT
         elif kind == "do":
@@ -327,13 +336,18 @@ class NodeItem(BoxItem):
         if lod < 0.32:
             p.setPen(QPen(T.qc(border), 1.0 / max(lod, 0.05)))
             col = fill
-            if marg is not None and n.kind == CHANCE and not heat and not n.color and not np.isnan(marg[0]):
+            if basis == S.NOT_KNOWN:
+                col = T.qc(T.MISSING_SOFT)
+                p.setPen(QPen(T.qc(T.MISSING), 2.0 / max(lod, 0.05), Qt.PenStyle.DashLine))
+            elif stand == "unknown":
+                pass
+            elif marg is not None and n.kind == CHANCE and not heat and not n.color and not np.isnan(marg[0]):
                 col = T.heat(float(marg[0]) * 0.75)
             if header_bg:
                 col = T.qc(header_bg)
             p.setBrush(col)
             moved = self.ctx.changes.of(self.nid)
-            if moved is not None and not kind:
+            if moved is not None and not kind and stand != "unknown":
                 p.setPen(QPen(T.qc(T.UP if moved.up else T.DOWN), 2.0 / max(lod, 0.05)))
             p.drawRoundedRect(b, radius, radius)
             self.paint_ring(p, radius, lod)
@@ -363,7 +377,10 @@ class NodeItem(BoxItem):
         else:
             path.addRoundedRect(b, radius, radius)
         p.setBrush(fill)
-        p.setPen(QPen(T.qc(border), 1.5 if kind else 1.0, Qt.PenStyle.DashLine if kind == "soft" else Qt.PenStyle.SolidLine))
+        if basis == S.NOT_KNOWN:
+            p.setPen(QPen(T.qc(T.MISSING), 1.6, Qt.PenStyle.DashLine))
+        else:
+            p.setPen(QPen(T.qc(border), 1.5 if kind else 1.0, Qt.PenStyle.DashLine if kind == "soft" else Qt.PenStyle.SolidLine))
         p.drawPath(path)
         hdr = QRectF(b.left(), b.top(), b.width(), self.header_h)
         if header_bg and n.kind != UTILITY:
@@ -381,6 +398,9 @@ class NodeItem(BoxItem):
             p.setClipPath(path)
             p.fillRect(QRectF(b.left(), b.top(), 4, b.height()), T.qc(tag_col))
             p.restore()
+        what = S.type_of(n) if n.kind != UTILITY else ""
+        if what:
+            S.paint_type(p, QRectF(b.left() + 9, b.top() + self.header_h / 2 - 8, 17, 17), what)
         # name
         p.setFont(fn)
         p.setPen(T.qc(T.TEXT))
@@ -433,14 +453,16 @@ class NodeItem(BoxItem):
         if n.kind == UTILITY:
             pass
         elif self.mode == "bars":
-            self._paint_bars(p, n, body, marg, ev, kind)
+            self._paint_bars(p, n, body, marg, ev, kind, stand)
         elif self.mode == "pie":
-            if marg is not None and not np.isnan(marg[0]):
+            if stand == "unknown":
+                self._paint_question(p, body)
+            elif marg is not None and not np.isnan(marg[0]):
                 p.save()
                 paint_pie(p, body.adjusted(9, 2, -8, -6), n.state_names, [float(x) for x in marg], legend=True)
                 p.restore()
         else:
-            self._paint_compact(p, n, body, marg, kind)
+            self._paint_compact(p, n, body, marg, kind, stand)
         if self.isSelected():
             p.setPen(QPen(T.qc(T.SELECT), 2.0))
             p.setBrush(Qt.BrushStyle.NoBrush)
@@ -449,7 +471,11 @@ class NodeItem(BoxItem):
             else:
                 p.drawRoundedRect(b.adjusted(-2.5, -2.5, 2.5, 2.5), radius + 2.5, radius + 2.5)
         moved = self.ctx.changes.of(self.nid)
-        if moved is not None and not kind:          # (the node you set yourself shows that by its color)
+        if basis == S.NOT_KNOWN:
+            S.paint_chip(p, b.left() + 8, b.top() - 12, "? not known", *_fonts()[3], True)
+        elif basis == S.GUESS:
+            S.paint_chip(p, b.left() + 8, b.top() - 12, "≈ guess", *_fonts()[3], False)
+        if moved is not None and not kind and stand != "unknown":          # (the node you set yourself shows that by its color)
             text = moved.text()
             if n.n > 2:
                 s = n.states[moved.state]
@@ -459,14 +485,19 @@ class NodeItem(BoxItem):
             p.setOpacity(1.0)
         self.paint_handles(p)
 
-    def _paint_bars(self, p, n, body, marg, ev, kind):
+    def _paint_question(self, p, body):
+        p.setFont(T.font(20, True))
+        p.setPen(T.qc(T.TEXT_3))
+        p.drawText(body, Qt.AlignmentFlag.AlignCenter, "?")
+
+    def _paint_bars(self, p, n, body, marg, ev, kind, stand="known"):
         (fn, fmn), (fs, fms), (fsm, fmsm), _ = _fonts()
         doc = self.ctx.doc
         p.setFont(fs)
         label_w = min(body.width() * 0.42, max((fms.horizontalAdvance(s.label or s.name) for s in n.states[:self.rows]),
                                                 default=30) + 4)
         from . import charts as CH
-        val_w = fms.horizontalAdvance("99." + "9" * max(1, CH.DECIMALS) + "%") + 5
+        val_w = fms.horizontalAdvance(("≈ " if stand == "guess" else "") + "99." + "9" * max(1, CH.DECIMALS) + "%") + 5
         se = doc.se(self.nid)
         x0 = body.left() + 11 + label_w + 5
         w = body.right() - 8 - val_w - x0
@@ -500,6 +531,14 @@ class NodeItem(BoxItem):
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(T.qc(T.TRACK))
             p.drawRoundedRect(br, 2, 2)
+            if stand == "unknown":              # no number is better than a made-up one
+                p.setBrush(S.hatch(T.MISSING if S.basis_of(n) == S.NOT_KNOWN else T.BORDER_STRONG))
+                p.setOpacity(p.opacity() * 0.5)
+                p.drawRoundedRect(br, 2, 2)
+                p.setOpacity(p.opacity() * 2)
+                p.setPen(T.qc(T.MISSING if S.basis_of(n) == S.NOT_KNOWN else T.TEXT_2))
+                p.drawText(QRectF(br.right() + 3, ry, val_w, ROW_H), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "?")
+                continue
             if eu is not None:
                 val = eu.get(s.name, float("nan"))
                 best = not math.isnan(val) and val == max(x for x in eu.values() if not math.isnan(x))
@@ -516,7 +555,11 @@ class NodeItem(BoxItem):
                 if is_obs:
                     col = T.EVIDENCE if kind != "do" else T.INTERVENE
                 p.setBrush(T.qc(col))
-                p.drawRoundedRect(QRectF(br.left(), br.top(), max(1.5, br.width() * length), br.height()), 2, 2)
+                filled = QRectF(br.left(), br.top(), max(1.5, br.width() * length), br.height())
+                p.drawRoundedRect(filled, 2, 2)
+                if stand == "guess":
+                    p.setBrush(S.hatch(T.PANEL))
+                    p.drawRoundedRect(filled, 2, 2)
             if base is not None and i < len(base) and not is_obs and abs(base[i] - v) > 0.004:
                 px = br.left() + br.width() * float(base[i])
                 p.setPen(QPen(T.qc(T.TEXT_2), 1.1))
@@ -531,14 +574,24 @@ class NodeItem(BoxItem):
                         p.drawLine(QPointF(br.left() + br.width() * xx, cyy - 2.6), QPointF(br.left() + br.width() * xx, cyy + 2.6))
             p.setPen(T.qc(T.TEXT_2 if not is_obs else (T.EVIDENCE if kind != "do" else T.INTERVENE)))
             p.drawText(QRectF(br.right() + 3, ry, val_w, ROW_H), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-                       pct(v, short=True, se=float(se[i]) if se is not None and not is_obs else None))
+                       ("≈ " if stand == "guess" and not math.isnan(v) else "")
+                       + pct(v, short=True, se=float(se[i]) if se is not None and not is_obs else None))
         if n.n > MAX_ROWS:
             p.setPen(T.qc(T.TEXT_3))
             p.drawText(QRectF(body.left() + 11, body.top() + self.rows * ROW_H, body.width() - 20, ROW_H * 0.8),
                        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, f"+ {n.n - MAX_ROWS} more states")
 
-    def _paint_compact(self, p, n, body, marg, kind):
+    def _paint_compact(self, p, n, body, marg, kind, stand="known"):
         (fn, fmn), (fs, fms), (fsm, fmsm), _ = _fonts()
+        if stand == "unknown":
+            r = QRectF(body.left() + 11, body.bottom() - 9, body.width() - 22 - 36, 3.5)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(S.hatch(T.BORDER_STRONG))
+            p.drawRoundedRect(r, 1.7, 1.7)
+            p.setFont(fsm)
+            p.setPen(T.qc(T.TEXT_2))
+            p.drawText(QRectF(r.right() + 3, r.top() - 6, 34, 14), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "?")
+            return
         if marg is None or n.kind != CHANCE or np.isnan(marg[0]):
             return
         v = float(marg[0])
@@ -552,7 +605,7 @@ class NodeItem(BoxItem):
         p.setPen(T.qc(T.TEXT_2))
         se = self.ctx.doc.se(self.nid)
         p.drawText(QRectF(r.right() + 3, r.top() - 6, 34, 14), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-                   pct(v, short=True, se=float(se[0]) if se is not None else None))
+                   ("≈" if stand == "guess" else "") + pct(v, short=True, se=float(se[0]) if se is not None else None))
 
     # ---- interaction
     def mousePressEvent(self, ev):
@@ -612,12 +665,17 @@ class NodeItem(BoxItem):
             s = n.states[row]
             marg = self.ctx.doc.marginal(self.nid)
             tip = f"{n.name} = {s.label or s.name}"
-            if marg is not None and row < len(marg):
+            stand = S.standing(self.ctx.doc, self.nid) if n.kind == CHANCE else "known"
+            if stand == "unknown":
+                tip += ": not known" if S.basis_of(n) == S.NOT_KNOWN else ": rests on a number that is not known"
+            elif marg is not None and row < len(marg):
                 se = self.ctx.doc.se(self.nid)
                 tip += f": {pct(float(marg[row]), 2, se=float(se[row]) if se is not None else None)}"
                 if se is not None and float(se[row]) > 0:
                     tip += f" ± {plain(float(se[row]) * 100)} points (sampled)"
-            base = self.ctx.doc.baseline(self.nid)
+            base = self.ctx.doc.baseline(self.nid) if stand != "unknown" else None
+            if stand == "guess":
+                tip += "\nA guess, or worked out from one"
             if base is not None:
                 tip += f"\nBefore evidence: {pct(float(base[row]), 2)}"
             band = self.ctx.doc.band(self.nid)
@@ -631,7 +689,7 @@ class NodeItem(BoxItem):
             self.setToolTip(tip)
         else:
             self.unsetCursor()
-            tip = n.name + f"\nIdentifier: {n.id}"
+            tip = n.name + (f"\n{S.type_of(n)}" if S.type_of(n) else "") + f"\nIdentifier: {n.id}"
             if n.description:
                 tip += "\n" + n.description
             if n.sources:
@@ -820,6 +878,10 @@ class ArcItem(QGraphicsItem):
         if not self.aggregated:
             if a.width:
                 width = float(a.width)
+            if S.basis_of(a) == S.NOT_KNOWN:
+                color, pen = T.qc(T.MISSING), Qt.PenStyle.DashLine
+            elif S.basis_of(a) == S.GUESS:
+                pen = Qt.PenStyle.DashLine
             if a.color:
                 color = T.qc(a.color)
             if a.style == "dash":
@@ -833,9 +895,10 @@ class ArcItem(QGraphicsItem):
     def label(self) -> str:
         if self.aggregated:
             return str(len(self.arcs_)) if len(self.arcs_) > 1 else ""
-        if not self.ctx.setting("show_labels", True):
-            return ""
-        return self.arc.auto_label(self.ctx.net)
+        if S.basis_of(self.arc) == S.NOT_KNOWN:
+            return "?"
+        text = self.arc.auto_label(self.ctx.net) if self.ctx.setting("show_labels", True) else ""
+        return f"≈ {text}".strip() if S.basis_of(self.arc) == S.GUESS else text
 
     def update_geometry(self):
         c1, c2 = self.src.pos(), self.dst.pos()
@@ -885,6 +948,16 @@ class ArcItem(QGraphicsItem):
                 p.setOpacity(0.22)
         elif self.ctx.highlight_nodes is not None:
             p.setOpacity(0.22)
+        tr = self.ctx.trace if hl is None and self.ctx.highlight_nodes is None else None
+        if tr is not None:                  # one node is selected: what it relies on, what follows, and the rest
+            if any(a.key in tr[0] for a in self.arcs_):
+                width = max(width, 2.6)
+                color = S.trace_color("up") if pen == Qt.PenStyle.SolidLine else color
+            elif any(a.key in tr[1] for a in self.arcs_):
+                width = max(width, 2.0)
+                color = S.trace_color("down") if pen == Qt.PenStyle.SolidLine else color
+            else:
+                p.setOpacity(0.4)
         if self.isSelected():
             color = T.qc(T.SELECT)
             width = max(width, 2.2)
@@ -916,10 +989,11 @@ class ArcItem(QGraphicsItem):
         if lab and lod > 0.45:
             (fsm, fmsm) = _fonts()[2]
             p.setFont(fsm)
-            p.setPen(QPen(T.qc(T.BORDER), 1))
-            p.setBrush(T.qc(T.PANEL))
+            unknown = not self.aggregated and S.basis_of(self.arc) == S.NOT_KNOWN
+            p.setPen(QPen(T.qc(T.MISSING if unknown else T.BORDER), 1))
+            p.setBrush(T.qc(T.MISSING if unknown else T.PANEL))
             p.drawRoundedRect(self._label_rect, 8, 8)
-            p.setPen(T.qc(T.TEXT_2 if not self.isSelected() else T.SELECT))
+            p.setPen(T.qc(T.PANEL if unknown else T.TEXT_2 if not self.isSelected() else T.SELECT))
             p.drawText(self._label_rect, Qt.AlignmentFlag.AlignCenter, lab)
         p.setOpacity(1.0)
 
@@ -938,7 +1012,9 @@ class ArcItem(QGraphicsItem):
                 tip = f"{net.nodes[a.parent].name} {a.relation} {net.nodes[a.child].name}"
             if a.description:
                 tip += "\n" + a.description
-            if not a.used:
+            if S.basis_of(a) == S.NOT_KNOWN:
+                tip += "\nHow strong is not known yet"
+            elif not a.used:
                 tip += "\nReference only (not used in the calculation)"
             else:
                 st, sign = self.ctx.doc.influences().get(a.key, (0.0, 0))
@@ -1060,9 +1136,21 @@ class CanvasScene(QGraphicsScene):
         self._link_src = None
         self._link_line = None
         self.changes = self.ctx.changes = Changes(self)
+        self.selectionChanged.connect(self._retrace)
         self.setBackgroundBrush(T.qc(T.CANVAS))
         self.setItemIndexMethod(QGraphicsScene.ItemIndexMethod.BspTreeIndex)
         doc.nodeRenamed.connect(self._renamed)
+
+    def _retrace(self):
+        """With one node selected, its arrows show what it relies on and what follows from it."""
+        nodes, arcs, subs, _notes = self.selected()
+        one = nodes[0] if len(nodes) == 1 and not arcs and not subs and nodes[0] in self.doc.net.nodes else None
+        now = S.trace(self.doc.net, one) if one else None
+        if now == (set(), set()):
+            now = None
+        if now != self.ctx.trace:
+            self.ctx.trace = now
+            self.update()
 
     def _renamed(self, old: str, new: str):
         it = self.ctx.items.pop(old, None)
@@ -1295,6 +1383,7 @@ class CanvasView(QGraphicsView):
         self._menu_clicked = False          # a right button has been pressed here at all (tests send bare menu requests)
         self.hint = ""
         self.show_grid = True
+        self.legend = S.Legend(self)
 
     def zoom(self) -> float:
         return self.transform().m11()
@@ -1328,6 +1417,7 @@ class CanvasView(QGraphicsView):
 
     def resizeEvent(self, ev):
         super().resizeEvent(ev)
+        self.legend.refresh()
         self.resized.emit()
 
     def wheelEvent(self, ev):
