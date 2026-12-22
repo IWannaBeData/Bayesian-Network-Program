@@ -222,8 +222,6 @@ class NodePage(QWidget):
             self.patient = PatientValues(self.doc, nid)
             self.patient_fold.add(self.patient)
             bl.addWidget(self.patient_fold)
-            self.number = NodeNumber(self.doc, nid, self._new_paper, lambda: self.tabs.setCurrentWidget(self.sources))
-            self.defn = self.number.defn
             self.still = hint("")
             self.still_fix = link("Fix this…", self._fix_still)
             self.still_row = row(self.still, self.still_fix, spacing=6)
@@ -235,17 +233,19 @@ class NodePage(QWidget):
             self.util_label.hide()
             bl.addWidget(self.util_label)
             if n.kind == CHANCE:
+                self.number = NodeNumber(self.doc, nid, self._new_paper, lambda: self.tabs.setCurrentWidget(self.sources))
+                self.defn = self.number.defn
                 bl.addWidget(line())
                 bl.addWidget(self.number)
         else:
             self.states = None
-            self.known = self.value = self.stands = self.patient = self.patient_fold = self.about = None
+            self.known = self.value = self.stands = self.patient = self.patient_fold = None
             self.still_row = None
             self.change_fold = None
             self.util_label = reading("")
             bl.addWidget(self.util_label)
         if n.kind != CHANCE:
-            self.number = None
+            self.number = self.about = None
             self.defn = DefinitionEditor(self.doc, nid)
             bl.addWidget(self.defn)
         else:
