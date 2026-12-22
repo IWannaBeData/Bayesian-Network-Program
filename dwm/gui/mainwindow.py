@@ -45,7 +45,7 @@ from .outline import CommandPalette, LibraryPanel, MiniMap, OutlinePanel
 from .knowledge import GapsPanel
 from .panels import AskNextPanel, ConsolePanel, ImpactPanel, ScenariosPanel, SensitivityPanel, WatchPanel
 from .charts import pct, set_decimals, set_small_style
-from .widgets import HelpButton, natural_key, ask_text, bus, button, confirm, info, link, row, run_dialog, tool
+from .widgets import HelpButton, natural_key, ask_text, bus, button, confirm, info, link, no_flag, row, run_dialog, tool
 from ..core.model import Source
 
 WINDOWS: list = []
@@ -575,7 +575,7 @@ class MainWindow(QMainWindow):
             a.setToolTip(f"{text.replace('…', '')}  ({QKeySequence(shortcut).toString()})")
         a.setCheckable(checkable)
         if slot is not None:
-            (a.toggled if checkable else a.triggered).connect(slot)
+            (a.toggled if checkable else a.triggered).connect(slot if checkable else no_flag(slot))
         if canvas_only:
             a.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             self.view.addAction(a)

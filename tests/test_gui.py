@@ -11,6 +11,8 @@ import traceback
 import numpy as np
 import pytest
 
+from tests.standins import strict
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
@@ -79,7 +81,7 @@ def test_save_and_reopen(gui, tmp_path, monkeypatch):
     pump(app, 30, 150)
     ref = {k: np.array(v) for k, v in w.doc.net.engine().infer({}).marginals.items()}
     path = str(tmp_path / "web.dwm")
-    monkeypatch.setattr(QFileDialog, "getSaveFileName", staticmethod(lambda *a, **k: (path, "")))
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", strict(lambda *a, **k: (path, "")))
     w.save_as()
     pump(app, 20, 100)
     assert os.path.getsize(path) > 0 and not w.doc.dirty
@@ -109,10 +111,10 @@ def test_every_command(gui, tmp_path, monkeypatch):
         m = re.search(r"\*(\.\w+)", filt or "")
         return str(out / f"file{next(count)}{m.group(1) if m else ''}"), filt
 
-    monkeypatch.setattr(QFileDialog, "getSaveFileName", staticmethod(fake_save))
-    monkeypatch.setattr(QFileDialog, "getOpenFileName", staticmethod(lambda *a, **k: ("", "")))
-    monkeypatch.setattr(QFileDialog, "getOpenFileNames", staticmethod(lambda *a, **k: ([], "")))
-    monkeypatch.setattr(QFileDialog, "getExistingDirectory", staticmethod(lambda *a, **k: str(out)))
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", strict(fake_save))
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", strict(lambda *a, **k: ("", "")))
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames", strict(lambda *a, **k: ([], "")))
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", strict(lambda *a, **k: str(out)))
     # these would reach outside the test: the Windows registry, the desktop, other programs
     skip = ("Example:", "File: New network", "Help: Put a shortcut", "Help: Add to the Start menu", "Help: Open .dwm files",
             "Help: Open the problem log")

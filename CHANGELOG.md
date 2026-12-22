@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.8.1 (22 December 2026)
+
+- Fixed: "Open" (the button, File > Open and Ctrl+O) stopped with an error since 1.6.0. No button or menu entry can hand its command a wrong value
+  this way any more, and opening is now tested with the real file window.
+
 ## 1.8.0 (22 December 2026)
 
 - An arrow's number can depend on another node: it counts only in some situations, is another number there, or one number stands for two causes

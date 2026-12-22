@@ -91,6 +91,12 @@ def line() -> QFrame:
     return f
 
 
+def no_flag(slot):
+    """Buttons and menu entries send a "checked" flag along. A command that can take something of its own (a title, a node) would
+    get the flag in its place, so it never reaches the command."""
+    return lambda _checked=False, f=slot: f()
+
+
 def tool(icon: str, tip: str, slot=None, checkable: bool = False, text: str = "", size: int = 17) -> QToolButton:
     b = QToolButton()
     b.setIcon(T.icon(icon, T.TEXT_2, size))
@@ -103,7 +109,7 @@ def tool(icon: str, tip: str, slot=None, checkable: bool = False, text: str = ""
         b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         b.setProperty("text-button", "true")
     if slot is not None:
-        (b.toggled if checkable else b.clicked).connect(slot)
+        (b.toggled if checkable else b.clicked).connect(slot if checkable else no_flag(slot))
     return b
 
 
@@ -116,8 +122,7 @@ def button(text: str, slot=None, primary: bool = False, icon: str = "", tip: str
     if tip:
         b.setToolTip(tip)
     if slot is not None:
-        # clicked carries a "checked" flag; never hand it to the slot as an argument
-        b.clicked.connect(lambda _checked=False, f=slot: f())
+        b.clicked.connect(no_flag(slot))
     return b
 
 
@@ -129,7 +134,7 @@ def link(text: str, slot=None, tip: str = "") -> QPushButton:
     if tip:
         b.setToolTip(tip)
     if slot is not None:
-        b.clicked.connect(slot)
+        b.clicked.connect(no_flag(slot))
     return b
 
 

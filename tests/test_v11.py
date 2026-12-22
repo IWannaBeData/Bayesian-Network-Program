@@ -10,6 +10,8 @@ import traceback
 import numpy as np
 import pytest
 
+from tests.standins import strict
+
 from dwm import examples
 from dwm.core import analysis as A
 from dwm.core import definitions as D
@@ -522,7 +524,7 @@ def test_workbooks_open_drop_and_merge(gui, tmp_path, monkeypatch):
     TB.write_xlsx(more, [{"name": "Sheet1", "rows": [["From", "To", "Citation", "Measure", "Value"],
                                                      ["Heavy traffic", "Late delivery", "Example entry Z (not a real study)", "OR", "2.9"],
                                                      ["Road works", "Heavy traffic", "Example entry Y (not a real study)", "RR", "1.7"]]}])
-    monkeypatch.setattr(QFileDialog, "getOpenFileName", staticmethod(lambda *a, **k: (more, "")))
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", strict(lambda *a, **k: (more, "")))
 
     def agree():
         b = app.activeModalWidget()

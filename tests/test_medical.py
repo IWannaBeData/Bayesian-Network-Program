@@ -4,6 +4,8 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
+
+from tests.standins import strict
 from PySide6.QtWidgets import QApplication
 
 from dwm import io as IO
@@ -222,13 +224,13 @@ def test_import_and_export_ask_with_the_switch(main, monkeypatch, tmp_path):
         return 1
     monkeypatch.setattr(mode, "run_dialog", answer)
     monkeypatch.setattr(MW, "info", lambda *a, **k: None)
-    monkeypatch.setattr(MW.QFileDialog, "getOpenFileName", lambda *a, **k: (path, ""))
+    monkeypatch.setattr(MW.QFileDialog, "getOpenFileName", strict(lambda *a, **k: (path, "")))
     main.import_dialog()
     w = next(x for x in MW.WINDOWS if x.doc.net.nodes)
     assert seen[0][1] and seen[0][2] > 10 and not MD.is_on(w.doc.net)
     out = str(tmp_path / "out.xlsx")
     w.set_medical(True)
-    monkeypatch.setattr(MW.QFileDialog, "getSaveFileName", lambda *a, **k: (out, ""))
+    monkeypatch.setattr(MW.QFileDialog, "getSaveFileName", strict(lambda *a, **k: (out, "")))
     w.export_format(".xlsx")
     assert MD.is_on(w.doc.net) and not MD.is_on(IO.load(out))
     monkeypatch.setattr(mode, "run_dialog", lambda dlg: 0)

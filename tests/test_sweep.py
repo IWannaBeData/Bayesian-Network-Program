@@ -22,6 +22,8 @@ import zlib
 
 import pytest
 
+from tests.standins import strict
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 from PySide6.QtCore import QEvent, QModelIndex, QPoint, QPointF, QSettings, Qt, QTimer                         # noqa: E402
@@ -243,10 +245,10 @@ def env(gui, tmp_path, monkeypatch):
     out = tmp_path / "out"
     out.mkdir()
     e = Env(app, errors, out)
-    monkeypatch.setattr(QFileDialog, "getSaveFileName", staticmethod(e.save_name))
-    monkeypatch.setattr(QFileDialog, "getOpenFileName", staticmethod(e.open_name))
-    monkeypatch.setattr(QFileDialog, "getOpenFileNames", staticmethod(e.open_names))
-    monkeypatch.setattr(QFileDialog, "getExistingDirectory", staticmethod(lambda *a, **k: str(out)))
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", strict(e.save_name))
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", strict(e.open_name))
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames", strict(e.open_names))
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", strict(lambda *a, **k: str(out)))
     monkeypatch.setattr(QDesktopServices, "openUrl", staticmethod(lambda url: e.urls.append(url) or True))
     # Printing goes to a PDF file in place of a real printer: an accepted print dialog must never send pages to the
     # computer's printer, and on Windows asking for a printer without a screen makes the crash reporter print a
