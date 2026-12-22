@@ -297,6 +297,9 @@ actions on the canvas. After each step it checks that the canvas agrees with the
 and redo go all the way back and forth. `DWM_SWEEP=full` makes the sweep longer. The window tests run without a
 screen.
 
+The rules behind the calculations are also proven in Lean 4, and an exact checker recomputes answers with fractions: see
+[lean-validation](lean-validation).
+
 ## Project layout
 
 | Folder | What it holds |
@@ -307,6 +310,7 @@ screen.
 | `dwm/examples.py` | The example networks used by the Guide |
 | `dwm/winshell.py` | Windows shortcuts, taskbar relaunch and the `.dwm` file association, through ctypes |
 | `tests` | Automated checks of the math, the file formats and the window |
+| `lean-validation` | Proofs in Lean 4 that the calculation rules are valid, and an exact checker of the answers |
 | `packaging` | The start script, the self-check and the script that assembles the Windows folder |
 | `examples` | The Late delivery example as an Excel workbook |
 
