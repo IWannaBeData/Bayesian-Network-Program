@@ -89,7 +89,7 @@ def test_add_see_change_remove_undo(main, tmp_path):
     doc.set_evidence("works", "hard", "yes")
     QTest.qWait(80)
     assert label(main) == "OR 2"
-    assert "counts now" not in lines(insp)
+    assert "counts now" not in lines(insp) and any("general number counts" in t for t in lines(insp))
     # another number, from the paper
     d = RuleDialog(doc, ARC, None, main)
     d.form.setCurrentIndex(d.form.findData(R.INSTEAD))

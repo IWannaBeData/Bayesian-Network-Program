@@ -101,6 +101,7 @@ class Ctx:
         self.items: dict = {}
         self._studies: dict = {}            # see studies()
         self.trace = None                   # (arrows the selected node relies on, arrows that lead on from it)
+        self.steps = None                   # {box: how many arrows away from the selected node}, None when no single node is selected
         self.changes = None                 # what the last edit did (motion.Changes, set by the scene)
         self.link_target = None             # the box an arrow being drawn would end on
 
@@ -124,6 +125,12 @@ class Ctx:
         if len(holder.sources) < 2:
             return str(len(holder.sources))
         return str(self.studies(holder)["papers"]) + (" ≠" if self.disagree(holder) else "")
+
+    def away(self, key: str) -> int | None:
+        """How many arrows a box is away from the selected node: 0 when nothing is to fade, None when nothing connects them."""
+        if self.steps is None or self.highlight_nodes is not None or self.highlight_arcs is not None:
+            return 0
+        return self.steps.get(key)
 
     def setting(self, key, default=None):
         return self.doc.net.settings.get(key, default)
@@ -385,10 +392,13 @@ class NodeItem(BoxItem):
         ev = doc.net.evidence.get(self.nid)
         kind = ev.get("kind", "hard") if ev else None
         marg = doc.marginal(self.nid)
-        dim = self.dimmed()
+        away = self.ctx.away(self.nid)
+        dim = self.dimmed() or away != 0
         if dim:
-            p.setOpacity(0.28)
-        border = T.BORDER_STRONG
+            p.setOpacity(0.28 if self.dimmed() else 1.0 if self.hover else S.strength(away))
+        border, edge = T.BORDER_STRONG, 1.0
+        if away in (1, 2):                  # the closer to the selected node, the bolder
+            border, edge = (T.TEXT, 2.2) if away == 1 else (T.TEXT_2, 1.4)
         header_bg = None
         basis = S.basis_in(self.ctx.net, n) if not kind else ""
         stand = S.standing(doc, self.nid) if n.kind == CHANCE and not kind else "known"
@@ -437,6 +447,8 @@ class NodeItem(BoxItem):
             moved = self.ctx.changes.of(self.nid)
             if moved is not None and not kind and stand != "unknown":
                 p.setPen(QPen(T.qc(T.UP if moved.up else T.DOWN), 2.0 / max(lod, 0.05)))
+            elif away == 1:
+                p.setPen(QPen(T.qc(border), 1.6 / max(lod, 0.05)))
             p.drawRoundedRect(b, radius, radius)
             self.paint_ring(p, radius, lod)
             if lod > 0.13:
@@ -470,7 +482,7 @@ class NodeItem(BoxItem):
         else:
             path.addRoundedRect(b, radius, radius)
         p.setBrush(fill)
-        p.setPen(QPen(T.qc(border), 1.5 if kind else 1.0, Qt.PenStyle.DashLine if kind == "soft" else Qt.PenStyle.SolidLine))
+        p.setPen(QPen(T.qc(border), max(edge, 1.5 if kind else 1.0), Qt.PenStyle.DashLine if kind == "soft" else Qt.PenStyle.SolidLine))
         p.drawPath(path)
         hdr = QRectF(b.left(), b.top(), b.width(), self.header_h)
         if header_bg and n.kind != UTILITY:
@@ -478,7 +490,7 @@ class NodeItem(BoxItem):
             p.setClipPath(path)
             p.fillRect(hdr, T.qc(header_bg))
             p.restore()
-            p.setPen(QPen(T.qc(border), 1.5, Qt.PenStyle.DashLine if kind == "soft" else Qt.PenStyle.SolidLine))
+            p.setPen(QPen(T.qc(border), max(edge, 1.5), Qt.PenStyle.DashLine if kind == "soft" else Qt.PenStyle.SolidLine))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawPath(path)
         # tag strip
@@ -492,7 +504,7 @@ class NodeItem(BoxItem):
         if what:
             S.paint_type(p, QRectF(b.left() + 9, b.top() + self.header_h / 2 - 8, 17, 17), what)
         # name
-        p.setFont(fn)
+        p.setFont(fn if away in (0, 1) else T.font(9))
         p.setPen(T.qc(T.TEXT))
         name_rect = self.name_rect()
         if self.ctx.renaming == self.nid:
@@ -860,6 +872,7 @@ class SubmodelItem(BoxItem):
         if s is None:
             return
         (fn, fmn), (fs, fms), *_ = _fonts()
+        p.setOpacity(1.0 if self.hover else S.strength(self.ctx.away("@" + self.sid)))
         b = self.box()
         lod = option.levelOfDetailFromTransform(p.worldTransform())
         col = s.color or T.SECTION
@@ -1111,7 +1124,8 @@ class ArcItem(QGraphicsItem):
 
     def _raise(self):
         """The arrow that is pointed at or selected lies over the others, so nothing runs through its label."""
-        self.setZValue(6 if self.hover or self.isSelected() else 5)
+        near = self.ctx.steps is not None and self.steps_away() == 1
+        self.setZValue(6 if self.hover or self.isSelected() else 5.5 if near else 5)
 
     def itemChange(self, change, value):
         if change == QGraphicsItem.GraphicsItemChange.ItemSelectedHasChanged:
@@ -1149,6 +1163,12 @@ class ArcItem(QGraphicsItem):
     def shape(self):
         return self._shape
 
+    def steps_away(self) -> int | None:
+        """1 for the selected node's own arrows, 2 for the next ones, and so on."""
+        ends = [self.ctx.away(b.key()) for b in (self.src, self.dst)]
+        ends = [k for k in ends if k is not None]
+        return min(ends) + 1 if ends else None
+
     def paint(self, p, option, widget=None):
         if self.length < 4:
             return
@@ -1164,14 +1184,17 @@ class ArcItem(QGraphicsItem):
             p.setOpacity(0.22)
         tr = self.ctx.trace if hl is None and self.ctx.highlight_nodes is None else None
         if tr is not None:                  # one node is selected: what it relies on, what follows, and the rest
+            step = self.steps_away()
             if any(a.key in tr[0] for a in self.arcs_):
-                width = max(width, 2.6)
                 color = S.trace_color("up") if pen == Qt.PenStyle.SolidLine else color
             elif any(a.key in tr[1] for a in self.arcs_):
-                width = max(width, 2.0)
                 color = S.trace_color("down") if pen == Qt.PenStyle.SolidLine else color
-            else:
-                p.setOpacity(0.4)
+            if step == 1:
+                width = max(width, 3.0)
+            elif step == 2:
+                width = max(width, 1.7)
+            if not self.hover and not self.isSelected():
+                p.setOpacity(S.strength(step) * (1.0 if step == 1 else 0.8))
         if self.isSelected():
             color = T.qc(T.SELECT)
             width = max(width, 2.2)
@@ -1202,7 +1225,8 @@ class ArcItem(QGraphicsItem):
                                      QPointF(tip.x() - math.cos(ang - 0.36) * ah, tip.y() - math.sin(ang - 0.36) * ah),
                                      QPointF(tip.x() - math.cos(ang + 0.36) * ah, tip.y() - math.sin(ang + 0.36) * ah)]))
         lab = self.label()
-        if lab and lod > 0.45 and (not self._crowded or self.hover or self.isSelected()):
+        far = tr is not None and (self.steps_away() or 9) > 2       # words far from the selected node would only be in the way
+        if lab and lod > 0.45 and (not (self._crowded or far) or self.hover or self.isSelected()):
             (fsm, fmsm) = _fonts()[2]
             p.setFont(fsm)
             unknown = not self.aggregated and S.basis_of(self.arc) == S.NOT_KNOWN
@@ -1350,6 +1374,8 @@ class MaybeItem(ArcItem):
         hl, nodes = self.ctx.highlight_arcs, self.ctx.highlight_nodes
         if (hl is not None and not any(a.key in hl for a in self.arcs_)) or (hl is None and nodes is not None):
             p.setOpacity(0.3)
+        elif self.ctx.steps is not None and not self.hover and not self.isSelected():
+            p.setOpacity(S.strength(self.steps_away()))
         color, wide = S.maybe_color(), 7.0
         if self.isSelected():
             color = T.mix(T.SELECT, T.CANVAS, 0.45)
@@ -1541,10 +1567,18 @@ class CanvasScene(QGraphicsScene):
         nodes, arcs, subs, _notes = self.selected()
         one = nodes[0] if len(nodes) == 1 and not arcs and not subs and nodes[0] in self.doc.net.nodes else None
         now = S.trace(self.doc.net, one) if one else None
-        if now == (set(), set()):
-            now = None
-        if now != self.ctx.trace:
-            self.ctx.trace = now
+        steps = None
+        if one:                             # a closed section is as near as the nearest node in it
+            steps = {}
+            for nid, k in S.steps_from(self.doc.net, one).items():
+                box = self.doc.net.top_container(nid, self.ctx.submodel)
+                if box is not None:
+                    steps[box] = min(k, steps.get(box, k))
+        if now != self.ctx.trace or steps != self.ctx.steps:
+            self.ctx.trace, self.ctx.steps = now, steps
+            for it in self.items():
+                if type(it) is ArcItem:
+                    it._raise()
             self.update()
 
     def _renamed(self, old: str, new: str):
@@ -2132,6 +2166,8 @@ class CanvasView(QGraphicsView):
         if look is not None:
             T.use(T.THEMES["plain"][1])
         sc.changes.hidden = True
+        near = sc.ctx.trace, sc.ctx.steps
+        sc.ctx.trace = sc.ctx.steps = None          # a picture shows the whole network, not one node's surroundings
         for i in sel:
             i.setSelected(False)
         ext = os.path.splitext(path)[1].lower()
@@ -2171,6 +2207,7 @@ class CanvasView(QGraphicsView):
                 img.save(path)
         finally:
             sc.changes.hidden = False
+            sc.ctx.trace, sc.ctx.steps = near
             if look is not None:
                 T.use(look)
             for i in sel:

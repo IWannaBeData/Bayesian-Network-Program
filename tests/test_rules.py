@@ -442,3 +442,41 @@ def test_the_double_counting_check_keeps_its_hands_off():
     net = streets("risk", 0.3)
     put(net, R.TOGETHER, 2.0)
     assert not [f for f in O.check(net) if f.kind == "limit"] and not D.cautions(net, net.nodes["jam"])     # 3 × 2 would pass 100%, together they do not
+
+
+def test_the_shapes_papers_come_in(tmp_path):
+    """A number for a group that is two things at once, one for each age band, and a combination against none of it, while
+    the other causes still count on top; also after the workbook."""
+    net = streets()
+    net.add_node("band", "Band", states=("young", "middle", "old", "oldest"))
+    net.set_table("band", [0.4, 0.3, 0.2, 0.1])
+    net.add_node("side", "Side", states=("left", "right"))
+    net.set_table("side", [0.5, 0.5])
+    for p in ("band", "side"):
+        net.add_arc(p, "jam")
+    e = net.nodes["jam"].effects
+    e["ref"]["band"] = "young"
+    e["factors"]["band"] = {"middle": {"v": [1.5]}, "old": {"v": [2.0]}, "oldest": {"v": [4.0]}}
+    bands = {"young": 3.02, "middle": 2.23, "old": 2.19, "oldest": 1.43}
+    for b, v in bands.items():
+        R.add(net, "jam", R.make(net, R.INSTEAD, "rain", "jam", {"band": [b]}, v, note="as printed"))
+    R.add(net, "jam", R.make(net, R.INSTEAD, "rain", "jam", {"band": ["old"], "side": ["left"]}, 1.25, 1.1, 1.4))
+    R.add(net, "jam", R.make(net, R.TOGETHER, "rain", "jam", {"works": ["yes"], "side": ["right"], "band": ["oldest"]}, 9.0))
+    path = os.path.join(tmp_path, "s.xlsx")
+    IO.save(net, path)
+    for m in (net, IO.load(path)):
+        n = m.nodes["jam"]
+        t = D.full_cpt(m, n)[..., 0]
+        at = {p: i for i, p in enumerate(n.parents)}
+
+        def ratio(**k):
+            row = [0] * 4
+            for p, s in k.items():
+                row[at[p]] = m.nodes[p].state_index(s)
+            return odds(t[tuple(row)]) * 9
+        own = {"young": 1, "middle": 1.5, "old": 2, "oldest": 4}
+        for b, v in bands.items():
+            assert ratio(rain="yes", works="no", band=b, side="right") == pytest.approx(v * own[b])
+            assert ratio(rain="no", works="no", band=b, side="right") == pytest.approx(own[b])
+        assert ratio(rain="yes", works="yes", band="old", side="left") == pytest.approx(1.25 * 2 * 3)      # works still counts on top
+        assert ratio(rain="yes", works="yes", band="oldest", side="right") == pytest.approx(9)

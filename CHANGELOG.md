@@ -5,6 +5,8 @@
 - An arrow's number can depend on another node: it counts only in some situations, is another number there, or one number stands for two causes
   together ("both", "either or both"), or an interaction term is multiplied on top. Open an arrow and click "Depends on another node…".
 - The arrow shows the number that counts with the findings as they are, and "no effect now" when it is switched off.
+- Click a node: the nodes it is directly connected to and their arrows stand out, the next ones less, and the rest fades step by step. A click
+  beside it brings everything back.
 - Workbooks: the sheet "Model numbers" has the columns "Only when", "Source ID" and "Note".
 
 ## 1.7.3 (22 December 2026)

@@ -55,20 +55,20 @@ class RuleRows(QWidget):
             s = R.source_of(net, c, r)
             why = D.rule_problem(net, net.nodes[c], r)
             lines.append((i, R.words(net, net.nodes[c], r, p), s.label() if s is not None else "" if R.no_effect(r) else "no paper yet",
-                          i in on, why))
+                          i in on, why, str(r.get("note") or "")))
         shown = (tuple(lines), how, tuple(others), ok and fits(net, p, c), T.ACCENT)
         if shown == self.shown:
             return                          # (this runs after every calculation)
         self.shown = shown
         clear_layout(self.lay)
         self.add = None
-        for i, text, paper, now, why in lines:
+        for i, text, paper, now, why, said in lines:
             lab = QLabel(text)
             lab.setWordWrap(True)
             lab.setTextFormat(Qt.TextFormat.PlainText)
             lab.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
             lab.setStyleSheet(f"color: {T.ACCENT}; font-weight: 600;" if now else f"color: {T.TEXT if not why else T.BAD};")
-            lab.setToolTip(f"Not used: {why}." if why else "This is the one that counts now." if now else "")
+            lab.setToolTip("\n".join(x for x in (f"Not used: {why}." if why else "This is the one that counts now." if now else "", said) if x))
             w = row(lab, tool("edit", "Change it", lambda _=False, i=i: self._open(i), size=14),
                     tool("x", "Remove it", lambda _=False, i=i: self._remove(i), size=14), spacing=4)
             w.layout().setStretch(0, 1)
@@ -81,6 +81,8 @@ class RuleRows(QWidget):
             waits = [net.nodes[q].name for q in dict.fromkeys(asked) if q in net.nodes and q not in self.doc.net.evidence]
             self.lay.addWidget(hint(f"Which number counts depends on {', '.join(waits)}. Until that is set, they are weighed by how likely each is."
                                     if waits else "Which number counts is not settled yet."))
+        elif mine and how == "own":
+            self.lay.addWidget(hint("None of these fits what is set now, so the arrow's general number counts."))
         for t in others:
             self.lay.addWidget(hint(f"Decides a number: {t}"))
         if shown[3]:

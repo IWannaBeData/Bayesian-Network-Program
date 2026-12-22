@@ -155,6 +155,31 @@ def trace(net, nid: str) -> tuple[set, set]:
     return walk(into, True), walk(out, False)
 
 
+def steps_from(net, nid: str) -> dict[str, int]:
+    """{node: how many arrows away from this one}, whichever way the arrows point. What nothing connects is left out."""
+    near: dict[str, list] = {}
+    for (p, c), a in net.arcs.items():
+        if not a.maybe:
+            near.setdefault(p, []).append(c)
+            near.setdefault(c, []).append(p)
+    out, q = {nid: 0}, deque([nid])
+    while q:
+        i = q.popleft()
+        for j in near.get(i, ()):
+            if j not in out:
+                out[j] = out[i] + 1
+                q.append(j)
+    return out
+
+
+FADE = (1.0, 1.0, 0.62, 0.36, 0.22)         # how strongly a box is drawn 0, 1, 2, 3, and 4 or more steps away
+APART = 0.16                                # and one that nothing connects with the selected node
+
+
+def strength(steps: int | None) -> float:
+    return APART if steps is None else FADE[min(steps, len(FADE) - 1)]
+
+
 class Legend(QWidget):
     """What the signs on the canvas mean. It lists only those in use, and a click folds it away."""
 

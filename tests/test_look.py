@@ -624,3 +624,47 @@ def test_many_maybe_links_stay_in_the_background_and_in_the_picture(win):
         del net.arcs[b.arc.key]
     win.scene.rebuild()
     assert len(win.scene.maybes) == 8 and not any(b.quiet() for b in win.scene.maybes)
+
+
+def test_a_selected_node_fades_what_is_far_from_it(win, tmp_path):
+    from PySide6.QtGui import QImage
+    from dwm.gui import signs as S
+    from dwm.gui.canvas import ArcItem
+    ctx = win.scene.ctx
+    assert ctx.steps is None and ctx.away("smoker") == 0 and S.strength(ctx.away("smoker")) == 1
+    before = tmp_path / "a.png"
+    win.view.export_image(str(before))
+    win.go_to_node("visit_to_asia")
+    assert {k: ctx.away(k) for k in win.doc.net.nodes} == {
+        "visit_to_asia": 0, "tuberculosis": 1, "tb_or_cancer": 2, "lung_cancer": 3, "xray": 3, "dyspnea": 3, "smoker": 4, "bronchitis": 4}
+    shown = [S.strength(k) for k in (0, 1, 2, 3, 4, 9, None)]
+    assert shown[0] == shown[1] == 1 and all(a > b for a, b in zip(shown[1:4], shown[2:5])) and shown[4] == shown[5] > shown[6] > 0.1
+    arrows = {i.arc.key: i for i in win.scene.items() if type(i) is ArcItem}
+    assert arrows[("visit_to_asia", "tuberculosis")].steps_away() == 1 and arrows[("tuberculosis", "tb_or_cancer")].steps_away() == 2
+    assert arrows[("visit_to_asia", "tuberculosis")].zValue() > arrows[("tuberculosis", "tb_or_cancer")].zValue()
+    win.grab()
+    # a picture of the network is the same, whatever is selected
+    after = tmp_path / "b.png"
+    win.view.export_image(str(after))
+    assert QImage(str(before)) == QImage(str(after)) and ctx.steps is not None
+    # another highlight has the say while it is on
+    ctx.highlight_nodes = {"smoker"}
+    assert ctx.away("smoker") == 0
+    ctx.highlight_nodes = None
+    win.doc.net.add_node("alone", "Alone")
+    win.doc.commit("Add", "structure")
+    assert ctx.away("alone") is None
+    win.grab()
+    win.scene.clearSelection()
+    assert ctx.steps is None
+
+
+def test_a_closed_section_is_as_near_as_the_nearest_node_in_it(win):
+    net = win.doc.net
+    sid = net.add_submodel("Lungs").id
+    for i in ("lung_cancer", "bronchitis"):
+        net.nodes[i].submodel = sid
+    win.doc.commit("Group", "structure")
+    win.go_to_node("smoker")
+    assert win.scene.ctx.away("@" + sid) == 1 and win.scene.ctx.away("tb_or_cancer") == 2
+    win.grab()

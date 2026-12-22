@@ -260,8 +260,14 @@ def make(net: Network, kind: str, parent: str, child: str, when: dict, value: fl
         if (c.effects or {}).get("scale", "odds") == "risk":
             raise ModelError(f"The relative risks of {c.name} are about “{c.states[0].name}”, so this number does not fit there.")
         value, lo, hi = 1 / value, 1 / hi if hi else None, 1 / lo if lo else None
+    others = []
+    if kind in (TOGETHER, EITHER):      # a node in the state everything is compared with only says who it is about
+        others = [q for q, s in when.items() if kind == EITHER or q not in c.parents
+                  or net.nodes[q].states[D.effects_ref_index(net, c, q)].name not in s]
+        if not others:
+            raise ModelError("Nothing else is present in that combination. Choose “Another number when” for this.")
     r = {"when": {parent: mine, **{q: list(s) for q, s in when.items()}},
-         "of": [parent, *when] if kind in (TOGETHER, EITHER) else [parent], "v": [float(value)] * max(1, c.n - 1)}
+         "of": [parent, *others], "v": [float(value)] * max(1, c.n - 1)}
     if lo is not None and hi is not None and 0 < lo <= value <= hi and lo < hi:
         r["lo"], r["hi"] = [float(lo)] * max(1, c.n - 1), [float(hi)] * max(1, c.n - 1)
     if kind == EITHER:
