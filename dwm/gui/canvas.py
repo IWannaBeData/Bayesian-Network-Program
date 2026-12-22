@@ -42,6 +42,19 @@ def _fonts():
     return _F_NAME, _F_STATE, _F_SMALL, _F_MARK
 
 
+def _crosses(r: QRectF, a: QPointF, b: QPointF) -> bool:
+    """Does the line from a to b run through r?"""
+    t0, t1 = 0.0, 1.0
+    for start, step, lo, hi in ((a.x(), b.x() - a.x(), r.left(), r.right()), (a.y(), b.y() - a.y(), r.top(), r.bottom())):
+        if abs(step) < 1e-9:
+            if not lo <= start <= hi:
+                return False
+            continue
+        u, v = sorted(((lo - start) / step, (hi - start) / step))
+        t0, t1 = max(t0, u), min(t1, v)
+    return t0 <= t1
+
+
 class Ctx:
     """What items need to know about the view they live in."""
 
@@ -207,7 +220,7 @@ class BoxItem(QGraphicsItem):
         f, fm = _fonts()[3]
         b = self.box()
         w = fm.horizontalAdvance(text) + 12
-        r = QRectF(b.right() - w - 8, b.top() - 9, w, 16)
+        r = QRectF(b.right() - w - 8, b.top() - 12, w, 16)      # clear of the badges in the header
         p.setPen(QPen(T.mix(color, soft, 0.35), 1))
         p.setBrush(T.qc(soft))
         p.drawRoundedRect(r, 8, 8)
@@ -959,17 +972,19 @@ class ArcItem(QGraphicsItem):
         boxes = self.ctx.items
         if len(boxes) > 150:
             return at(0.5)
-        taken = [it.sceneBoundingRect().adjusted(9, 9, -9, -9) for it in boxes.values()]
+        taken = [it.sceneBoundingRect().adjusted(9, 0, -9, -9) for it in boxes.values()]     # a mark may stand on top
+        lines = []
         seen = {id(self)}
         for it in boxes.values():
             for a in it.arcs:
-                if id(a) not in seen and not a._label_rect.isNull() and not a._crowded:
-                    taken.append(a._label_rect)
+                if id(a) not in seen:
+                    lines.append((a.p1, a.p2))
+                    if not a._label_rect.isNull() and not a._crowded:
+                        taken.append(a._label_rect)
                 seen.add(id(a))
-        for t in (0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74):
-            r = at(t)
-            if not any(r.intersects(x) for x in taken):
-                return r
+        free = [r for r in map(at, (0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.18, 0.82)) if not any(r.intersects(x) for x in taken)]
+        if free:                        # best where no other arrow runs through it, else where the fewest do
+            return min(free, key=lambda r: sum(_crosses(r, a, b) for a, b in lines))
         self._crowded = True
         return at(0.5)
 
@@ -1304,6 +1319,11 @@ class CanvasScene(QGraphicsScene):
             for it in self.items():
                 if isinstance(it, ArcItem) and not it.aggregated and it.arc.key in sel_arcs:
                     it.setSelected(True)
+        if len(items) <= 150:           # now that every arrow lies in its place, the labels can keep clear of all of them
+            for it in self.items():
+                if isinstance(it, ArcItem) and it.label():
+                    it._drawn = None
+                    it.update_geometry()
         self.blockSignals(False)
         self._loading = False
         self.changes.rebuilt()

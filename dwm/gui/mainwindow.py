@@ -702,6 +702,7 @@ class MainWindow(QMainWindow):
             w.scene.refresh(relayout=True)
             w._results_changed()
             w.outline.rebuild()
+            w.toast._tint()
             # parts that were built with the old colors or the old number of decimals are built again
             w.inspector.show_selection(*w.inspector.sel, force=True)
             for child in w.findChildren(QWidget):
