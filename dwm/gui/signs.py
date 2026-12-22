@@ -30,6 +30,7 @@ T._I.update({"type " + k: body for k, (_c, body) in TYPES.items()})
 
 NOT_KNOWN, GUESS = "not known", "guess"
 _pixmaps: dict = {}
+LOW = 500               # a canvas lower than this (the Analysis panel is open) has no room for the key and the overview map
 
 
 def type_of(obj) -> str:
@@ -149,7 +150,8 @@ class Legend(QWidget):
         super().__init__(view)
         from .document import settings
         self.view = view
-        self.open = str(settings().value("legend", "1")) != "0"
+        self.wanted = str(settings().value("legend", "1")) != "0"
+        self.wanted_low = False         # on a low canvas it stays folded until it is clicked
         self.rows: list = []
         self._places: list = []
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -161,6 +163,14 @@ class Legend(QWidget):
         self._timer.setInterval(120)
         self._timer.timeout.connect(self.refresh)
         view.scene().changed.connect(self._kick)
+
+    @property
+    def low(self) -> bool:
+        return self.view.viewport().height() < LOW
+
+    @property
+    def open(self) -> bool:
+        return self.wanted_low if self.low else self.wanted
 
     def _kick(self, *_a):
         try:
@@ -242,8 +252,11 @@ class Legend(QWidget):
 
     def mousePressEvent(self, ev):
         from .document import settings
-        self.open = not self.open
-        settings().setValue("legend", "1" if self.open else "0")
+        if self.low:
+            self.wanted_low = not self.wanted_low
+        else:
+            self.wanted = not self.wanted
+            settings().setValue("legend", "1" if self.wanted else "0")
         self.refresh()
         self.update()
 
