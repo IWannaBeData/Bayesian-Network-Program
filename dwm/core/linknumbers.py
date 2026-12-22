@@ -5,6 +5,7 @@ sentences about anything that was adjusted on the way. Nothing here is done with
 from __future__ import annotations
 
 import math
+import re
 
 import numpy as np
 
@@ -25,14 +26,48 @@ _LIKE_RR = {"hr", "ahr", "hazard ratio", "adjusted hr", "adjusted hazard ratio",
             "pr", "prevalence ratio"}
 
 
+# How a number was worked out, which does not change what it is: "Pooled OR (random effects)" is an odds ratio. A word
+# that is not here ("per 5 kg", "women-to-men", "range") may make it something else, so such a measure is left alone.
+_HOW = {"adjusted", "unadjusted", "crude", "pooled", "summary", "weighted", "overall", "estimated", "random", "fixed", "effect",
+        "effects", "random-effects", "fixed-effect", "fixed-effects", "model", "multivariable", "multivariate", "univariate",
+        "univariable", "cox", "logistic", "conditional", "regression", "global", "regional", "proportion", "percent", "as",
+        "printed", "reported", "self-reported", "age", "sex", "and", "age-adjusted", "age-standardised", "age-standardized",
+        "world-standardised", "world-standardized", "comparative", "dersimonian-laird", "mantel-haenszel", "cross-sectional",
+        "single", "study", "inverse", "variance", "umbrella", "review", "meta-analysis"}
+
+
+def _plain(measure: str) -> str:
+    """A measure without the words that only say how it was worked out; as it stands when any other word is left."""
+    m = " ".join(str(measure or "").lower().replace(".", "").split())
+    known = {w for words in _KINDS.values() for w in words}
+    if m in known:
+        return m
+    inside = " ".join(re.findall(r"\(([^()]*)\)", m))
+    if any(w not in _HOW for w in re.split(r"[\s,;/%]+", inside) if w):
+        return m
+    rest = " ".join(re.sub(r"\([^()]*\)|%", " ", m).split())
+    while rest not in known and rest.split(" ")[0] in _HOW and " " in rest:
+        rest = rest.split(" ", 1)[1]
+    return rest if rest in known else m
+
+
 def kind_of(measure: str) -> str:
     """"odds", "risk", "chance", "sensitivity", "specificity" or "" for a measure the model cannot take as it is."""
-    m = " ".join(str(measure or "").lower().replace(".", "").split())
+    m = _plain(measure)
     return next((k for k, words in _KINDS.items() if m in words), "")
 
 
 def like_rr(measure: str) -> bool:
-    return " ".join(str(measure or "").lower().split()) in _LIKE_RR
+    return _plain(measure) in _LIKE_RR
+
+
+def share(source):
+    """(value, low, high) of a study that reports a share, as chances between 0 and 1: "36%", 36 and, under a measure
+    written in percent, 0.5 (which is then half a percent) are all read in percent."""
+    v, lo, hi = source.number()
+    if v is not None and (v > 1 or any("%" in str(t) for t in (source.value, source.ci_low, source.measure))):
+        v, lo, hi = (None if x is None else x / 100.0 for x in (v, lo, hi))
+    return v, lo, hi
 
 
 def is_blank(net: Network, nid: str) -> bool:
@@ -356,10 +391,8 @@ def use_study(net: Network, where, source, base: float | None = None, overall: b
     if holder is None:
         raise ModelError("This study is not filed on a node or an arrow.")
 
-    if kind in ("chance", "sensitivity", "specificity") and any("%" in str(t) for t in (source.value, source.ci_low)) \
-            or kind and kind not in ("odds", "risk") and v > 1:
-        # written in percent: Source.number leaves the sign out, and all three share the unit
-        v, lo, hi = (None if x is None else x / 100.0 for x in (v, lo, hi))
+    if kind in ("chance", "sensitivity", "specificity"):
+        v, lo, hi = share(source)
     if where[0] == "arc" and kind in ("odds", "risk"):
         st = state or net.nodes[where[1]].states[present_state(net, where[1])].name
         said = set_ratio(net, where[1], where[2], {st: (v, lo, hi)}, kind, base, overall)

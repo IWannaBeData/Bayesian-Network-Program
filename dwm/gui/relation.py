@@ -174,17 +174,19 @@ def direction_text(p, c, sign: int) -> str:
 
 
 class RelationTab(QWidget):
-    """The arrow's own page: everything it holds about the two nodes it joins."""
+    """The arrow's own page: its number and what that does to the second node. `words` holds what is said about the
+    arrow besides its number; the Inspector shows it under More."""
 
     AUTO_LIMIT = 600        # above this many nodes the model read-out waits for a click
 
-    def __init__(self, doc, key, add_study=None, show_sources=None, set_used=None, parent=None):
+    def __init__(self, doc, key, new_paper=None, all_papers=None, open_node=None, set_used=None, parent=None):
         super().__init__(parent)
         self.doc = doc
         self.key = tuple(key)
-        self.add_study, self.show_sources, self.set_used = add_study, show_sources, set_used
         self._loading = False
         self._asked = False
+        self.number = ArrowNumber(doc, key, new_paper or (lambda: None), all_papers or (lambda: None),
+                                  open_node or (lambda _i: None), set_used)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         sa = QScrollArea()
@@ -194,15 +196,32 @@ class RelationTab(QWidget):
         w = QWidget()
         sa.setWidget(w)
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(10, 8, 10, 10)
-        lay.setSpacing(6)
-        lay.addWidget(heading("Effect", "strength"))
+        lay.setContentsMargins(12, 8, 12, 12)
+        lay.setSpacing(8)
+        self.head = QLabel("")
+        self.head.setProperty("role", "section")
+        lay.addWidget(row(self.head, HelpButton("onepaper"), None, spacing=3))
+        lay.addWidget(self.number)
         self.model = QWidget()
         self.model_lay = QVBoxLayout(self.model)
         self.model_lay.setContentsMargins(0, 0, 0, 0)
         self.model_lay.setSpacing(6)
         lay.addWidget(self.model)
-        lay.addWidget(heading("In words", "arrowinfo"))
+        self.studies_fold = Fold("Compare the papers", False, topic="arrowinfo", summary=self._studies_summary)
+        self.studies_fold.body.setContentsMargins(0, 0, 0, 0)
+        self.studies_fold.toggled.connect(lambda on: self.build_studies() if on else None)
+        self.studies = QWidget()
+        self.studies_lay = QVBoxLayout(self.studies)
+        self.studies_lay.setContentsMargins(0, 0, 0, 0)
+        self.studies_lay.setSpacing(6)
+        self.studies_fold.add(self.studies)
+        lay.addWidget(self.studies_fold)
+        lay.addStretch(1)
+
+        self.words = QWidget()
+        lay = QVBoxLayout(self.words)
+        lay.setContentsMargins(12, 8, 12, 12)
+        lay.setSpacing(6)
         self.first, self.second = ElidedLabel(""), ElidedLabel("")
         for lab in (self.first, self.second):
             lab.setStyleSheet("font-weight: 600;")
@@ -213,11 +232,13 @@ class RelationTab(QWidget):
         self.relation.setToolTip("In words, how the first node relates to the second. It is a note for readers; the numbers come from the tables.")
         self.relation.activated.connect(lambda _i: self._set_relation())
         self.relation.lineEdit().editingFinished.connect(self._set_relation)
+        lay.addWidget(self.first)
         lay.addWidget(self.relation)
-        self.description = TextBox(height=46, placeholder="Notes")
+        lay.addWidget(self.second)
+        self.description = TextBox(height=90, placeholder="Notes")
         self.description.committed.connect(self._set_description)
         lay.addWidget(self.description)
-        # ---- the arrow button: could something else explain this link?
+        # ---- could something else explain this link?
         lay.addWidget(heading("Confounding", "confounding"))
         self.conf = {}
         for code, text, tip in (
@@ -232,19 +253,16 @@ class RelationTab(QWidget):
         self.conf_more = row(link("Add the other cause as a node…", self._add_shared_cause,
                                   "Add a node that points at both ends of this arrow, so the model itself holds the other explanation"), None)
         lay.addWidget(self.conf_more)
-        self.studies_head = heading("Studies", "arrowinfo", extra=[
-            link("Open", lambda: self.show_sources() if self.show_sources else None,
-                 "Every detail of each study: citation, excerpt, pictures and files"),
-            link("Add a study", lambda: self.add_study() if self.add_study else None,
-                 "Add a study about these two nodes to this arrow")])
-        lay.addWidget(self.studies_head)
-        self.studies = QWidget()
-        self.studies_lay = QVBoxLayout(self.studies)
-        self.studies_lay.setContentsMargins(0, 0, 0, 0)
-        self.studies_lay.setSpacing(6)
-        lay.addWidget(self.studies)
         lay.addStretch(1)
         self.build()
+
+    def rename(self, key):
+        self.key = tuple(key)
+        self.number.rename(key)
+
+    def _studies_summary(self) -> str:
+        a = self.arc
+        return papers_text(a, self.doc.net)[0].split(" In use:")[0].split(" Ranked first:")[0] if a is not None else ""
 
     @property
     def arc(self):
@@ -264,6 +282,9 @@ class RelationTab(QWidget):
         self.conf.get(a.confounding, self.conf[""]).setChecked(True)
         self.conf_more.setVisible(a.confounding == "possible")
         self._loading = False
+        self.number.build()
+        self.studies_fold.setVisible(len(a.sources) > 1)
+        self.studies_fold.refresh_summary()
         self.build_studies()
         self.build_model()
 
@@ -311,15 +332,9 @@ class RelationTab(QWidget):
     def build_studies(self):
         clear_layout(self.studies_lay)
         a = self.arc
-        if a is None:
+        if a is None or not a.sources or not self.studies_fold.is_open():
             return
-        if not a.sources:
-            self.studies_lay.addWidget(hint("None yet"))
-            return
-        used = sum(1 for s in a.sources if s.used)
-        n = len(a.sources)
-        text = f"{n} stud{'y' if n == 1 else 'ies'}, {used or 'none'} used"
-        self.studies_lay.addWidget(_caption(text))
+        self.studies_lay.addWidget(hint(papers_text(a, self.doc.net)[0]))
         gone = [s for s in a.sources if RK.is_retracted(s)]
         if gone:
             self.studies_lay.addWidget(warn(("One study here is RETRACTED: " if len(gone) == 1 else f"{len(gone)} studies here are RETRACTED: ")
@@ -346,25 +361,10 @@ class RelationTab(QWidget):
             return
         net = self.doc.net
         p, c = net.nodes[a.parent], net.nodes[a.child]
-        if not a.used:
-            self.model_lay.addWidget(reading("For reference only: changes no result."))
-            if self.set_used is not None:
-                self.model_lay.addWidget(row(button("Use it in the calculation", lambda: self.set_used(True),
-                                                    tip=f"Make {p.name} a parent of {c.name}, so its table gets a column for it"), None))
-            return
-        if c.kind != CHANCE:
-            self.model_lay.addWidget(reading(f"{p.name} is an input to {c.name}."))
-            return
-        if not K.why_not(net, a.parent, a.child):
-            flat = F.matters(net, a.child, a.parent) is False
-            if flat:
-                self.model_lay.addWidget(warn("No effect yet."))
-            self.model_lay.addWidget(row(button("Set the numbers…" if flat else "Change…",
-                                                lambda: open_arrow_numbers(self.doc, self.key, parent=self), primary=flat,
-                                                tip=f"Two numbers: how common {c.name} is without {p.name}, and how much {p.name} changes that"),
-                                         None))
-            if flat:
-                return
+        self.head.setText(f"How {p.name} changes {c.name}")
+        self.head.setWordWrap(True)
+        if not a.used or c.kind != CHANCE or F.matters(net, a.child, a.parent) is False:
+            return                              # the number above has said it
         st, sign = self.doc.influences().get(self.key, (0.0, 0))
         lab = StrengthMeter(st, sign)
         lab.setToolTip(f"Strength {fmt(st, 2)} on a scale from 0 to 1. {direction_text(p, c, sign)}\n"
@@ -381,6 +381,9 @@ class RelationTab(QWidget):
             if err:
                 self.model_lay.addWidget(hint("The table could not be worked out: " + err))
             return
+        if any(v != v for _name, dist in rows for v in dist):
+            self.model_lay.addWidget(hint(f"What {c.name} comes to is not known yet: other numbers it needs are missing."))
+            return
         if c.n == 2:                    # one bar for each state of the parent says it all
             yes = K.outcome(net, c.id)
             out = c.states[yes].label or c.states[yes].name
@@ -391,16 +394,6 @@ class RelationTab(QWidget):
                           f"{c.name} = {out}, when only {p.name} is known")
             self.model_lay.addWidget(_caption(f"{c.name}: {out}"))
             self.model_lay.addWidget(bars)
-            if len(rows) == 2:
-                p1, p0 = rows[order[0]][1][yes], rows[quiet][1][yes]
-                bits = [f"{(p1 - p0) * 100:+.3g} points"]
-                if p0 > 0:
-                    bits.append(f"RR {num(p1 / p0)}")
-                if 0 < p0 < 1 and 0 < p1 < 1:
-                    bits.append(f"OR {num((p1 / (1 - p1)) / (p0 / (1 - p0)))}")
-                lab = hint("In the model:  " + "    ".join(bits))
-                lab.setToolTip("Worked out from the model, to compare with the studies. Not reported values.")
-                self.model_lay.addWidget(lab)
             return
         t = QTableWidget(len(rows), c.n)
         t.setHorizontalHeaderLabels([s.label or s.name for s in c.states])

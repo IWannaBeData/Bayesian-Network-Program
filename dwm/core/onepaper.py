@@ -68,7 +68,14 @@ def fits(net: Network, where, source: Source) -> bool:
     if kind in ("odds", "risk"):
         return not K.why_not(net, where[1], where[2])
     p, c = net.nodes[where[1]], net.nodes[where[2]]
-    return kind in ("sensitivity", "specificity") and p.n == 2 and c.n == 2 and c.kind == CHANCE and c.parents in ([], [p.id])
+    if kind == "chance":
+        # On an arrow a share may be meant either way round, so it is only offered in the place of another share.
+        now = selected(net, where)
+        if source.used and source in now:
+            return True
+        if not now or K.kind_of(now[0].measure) != "chance":
+            return False
+    return kind in ("chance", "sensitivity", "specificity") and p.n == 2 and c.n == 2 and c.kind == CHANCE and c.parents in ([], [p.id])
 
 
 def choices(net: Network, where) -> list[Source]:
@@ -85,7 +92,7 @@ def drop(net: Network, where, basis: str = G.GUESS) -> bool:
     before = (h.basis, h.basis_from, [s.uid for s in h.sources if s.used])
     if where[0] == "node" and h.kind == CHANCE and h.def_type == DEF_EXPR and h.expression:
         for s in selected(net, where)[:1]:
-            if not s.equation and s.number()[0] is None or not s.equation and K.kind_of(s.measure) != "chance":
+            if not s.equation:
                 s.equation = h.expression           # so that selecting the study again brings its equation back
     for s in h.sources:
         if s.used:
@@ -105,7 +112,7 @@ def pick(net: Network, where, source: Source) -> list[str]:
     if where[0] == "node" and source.equation.strip():
         return _pick_equation(net, where, source)
     if where[0] == "node":
-        v, lo, hi = _shares(source)
+        v, lo, hi = K.share(source)
         if v is None or K.kind_of(source.measure) != "chance":
             raise ModelError(f"“{source.label()}” gives no share of a population, so it has no place on a node.")
         said = set_share(net, where[1], v, lo, hi)
@@ -117,14 +124,17 @@ def pick(net: Network, where, source: Source) -> list[str]:
     if by_equation(net, where[2]):
         c = net.nodes[where[2]]
         raise ModelError(f"{c.name} is worked out by the equation of a study. Deselect that study on {c.name} first.")
+    if K.kind_of(source.measure) == "chance":
+        p, c = net.nodes[where[1]], net.nodes[where[2]]
+        arc = net.arcs[tuple(where[1:])]
+        said = K.set_accuracy(net, p.id, c.id, "sensitivity", *K.share(source))
+        for s in arc.sources:
+            s.used = s is source
+        arc.basis, arc.basis_from = G.REPORTED, source.uid
+        level = p.states[K.present_state(net, p.id)]
+        return [f"It is how common {c.name} is when {p.name} is {level.label or level.name}."] + [
+            x for x in said if "specificity" not in x]
     return K.use_study(net, where, source)
-
-
-def _shares(source: Source):
-    v, lo, hi = source.number()
-    if v is not None and (any("%" in str(t) for t in (source.value, source.ci_low, source.measure)) or v > 1):
-        v, lo, hi = (None if x is None else x / 100.0 for x in (v, lo, hi))
-    return v, lo, hi
 
 
 def _pick_equation(net: Network, where, source: Source) -> list[str]:
@@ -263,12 +273,13 @@ def effect_of(net: Network, parent: str, child: str) -> list[dict]:
 
 
 def differs(net: Network, where) -> str:
-    """When the calculation holds another number than the selected study reports: what it uses, else ""."""
+    """What the calculation uses when that is not, word for word, what the selected study reports; else ""."""
     got = selected(net, where)
-    if where[0] != "arc" or len(got) != 1 or K.kind_of(got[0].measure) not in ("odds", "risk"):
+    if where[0] != "arc" or len(got) != 1:
         return ""
-    v = got[0].number()[0]
+    kind, v = K.kind_of(got[0].measure), got[0].number()[0]
     now = effect_of(net, where[1], where[2])
-    if v is None or not now or any(e["kind"] == K.kind_of(got[0].measure) and abs(e["v"] - v) <= 0.005 * abs(v) for e in now):
+    if kind not in ("", "odds", "risk") or not now or v is not None and any(
+            e["kind"] == kind and abs(e["v"] - v) <= 0.005 * abs(v) for e in now):
         return ""
     return ", ".join(f"{'OR' if e['kind'] == 'odds' else 'RR'} {e['v']:.3g}" for e in now)
