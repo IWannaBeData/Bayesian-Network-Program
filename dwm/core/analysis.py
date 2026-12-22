@@ -679,15 +679,17 @@ def reverse_arc(net: Network, parent: str, child: str):
 # ------------------------------------------------------------------ how one parent changes a node
 
 def response(net: Network, child: str, parent: str, weights: dict | None = None, max_configs: int = 2048,
-             curve_points: int = 61, seed: int = 1) -> dict:
+             curve_points: int = 61, seed: int = 1, numbers: dict | None = None) -> dict:
     """How `child` answers to each state of `parent`, read from the child's own definition.
 
     The child's other parents are averaged at the probabilities in `weights` ({parent id: array}); without it they
-    are averaged at what the network gives them with nothing observed. Returns
+    are averaged at what the network gives them with nothing observed. `numbers` holds exact values that were entered
+    for other parents ({parent id: 9.5}); an equation works with them instead of the middle of a range. Returns
       x_names   the parent's states
       x_values  their numbers, or None when the parent's states carry none
       dist      array (parent states, child states): the child's probabilities at each parent state
-      expected  the child's average value at each parent state, or None when its states carry no numbers
+      expected  the child's average value at each parent state, or None when its states carry no numbers. When an
+                equation gives the number itself, it is that number, not the middle of the range it falls in
       held      [(parent, state)] for other parents whose chances are not known, kept at one state instead
       curve     {"x": [...], "y": [...], "what": "p" | "expected"} for an equation node whose parent is numeric:
                 the equation followed between and beyond the parent's states; else None."""
@@ -697,6 +699,11 @@ def response(net: Network, child: str, parent: str, weights: dict | None = None,
     pi = c.parents.index(parent)
     cards = D.parent_cards(net, c)
     others = [k for k in range(len(cards)) if k != pi]
+    numbers = {k: float(v) for k, v in (numbers or {}).items() if k in c.parents and k != parent}
+    if numbers and c.def_type == "expression":
+        c = copy.copy(c)
+        c.invalidate()
+        c._exact = numbers
     if weights is None:
         res = _infer(net, {})
         weights = {pid: res[pid] for pid in c.parents}
@@ -734,17 +741,33 @@ def response(net: Network, child: str, parent: str, weights: dict | None = None,
     xv = p.state_values() if any(s.value is not None or s.lo is not None for s in p.states) else None
     out = {"x_names": [s.label or s.name for s in p.states], "x_values": None if xv is None else [float(v) for v in xv],
            "dist": dist, "expected": None if cv is None else dist @ cv, "curve": None, "held": held}
+
+    def states_of(conf, i):
+        return {parent: i, **{c.parents[k]: int(conf[j]) for j, k in enumerate(others)}}
+    exact = None
+    if cv is not None and c.def_type == "expression":
+        got = [[D.expression_value(net, c, states_of(conf, i), numbers) for i in range(kp)] for conf in oc[ow > 0]]
+        if all(v is not None for r in got for v in r):
+            exact = ow[ow > 0] @ np.array(got, dtype=float)
+            out["expected"] = exact
     if c.def_type == "expression" and xv is not None and len(set(xv)) > 1 and not D.formula_compares(c, parent):
         lo, hi = float(min(xv)), float(max(xv))
         edges = [float(s.lo) for s in p.states if s.lo is not None] + [float(s.hi) for s in p.states if s.hi is not None]
         if edges:
             lo, hi = min(lo, min(edges)), max(hi, max(edges))
-        xs = np.linspace(lo, hi, curve_points)
-        keep = np.argsort(-ow)[:48]              # the most likely situations of the other parents carry the curve
+        keep = np.flatnonzero(ow > 0)            # every situation the dots count, or the curve would miss them
+        few = int(np.clip(20000 // len(keep), 15, curve_points))
+        xs = np.union1d(np.linspace(lo, hi, few), xv)
         kw = ow[keep] / ow[keep].sum()
         ys = []
         try:
             for x in xs:
+                if exact is not None:
+                    at = [D.expression_value(net, c, states_of(conf, 0), {**numbers, parent: float(x)}) for conf in oc[keep]]
+                    if any(v is None for v in at):
+                        raise ModelError("The equation gives no number here")
+                    ys.append(float(kw @ np.array(at)))
+                    continue
                 acc = np.zeros(c.n)
                 for wgt, conf in zip(kw, oc[keep]):
                     states = {c.parents[k]: int(conf[j]) for j, k in enumerate(others)}

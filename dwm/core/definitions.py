@@ -1115,10 +1115,36 @@ def plain_terms(net, n: Node, spec: dict) -> dict:
     return out
 
 
+class _Mean(float):
+    """What normal(mean, sd) stands for when its average is wanted, not its spread over the ranges."""
+
+
+def expression_value(net, n: Node, states: dict, numbers: dict) -> float | None:
+    """The number an equation gives for a node that measures something, before it is sorted into the node's ranges; for
+    normal(mean, sd), the mean. states: {parent id: state index} for every parent; numbers: {parent id: number} takes
+    the place of the middle of that state's range. None when the equation gives chances or a state, not a number."""
+    if n.def_type != DEF_EXPR or n.n <= 2 or not n.measured():
+        return None                             # (with two states a number is the chance of the first one)
+    code, _names = compile_expression(n.expression)
+    env = dict(FUNCTIONS)
+    env["normal"] = lambda mean, sd: _Mean(_f(mean))
+    for pid in n.parents:
+        p, i = net.nodes[pid], int(states[pid])
+        v = numbers.get(pid)
+        env[pid] = StateVal(p, i, _state_number(p, i, p.state_values()) if v is None else float(v))
+    try:
+        out = eval(code, {"__builtins__": {}}, env)     # noqa: S307  (compile_expression allows arithmetic only)
+    except Exception:       # noqa: BLE001
+        return None
+    if isinstance(out, StateVal) or isinstance(out, (bool, np.bool_)) or not isinstance(out, (int, float, np.integer, np.floating)):
+        return None
+    return float(out) if np.isfinite(out) else None
+
+
 def expression_number(net, n: Node, values: dict) -> float | None:
     """The number an equation gives for a node that measures something (8.96 %), before it is put into one of the node's
     ranges. values: {parent id: number} for every parent. None when the equation gives chances, not one number."""
-    if n.def_type != DEF_EXPR or not n.measured():
+    if n.def_type != DEF_EXPR or n.n <= 2 or not n.measured():
         return None
     code, _names = compile_expression(n.expression)
     env = dict(FUNCTIONS)
@@ -1139,9 +1165,10 @@ def expression_at(net, n: Node, values: dict):
     code, _names = compile_expression(n.expression)
     env = dict(FUNCTIONS)
     env["normal"] = lambda mean, sd: _bins_normal(n, mean, sd)
+    exact = getattr(n, "_exact", None) or {}
     for pid, i in values.get("states", {}).items():
         p = net.nodes[pid]
-        env[pid] = StateVal(p, int(i), _state_number(p, int(i), p.state_values()))
+        env[pid] = StateVal(p, int(i), exact[pid] if pid in exact else _state_number(p, int(i), p.state_values()))
     for pid, v in values.items():
         if pid != "states":
             env[pid] = float(v)

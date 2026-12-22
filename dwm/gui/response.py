@@ -36,6 +36,18 @@ class ResponseChart(ChartWidget):
     def sizeHint(self):
         return QSize(320, 190)
 
+    def _labels(self, fm, xpos, plot):
+        """Which state names fit under the axis without touching: the first and the last, then those between.
+        -> (middle, width, state) of each"""
+        placed = []
+        order = sorted(range(len(xpos)), key=lambda i: xpos[i])
+        for i in order[:1] + order[-1:] + order[1:-1]:
+            w = min(fm.horizontalAdvance(self.x_names[i]) + 4.0, max(60.0, plot.width() / len(xpos)))
+            x = min(max(xpos[i], plot.left() - 30 + w / 2), plot.right() + 10 - w / 2)
+            if all(abs(x - q) >= (w + v) / 2 + 4 for q, v, _j in placed):
+                placed.append((x, w, i))
+        return placed
+
     def paint(self, p, r):
         f = T.font(8.5)
         p.setFont(f)
@@ -77,17 +89,10 @@ class ResponseChart(ChartWidget):
             p.setPen(T.qc(T.TEXT_3))
             p.drawText(QRectF(r.left(), Y(t) - 8, 40, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
                        tick_pct(t) if self.prob else num(t))
-        # x labels: thin them out when they would collide
-        widest = max(fm.horizontalAdvance(n) for n in self.x_names) + 8
-        room = (plot.width() / max(1, len(self.x_names)))
-        every = max(1, math.ceil(widest / max(1.0, room)))
-        for i, (x, name) in enumerate(zip(xpos, self.x_names)):
-            if i % every:
-                continue
+        for x, w, i in self._labels(fm, xpos, plot):
             p.setPen(T.qc(T.TEXT_3))
-            w = max(room * every - 4, 30)
             p.drawText(QRectF(x - w / 2, plot.bottom() + 3, w, 14), Qt.AlignmentFlag.AlignCenter,
-                       fm.elidedText(name, Qt.TextElideMode.ElideRight, int(w)))
+                       fm.elidedText(self.x_names[i], Qt.TextElideMode.ElideRight, math.ceil(w)))
         p.setPen(T.qc(T.TEXT_2))
         p.drawText(QRectF(plot.left(), plot.bottom() + 17, plot.width(), 15), Qt.AlignmentFlag.AlignCenter,
                    fm.elidedText(self.xlabel, Qt.TextElideMode.ElideRight, int(plot.width())))
@@ -178,7 +183,9 @@ class ResponsePanel(QWidget):
             return
         try:
             weights = {q: self.doc.marginal(q) for q in n.parents}
-            res = A.response(net, n.id, pid, weights=weights)
+            typed = {q: e["value"] for q, e in net.evidence.items()
+                     if q in n.parents and e.get("kind", "hard") != "soft" and e.get("value") is not None}
+            res = A.response(net, n.id, pid, weights=weights, numbers=typed)
         except Exception as e:      # noqa: BLE001 - shown to the user
             self.chart.set_data([], None, [])
             self.text.setText("This could not be worked out: " + str(e))
