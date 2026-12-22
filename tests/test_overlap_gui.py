@@ -178,3 +178,14 @@ def test_the_paper_form_keeps_the_new_fields(app):
     d.methods.setPlainText("We counted.")
     out = d.result_source()
     assert (out.mediated, out.not_mediated, out.methods) == ("diabetes", "smoking", "We counted.")
+
+
+def test_the_window_says_when_too_few_draws_were_usable(main, tmp_path):
+    from test_rare_findings import lone, sampled
+    show(main, lone(6), tmp_path)
+    doc = main.doc
+    res = sampled(lone(6), {"F": {"kind": "hard", "state": "yes"}}, 1000)
+    doc.results, doc.stale = res, False
+    doc.calcChanged.emit()
+    doc.resultsChanged.emit()
+    assert "Too few" in main.method_label.text() and "far off" in main.method_label.toolTip()
