@@ -538,6 +538,8 @@ TOPICS = [
      "along. Analyze &gt; Gaps lists the ones still to check.</p>"
      "<p>In an Excel workbook these pairs have a sheet of their own, <b>Maybe connected</b>: Node A, Node B, Why, Status (to check, connected, "
      "not connected) and Notes.</p>"
+     + ex("<i>Heavy rain</i> and <i>Roadworks</i> both have an arrow to <i>Late bus</i>. If roadworks stop when it rains, the two are not "
+          "separate causes. A pale band between them says: look this up before trusting the sum.")
      + here("Select two nodes and choose <b>Edit &gt; Mark as maybe connected</b>. <b>View &gt; Maybe-connected lines</b> hides or shows "
             "them all."), "", ""),
 

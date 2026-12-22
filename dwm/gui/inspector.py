@@ -661,8 +661,8 @@ class NodePage(QWidget):
         if n is None:
             return
         self.basis.refresh()
-        if self.number is not None and kind in ("info", "all", "structure", "params") and origin is not self.defn.sub \
-                and (self.defn.table is None or origin is not self.defn.table.m):
+        if self.number is not None and kind in ("info", "all", "structure", "params") and (origin is None or (
+                origin is not self.defn.sub and (self.defn.table is None or origin is not self.defn.table.m))):
             self.number.build()
         if kind in ("info", "params"):
             self.up.build()
@@ -1267,7 +1267,9 @@ class MaybePage(QWidget):
         self.title.setTextFormat(Qt.TextFormat.RichText)
         self.title.linkActivated.connect(lambda i: insp.select_node.emit(self.key[int(i)]))
         hl.addWidget(self.title)
-        hl.addWidget(row(hint("Maybe connected. It changes no number."), HelpButton("maybe"), None, spacing=3))
+        says = row(hint("Maybe connected. It changes no number."), HelpButton("maybe"), spacing=3)
+        says.layout().setStretch(0, 1)
+        hl.addWidget(says)
         lay.addWidget(head)
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
