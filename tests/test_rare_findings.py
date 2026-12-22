@@ -116,3 +116,42 @@ def test_goes_on_until_enough_draws_are_usable_or_says_so():
     res = sampled(net, ev, 1000)
     assert res.samples == 10000 and "far off" in res.weak and type(res).from_dict(res.to_dict()).weak
     assert not sampled(net, {}, 1000).weak and sampled(net, {}, 1000).samples == 1000
+
+
+def test_a_risk_factor_nobody_knows_does_not_make_findings_rarer():
+    net = Network()
+    net.add_node("A")
+    net.set_table("A", [0.25, 0.75])
+    for i in range(6):
+        net.add_node(f"U{i}").basis = "not known"
+    net.add_node("B")
+    net.add_arc("A", "B")
+    for i in range(6):
+        net.add_arc(f"U{i}", "B")
+    t = np.full((2,) * 7, 0.5)
+    t[(0,) + (1,) * 6], t[(1,) + (1,) * 6] = 0.4, 0.1
+    net.set_table("B", np.stack([t, 1 - t], axis=-1))
+    ev = {"B": {"kind": "hard", "state": "yes"}}
+    want = np.log(0.25 * 0.4 + 0.75 * 0.1)
+    assert net.engine().infer(ev).log_pe == pytest.approx(want)
+    assert net.engine().infer({}).log_pe == pytest.approx(0)
+    assert sampled(net, ev).log_pe == pytest.approx(want, abs=0.03) and sampled(net, {}).log_pe == pytest.approx(0)
+    assert net.engine().infer(ev)["A"][0] == pytest.approx(0.1 / 0.175) == pytest.approx(sampled(net, ev)["A"][0], abs=0.02)
+    states, p = net.engine().mpe(ev)
+    assert states["A"] == "yes" and p == pytest.approx(np.log(0.1))
+
+
+def test_marked_targets_in_a_large_network_assume_the_same(monkeypatch):
+    """The background run works out targets exactly and the rest by drawing: both take an unknown risk factor as absent."""
+    from dwm.gui.calcjob import CalcJob
+    net = Network()
+    net.add_node("U").basis = "not known"
+    net.add_node("B")
+    net.add_arc("U", "B")
+    net.set_table("B", [[0.9, 0.1], [0.2, 0.8]])
+    net.nodes["B"].target = True
+    want = net.engine().infer({})["B"][0]
+    monkeypatch.setattr(Engine, "compiled", lambda self: None)
+    job = CalcJob(net, 2000)
+    res = job._work()
+    assert res.method == "mixed" and want == pytest.approx(0.2) and res["B"][0] == pytest.approx(0.2)

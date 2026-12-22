@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.3 (22 December 2026)
+
+- "These findings together" at the bottom of the window (and the conflict measure and the most likely picture, which use the same
+  number) no longer count risk factors whose chance nobody gave. Each of them made the findings look twice as rare.
+- Marked targets in very large networks: such a risk factor counts as absent there too, as everywhere else.
+
 ## 1.7.2 (22 December 2026)
 
 - Estimated answers in very large networks: what the findings leave no choice about is fixed before anything is drawn. Rare

@@ -14,6 +14,7 @@ import numpy as np
 from PySide6.QtCore import QThread, Signal
 
 from ..core.engine import Engine, Result
+from ..core.gaps import assumed
 from ..core.model import UTILITY, ModelError
 from ..core.sampling import InconsistentEvidence
 
@@ -165,7 +166,8 @@ class CalcJob(QThread):
         res.method = "sampling"
         if sub is not None:
             r2 = Result()
-            eng._exact(sub, ev, None, r2)
+            with_absent = {**ev, **assumed(net, ev)}
+            eng._exact(sub, with_absent, eng.with_values(with_absent), r2)
             res.marginals.update(r2.marginals)
             for i in r2.marginals:
                 res.se.pop(i, None)

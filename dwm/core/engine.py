@@ -747,9 +747,20 @@ class Engine:
             if n.kind == UTILITY:
                 continue
             res.marginals[nid] = comp.var_marginal(psi, comp.var_of[nid])
-        res.log_pe = logz
+        res.log_pe = logz - self._stood_in(comp, ev)
         res._comp, res._psi = comp, psi
         res.treewidth, res.total_table = comp.treewidth, comp.total_table
+
+    def _stood_in(self, comp: Compiled, ev) -> float:
+        """A risk factor that only counts as absent is no finding: the even stand-in for its unknown chance must not make the
+        findings look rarer. -> the logarithm of what those stand-ins put into the calculation"""
+        out = 0.0
+        for i, e in ev.items():
+            if e.get("assumed") and i in comp.var_of:
+                n = self.net.nodes[i]
+                p = float(D.full_cpt(self.net, n)[n.state_index(e["state"])])
+                out += math.log(p) if p > 0 else 0.0
+        return out
 
     # ---- sampling
     def memory_limit_bytes(self) -> float:
@@ -761,7 +772,8 @@ class Engine:
     def sampling_run(self, ev=None, node_overrides=None, ids=None, rng=None, targets=None) -> SamplingRun:
         """A resumable sampling run (see dwm.core.sampling)."""
         ev = self.net.evidence if ev is None else ev
-        ev = {**ev, **assumed(self.net, ev)}
+        # ("do": what only counts as absent is fixed, and does not make the findings look rarer)
+        ev = {**ev, **{i: {**e, "kind": "do"} for i, e in {**ev, **assumed(self.net, ev)}.items() if e.get("assumed")}}
         return SamplingRun(self.net, ev, self.with_values(ev, node_overrides), ids=ids, rng=rng or self.rng,
                            memory_bytes=min(0.5 * self.memory_limit_bytes(), 2 * 1024 ** 3), targets=targets)
 
@@ -817,4 +829,4 @@ class Engine:
             if n.kind == UTILITY:
                 continue
             out[nid] = n.states[assign[comp.var_of[nid]]].name
-        return out, logz
+        return out, logz - self._stood_in(comp, ev)
