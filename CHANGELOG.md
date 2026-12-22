@@ -15,6 +15,13 @@ Double counting
 - "Give every cause its own chance": relative risks no longer multiply past 100%. One cause alone gives exactly what it gave
   before. In a workbook: Defined by = "risk factors, own chances".
 - A study has three new fields, also in the workbook: "Mediated for", "Not mediated for" and "Methods section".
+- Saying how often two causes go together keeps how common everything after them is, and works the other arrows into the
+  same node out again, so that each still gives its study's number.
+
+Nodes with very many arrows
+
+- A node defined by ratios, by a chance for each cause or by an equation can have 50 arrows and more, be saved and opened
+  again, also as a workbook. A table with no room for one more arrow says so before anything changes.
 
 ## 1.6.0 (22 December 2026)
 
