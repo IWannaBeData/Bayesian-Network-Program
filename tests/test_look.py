@@ -338,3 +338,11 @@ def test_on_a_low_canvas_the_key_and_the_map_make_room_until_asked_for(win):
     QTest.qWait(150)
     key.refresh()
     assert key.open
+
+
+def test_a_line_through_a_label_is_found():
+    from PySide6.QtCore import QPointF as P, QRectF
+    from dwm.gui.canvas import _crosses
+    r = QRectF(0, 0, 10, 4)
+    assert _crosses(r, P(-5, -5), P(15, 9)) and _crosses(r, P(5, -9), P(5, 9)) and _crosses(r, P(1, 1), P(2, 2))
+    assert not _crosses(r, P(-5, 5), P(15, 5)) and not _crosses(r, P(-5, 2), P(-1, 2)) and not _crosses(r, P(12, -9), P(12, 9))
