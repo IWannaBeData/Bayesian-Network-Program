@@ -7,7 +7,7 @@ import html
 import re
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QTableWidgetItem, QVBoxLayout,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QTableWidgetItem, QVBoxLayout,
                                QWidget)
 
 from ..core import agree as AG
@@ -144,7 +144,7 @@ class ValueRow(QWidget):
         n = self.box.node
         if n is None:
             return
-        show(self, n.kind == CHANCE and n.state_for(0.0) is not None)
+        show(self, n.kind == CHANCE and n.measured())
         self.box.refresh()
         text = outside(n, (self.box.doc.net.evidence.get(n.id) or {}).get("value"))
         self.warn.setText(text)
@@ -171,7 +171,7 @@ class PatientValues(QWidget):
     @staticmethod
     def fits(net, n) -> bool:
         return n is not None and n.kind == CHANCE and bool(n.parents) and (
-            n.def_type == DEF_EXPR or any(net.nodes[p].state_for(0.0) is not None for p in n.parents if p in net.nodes))
+            n.def_type == DEF_EXPR or any(net.nodes[p].measured() for p in n.parents if p in net.nodes))
 
     def build(self):
         n, net = self.node, self.doc.net
@@ -191,16 +191,18 @@ class PatientValues(QWidget):
             lab = QLabel(p.name)
             lab.setWordWrap(True)
             g.addWidget(lab, i, 0)
-            if p.state_for(0.0) is not None:
+            if p.measured():
                 w = ValueBox(self.doc, pid)
             else:
                 w = QComboBox()
                 w.addItem("Not entered", None)
                 for s in p.states:
                     w.addItem(s.label or s.name, s.name)
+                w.setMinimumWidth(96)
+                w.setAccessibleName(p.name)
                 w.activated.connect(lambda _i, w=w, pid=pid: self._pick(pid, w.currentData()))
             self.inputs[pid] = w
-            g.addWidget(w, i, 1)
+            g.addWidget(w, i, 1, Qt.AlignmentFlag.AlignLeft)
         self.lay.addWidget(grid_w)
         self.answer = reading("")
         self.answer.setTextFormat(Qt.TextFormat.RichText)
@@ -310,6 +312,10 @@ class StandingNote(QWidget):
         name = n.name
         if self.kind == G.UNKNOWN:
             others = [i for i in rests[G.UNKNOWN] if i != self.nid]
+            if G.is_input(net, n):
+                self.lay.addWidget(self._lead("Not entered yet", "Type or pick its value above. An equation reads it.", calm=True))
+                show(self, True)
+                return
             if own == G.NOT_KNOWN:
                 self.lay.addWidget(self._lead("Not known", G.what_number(net, n)))
                 if others:
@@ -351,11 +357,11 @@ class StandingNote(QWidget):
             self.lay.addWidget(box)
         show(self, True)
 
-    def _lead(self, head: str, text: str) -> QLabel:
+    def _lead(self, head: str, text: str, calm: bool = False) -> QLabel:
         lab = QLabel(f"<b>{html.escape(head)}.</b>" + (f" {html.escape(text)}" if text else ""))
         lab.setObjectName("standingNote")
         lab.setWordWrap(True)
-        col = T.BAD if self.kind == G.UNKNOWN else T.WARN if self.kind in (G.GUESS, G.ASSUMES) else T.BORDER_STRONG
+        col = T.ACCENT if calm else T.BAD if self.kind == G.UNKNOWN else T.WARN if self.kind in (G.GUESS, G.ASSUMES) else T.BORDER_STRONG
         lab.setStyleSheet(f"QLabel#standingNote {{ border-left: 3px solid {col}; padding: 2px 0 2px 8px; }}")
         return lab
 
@@ -431,7 +437,7 @@ class BasisRow(QWidget):
         if not self.note.hasFocus():
             self.note.setText(n.basis_note)
         self.note.setVisible(bool(n.basis_note) or n.basis in (G.GUESS, G.WORKED_OUT))
-        self.origin.setText(f"From: {n.basis_from}" if n.basis_from else "")
+        self.origin.setText(f"From: {study_name(n, self.doc.net)}" if n.basis_from else "")
         self.origin.setVisible(bool(n.basis_from))
 
 
@@ -463,8 +469,32 @@ def papers_text(holder, net) -> tuple[str, str]:
     return text, "\n".join(more)
 
 
+def study_name(n, net) -> str:
+    """The study a node's number comes from by its name, looked up on the node and its arrows; its ID when not there."""
+    for h in [n] + net.arcs_of(n.id):
+        s = h.source_by_uid(n.basis_from)
+        if s is not None:
+            return f"{s.label()}{' (' + s.short() + ')' if s.short() else ''}"
+    return n.basis_from
+
+
+def arrows_text(n, net) -> str:
+    """What the arrows of a node add: "With its arrows: 57 papers, 85 numbers. On 2 of 3 arrows the papers disagree." """
+    arcs = [a for a in net.arcs_of(n.id) if a.sources]
+    if not arcs:
+        return ""
+    every = [s for h in [n] + arcs for s in h.sources]
+    papers, numbers = len(AG.papers(every)), len(every)
+    text = ("With its arrows: " if n.sources else "On its arrows: ") + f"{papers:,} paper{'s' if papers != 1 else ''}"
+    text += f", {numbers:,} numbers." if numbers != papers else "."
+    clash = [a for a in arcs if AG.summary(a, net)["state"] == AG.DISAGREE]
+    if clash:
+        text += (" They disagree." if len(arcs) == 1 else f" On {len(clash)} of {len(arcs)} arrows the papers disagree.")
+    return text
+
+
 class PapersLine(QWidget):
-    """"5 papers. They disagree. In use: Smith 2021 (OR 1.4)." """
+    """"5 papers. They disagree. In use: Smith 2021 (OR 1.4)." On a node also what its arrows add."""
 
     def __init__(self, doc, resolver, open_=None):
         super().__init__()
@@ -481,6 +511,8 @@ class PapersLine(QWidget):
     def refresh(self):
         h = self.resolver()
         text, more = papers_text(h, self.doc.net) if h is not None and h.sources else ("", "")
+        if h is not None and hasattr(h, "parents"):
+            text = "\n".join(t for t in (text, arrows_text(h, self.doc.net)) if t)
         self.text.setText(text)
         self.text.setToolTip(more)
         show(self, bool(text))
@@ -540,7 +572,9 @@ class GapsPanel(Panel):
         self.head = reading("")
         lay.addWidget(self.head)
         self.table = make_table(["Where", "What is missing", "Kind", "Answers waiting"], 1)
-        self.table.setColumnWidth(0, 260)
+        for c in (0, 2, 3):
+            self.table.horizontalHeader().setSectionResizeMode(c, QHeaderView.ResizeMode.Interactive)
+        self.table.setColumnWidth(0, 280)
         self.table.setColumnWidth(2, 170)
         self.table.setColumnWidth(3, 120)
         self.table.cellClicked.connect(self._clicked)
@@ -563,7 +597,8 @@ class GapsPanel(Panel):
         blank = sum(1 for i in self.doc.net.nodes if self.doc.standing(i) == G.UNKNOWN)
         total = sum(1 for n in self.doc.net.nodes.values() if n.kind == CHANCE)
         if not self.rows:
-            self.head.setText("Nothing is missing." if total else "The network is empty.")
+            self.head.setText("The network is empty." if not total else "Nothing is missing. Type the values the equations ask for to see "
+                              "their answers." if blank else "Nothing is missing.")
         elif blank:
             self.head.setText(f"{blank:,} of {total:,} answers are not known yet. Start at the top: the first lines unlock the most answers.")
         else:

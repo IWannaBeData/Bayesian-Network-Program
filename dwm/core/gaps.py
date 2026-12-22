@@ -389,6 +389,15 @@ def what_number(net: Network, n) -> str:
     return f"How does {n.name} depend on {', '.join(names[:3])}{' and others' if len(names) > 3 else ''}?"
 
 
+def is_input(net: Network, n) -> bool:
+    """A value a person types into an equation, such as an age in a calculator: it has no arrows into it, no number of
+    its own, and only equations read it. That it is empty is no gap in the evidence."""
+    if n.kind != CHANCE or n.basis != NOT_KNOWN or n.parents:
+        return False
+    kids = net.children(n.id)
+    return bool(kids) and all(net.nodes[c].def_type == DEF_EXPR for c in kids)
+
+
 def gaps(net: Network, evidence: dict | None = None, count: bool = True) -> list[dict]:
     """Everything that is missing or uncertain, the most useful to fix first.
     -> [{"kind", "where": ("node", id) | ("arc", parent, child), "name", "text", "blocks": answers that wait for it or None}]"""
@@ -399,13 +408,13 @@ def gaps(net: Network, evidence: dict | None = None, count: bool = True) -> list
 
     def blocks(nid):
         return len(reach(net, [nid], evidence) - {nid}) if counting else None
-    linked = set()
-    for (p, c), a in net.arcs.items():
-        if a.used:
-            linked |= {p, c}
+    typed = {n.id for n in flagged if is_input(net, n)}
+    linked = {i for key in net.arcs for i in key}       # an arrow that is not used yet has its own line
     for n in net.nodes.values():
         where = ("node", n.id)
-        if n.kind == CHANCE and n.basis == NOT_KNOWN:
+        if n.id in typed:
+            pass
+        elif n.kind == CHANCE and n.basis == NOT_KNOWN:
             out.append({"kind": "number", "where": where, "name": n.name, "text": what_number(net, n), "blocks": blocks(n.id)})
         elif n.kind == CHANCE and n.basis == GUESS:
             out.append({"kind": "guess", "where": where, "name": n.name,
@@ -418,7 +427,7 @@ def gaps(net: Network, evidence: dict | None = None, count: bool = True) -> list
             out.append({"kind": "note", "where": where, "name": n.name, "text": t, "blocks": None})
         if len(net.nodes) > 1 and n.id not in linked:
             out.append({"kind": "apart", "where": where, "name": n.name,
-                        "text": "No arrow in the calculation touches it, so it says nothing about the others.", "blocks": None})
+                        "text": "No arrow touches it, so it says nothing about the others.", "blocks": None})
     from .flow import matters
     for (p, c), a in net.arcs.items():
         name = f"{net.nodes[p].name} → {net.nodes[c].name}"

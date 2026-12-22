@@ -51,7 +51,7 @@ def state_named(n, text: str) -> int | None:
 
 
 def _numeric(n) -> bool:
-    return n.state_for(0.0) is not None
+    return n.measured()
 
 
 def read_one(net: Network, text: str, limit: int = 6) -> list[dict]:

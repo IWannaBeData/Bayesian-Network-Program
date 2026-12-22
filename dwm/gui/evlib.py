@@ -280,6 +280,7 @@ def build_draft(net, lib: Library, rows: list[dict], by_chapter: bool = True) ->
                 sub = subs[ch]
         n = net.add_node(unique_id(name, net.nodes), name.strip(), submodel=sub)
         n.icd10 = icd
+        n.basis = "not known"           # its studies are there, its number is not chosen yet
         n.status = "draft"
         by_name[key] = n.id
         new_nodes.append(n.id)

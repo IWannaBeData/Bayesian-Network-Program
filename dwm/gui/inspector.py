@@ -217,6 +217,9 @@ class NodePage(QWidget):
             bl.addWidget(self.chart)
             self.stands = StandingNote(self.doc, nid, self.insp.select_node.emit, self._enter_number)
             bl.addWidget(self.stands)
+            self.about = reading("")
+            self.about.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            bl.addWidget(self.about)
             self.patient_fold = self._fold("inputs", "Type the values it depends on",
                                            True, self._patient_summary, "values")
             self.patient = PatientValues(self.doc, nid)
@@ -349,6 +352,10 @@ class NodePage(QWidget):
             return
         self.value.refresh()
         self.stands.refresh()
+        text = " ".join((self.node.description or "").split()) if self.node is not None else ""
+        self.about.setText(text if len(text) <= 420 else text[:400].rsplit(" ", 1)[0] + " …")
+        self.about.setToolTip(text if len(text) > 420 else "")
+        self.about.setVisible(bool(text))
         fits = PatientValues.fits(self.doc.net, self.node)
         self.patient_fold.setVisible(fits)
         if fits:
@@ -450,10 +457,10 @@ class NodePage(QWidget):
         n = self.node
         if n is None:
             return
-        if not self.name.hasFocus():
-            self.name.setText(n.name)
-        if not self.ident.hasFocus():
-            self.ident.setText(n.id)
+        for box, text in ((self.name, n.name), (self.ident, n.id)):
+            if not box.hasFocus():
+                box.setText(text)
+                box.setCursorPosition(0)            # a long name shows its beginning
         self.refresh_parents()
         self.refresh_evidence()
         self.refresh_results()
@@ -940,6 +947,7 @@ class NetworkPage(QWidget):
         net = self.doc.net
         if not self.name.hasFocus():
             self.name.setText(net.name)
+            self.name.setCursorPosition(0)
         if self.doc.heavy() and not now:
             # counting the sources of a very large network takes a moment: do it once things are quiet
             if getattr(self, "_quiet", None) is None:
@@ -1037,7 +1045,9 @@ class NetworkPage(QWidget):
             it.setForeground(T.qc(T.GOOD))
             self.checks.addItem(it)
         for nid, text, col in items:
-            it = QListWidgetItem(text)
+            it = QListWidgetItem(text.split("\n")[0])
+            if "\n" in text:
+                it.setToolTip(text.split("\n", 1)[1])          # the line says what, the tip says why
             it.setData(Qt.ItemDataRole.UserRole, nid)
             it.setForeground(T.qc(col if col != T.TEXT_3 else T.TEXT_2))
             self.checks.addItem(it)

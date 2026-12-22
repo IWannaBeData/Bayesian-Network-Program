@@ -85,7 +85,7 @@ def add_shared_cause(net: Network, a: str, b: str, name: str = "", remove_arrow:
     sub = na.submodel if na.submodel == nb.submodel else ""
     from .layout import free_spot
     x, y = free_spot(net, x, y, sub)
-    net.add_node(nid, name, CHANCE, ("yes", "no"), x=x, y=y, submodel=sub)
+    net.add_node(nid, name, CHANCE, ("yes", "no"), x=x, y=y, submodel=sub).basis = "not known"
     if remove_arrow:
         for key in ((a, b), (b, a)):
             if key in net.arcs and not net.arcs[key].sources:
@@ -146,8 +146,9 @@ def double_counting(net: Network, limit: int = 200) -> list[tuple[str, str]]:
             continue                                    # every study adjusted for the other parents
         blank = [net.nodes[p].name for p, v in sets.items() if frozenset() in v]
         k = len(per_parent)
-        text = (f"{n.name} combines ratios from {k} arrows whose studies adjusted for different things"
-                + (f" ({', '.join(blank[:3])}: not stated)" if blank else "")
+        text = (f"{n.name}: {k} ratios multiplied, may count an effect twice\n"
+                f"Its {k} arrows hold ratios from studies that adjusted for different things"
+                + (f" ({', '.join(blank[:3])}{' and others' if len(blank) > 3 else ''}: not stated)" if blank else "")
                 + ". Multiplied together they may count the same effect twice. Prefer numbers from one study that "
                   "adjusted for all of these parents, or check each study's “Adjusted for”.")
         out.append((n.id, text))

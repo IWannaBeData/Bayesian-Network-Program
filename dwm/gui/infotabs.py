@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import re
 import tempfile
 import zipfile
@@ -803,10 +804,19 @@ class Thumb(QLabel):
     def __init__(self, tab, key, src_uid: str, att: Attachment, size: int = 52):
         super().__init__()
         self.tab, self.key, self.src_uid, self.att_uid = tab, key, src_uid, att.uid
-        self.setPixmap(thumbnail(tab.doc.net, att, size, tab.doc.path))
+        self._make = lambda: thumbnail(tab.doc.net, att, size, tab.doc.path)
         self.setFixedSize(size, size)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip((att.caption or att.name) + "\nClick to open. Right-click for more.")
+
+    def paintEvent(self, ev):
+        if self._make is not None:              # read when it first comes into view, not when the page is made
+            make, self._make = self._make, None
+            pm = make()
+            self.setPixmap(pm)
+            QPainter(self).drawPixmap(0, 0, pm)
+            return
+        super().paintEvent(ev)
 
     def mouseReleaseEvent(self, ev):
         if ev.button() == Qt.MouseButton.LeftButton and self.rect().contains(ev.position().toPoint()):
@@ -1006,6 +1016,7 @@ class SourcesTab(QWidget):
         self.card_open: dict[str, bool] = {}     # sources opened or closed by hand
         self.group_closed: set = set()           # arrow groups folded away
         self.only_type = ""                      # show the studies of one evidence type only
+        self.reach: dict = {}                    # how many studies of a long list are shown, by place
         lay = QVBoxLayout(self)
         lay.setContentsMargins(10, 8, 10, 10)
         lay.setSpacing(8)
@@ -1113,12 +1124,29 @@ class SourcesTab(QWidget):
             self.cards.addWidget(row(hint("Order: " + summary(net)), link("Change…", self.rank_dialog,
                                           "Choose which facts decide the order, such as article type, year or impact factor"),
                                      spacing=6, stretch_last=False))
+        k = self.reach.get(key, 0) or (len(ranked) if self.total() <= self.ALL_UP_TO else
+                                       self.FIRST if key is None and self.node_id is None else self.FIRST_EACH)
         for i, s in enumerate(ranked):
+            if i >= k and not (s.used and i < self.USED_UP_TO):
+                continue                        # the number in use is in sight wherever it ranks
             why = ""
             if many and i + 1 < len(ranked):
                 why = RK.reason(s, ranked[i + 1], net)
                 why = f"Before the next one by {why}." if why else "Equal to the next one in everything that counts."
             self.cards.addWidget(SourceCard(s, self, key, f"{i + 1}." if many else "", why))
+        left = len(ranked) - k
+        if left > 0:
+            step = min(left, 100)
+            self.cards.addWidget(row(hint(f"{k:,} of {len(ranked):,} shown"), link(
+                f"Show {step} more" if step < left else f"Show the other {left}", lambda: self._show_more(key, k + step),
+                "Long lists open in parts, so the page stays quick"), None))
+
+    # Pages with up to ALL_UP_TO studies show them all. Longer ones start with the first few of each place.
+    ALL_UP_TO, FIRST, FIRST_EACH, USED_UP_TO = 40, 30, 6, 5000
+
+    def _show_more(self, key, k: int):
+        self.reach[key] = k
+        QTimer.singleShot(0, self.build)
 
     def rank_dialog(self):
         dlg = RankDialog(self.doc.net, self)
@@ -1525,7 +1553,26 @@ class SourcesTab(QWidget):
 
 # ------------------------------------------------------------------ figures and files
 
+_THUMBS: dict = {}          # small pictures made lately, so a page that is opened again is quick
+
+
 def thumbnail(net, att: Attachment, size: int = 112, network_path: str | None = "") -> QPixmap:
+    """A small picture of a file, or a sheet with its ending when it is no picture."""
+    if not att.is_image:
+        return _thumbnail(net, att, size, network_path)
+    key = (att.blob or (network_path, att.path), size, T.PANEL, T.BORDER)
+    pm = _THUMBS.pop(key, None)
+    if pm is None:
+        pm, drawn = _thumbnail(net, att, size, network_path, True)
+        if not drawn:
+            return pm                   # (its file may turn up later)
+    _THUMBS[key] = pm                   # the one used last goes to the end
+    while len(_THUMBS) > 800:
+        _THUMBS.pop(next(iter(_THUMBS)))
+    return pm
+
+
+def _thumbnail(net, att: Attachment, size: int, network_path: str | None, tell: bool = False):
     pm = QPixmap(size, size)
     pm.fill(QColor(T.PANEL))
     p = QPainter(pm)
@@ -1551,7 +1598,7 @@ def thumbnail(net, att: Attachment, size: int = 112, network_path: str | None = 
         p.setFont(T.font(9, True))
         p.drawText(0, 0, size, int(size * 0.9), Qt.AlignmentFlag.AlignCenter, ext)
     p.end()
-    return pm
+    return (pm, drawn) if tell else pm
 
 
 class ImageViewer(QDialog):
@@ -1613,15 +1660,51 @@ class FiguresTab(QWidget):
         lay.addWidget(self.list, 1)
         self.empty = hint("Paste a screenshot, or drop a file here")
         lay.addWidget(self.empty)
+        # pictures are read as they come into view: a node can hold hundreds
+        self.waiting: dict = {}
+        self.timer = QTimer(self)
+        self.timer.setInterval(0)
+        self.timer.timeout.connect(self._load_some)
+        self.list.verticalScrollBar().valueChanged.connect(self._wake)
+        self.list.viewport().installEventFilter(self)
         self.build()
 
+    def eventFilter(self, obj, ev):
+        if ev.type() in (ev.Type.Resize, ev.Type.Show):
+            self._wake()
+        return super().eventFilter(obj, ev)
+
+    def _wake(self, *_):
+        if self.waiting and not self.timer.isActive():
+            self.timer.start()
+
+    def _load_some(self):
+        """Read the pictures in view, for at most a blink at a time; stop when all that is in view is there."""
+        if not self.list.isVisible():
+            self.timer.stop()
+            return
+        view = self.list.viewport().rect().adjusted(0, -160, 0, 320)
+        end = time.monotonic() + 0.03
+        for uid, (it, a) in list(self.waiting.items()):
+            if self.list.visualItemRect(it).intersects(view):
+                del self.waiting[uid]
+                it.setIcon(QIcon(thumbnail(self.doc.net, a, network_path=self.doc.path)))
+                if time.monotonic() > end:
+                    return
+        self.timer.stop()
+
     def build(self):
+        self.waiting = {}
         self.list.clear()
         h = self.resolver()
         if h is None:
             return
+        blank = QPixmap(112, 112)
+        blank.fill(QColor(T.PANEL))
+        blank = QIcon(blank)
         for a in h.attachments:
-            it = QListWidgetItem(QIcon(thumbnail(self.doc.net, a, network_path=self.doc.path)), a.caption or a.name)
+            it = QListWidgetItem(blank, a.caption or a.name)
+            self.waiting[a.uid] = (it, a)
             it.setData(Qt.ItemDataRole.UserRole, a.uid)
             tip = a.name + ("\n" + a.caption if a.caption else "")
             tip += "\nLinked file: " + a.path if a.path and not a.blob else ""
@@ -1632,6 +1715,7 @@ class FiguresTab(QWidget):
             self.list.addItem(it)
         self.empty.setVisible(not h.attachments)
         self.list.setVisible(bool(h.attachments))
+        self._wake()
 
     def count(self):
         h = self.resolver()

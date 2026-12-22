@@ -726,7 +726,7 @@ def test_checks_list_names_double_counting_and_time_problems(win, app):
     pages[0].refresh_checks()
     texts = [pages[0].checks.item(i).text() for i in range(pages[0].checks.count())]
     assert any("next-step copy" in t for t in texts)
-    assert any("count the same effect twice" in t for t in texts)   # the example's own studies differ in adjustment
+    assert any("may count an effect twice" in t for t in texts)   # the example's own studies differ in adjustment
 
 
 # ---------------------------------------------------------------- rare events: the error bars hold

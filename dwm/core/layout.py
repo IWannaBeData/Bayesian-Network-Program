@@ -24,6 +24,34 @@ def auto_layout(net: Network, ids=None, dx: float = 190.0, dy: float = 150.0, or
     _layout(net, list(ids), dx, dy, origin, sizes)
 
 
+def spread(net: Network) -> int:
+    """Give a place to boxes that came without one, such as sections a workbook only names. A level whose boxes all lie
+    on one point is laid out afresh; a single box that hides another exactly moves to a free spot. Returns how many moved."""
+    levels: dict[str, list] = {}
+    for n in net.nodes.values():
+        levels.setdefault(n.submodel, []).append((n.id, n))
+    for sub in net.submodels.values():
+        levels.setdefault(sub.parent, []).append(("@" + sub.id, sub))
+    moved = 0
+    for up, boxes in levels.items():
+        spots = {(b.x, b.y) for _i, b in boxes}
+        if len(boxes) < 2 or len(spots) == len(boxes):
+            continue
+        if len(spots) == 1:
+            _layout(net, [i for i, _b in boxes], 190.0, 150.0, (100.0, 80.0), None)
+            moved += len(boxes)
+            continue
+        if len(boxes) > 2000:
+            continue                                    # a free spot is looked for box by box
+        seen = set()
+        for _i, b in boxes:
+            if (b.x, b.y) in seen:
+                b.x, b.y = free_spot(net, b.x, b.y, up)
+                moved += 1
+            seen.add((b.x, b.y))
+    return moved
+
+
 def free_spot(net: Network, x: float, y: float, submodel: str = "", w: float = 190.0, h: float = 130.0,
               skip=()) -> tuple[float, float]:
     """The place nearest to (x, y) where a new box covers no box that is there already."""

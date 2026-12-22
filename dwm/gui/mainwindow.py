@@ -2569,8 +2569,7 @@ class MainWindow(QMainWindow):
             return w
         w.doc.dirty = True
         w._title()
-        if all(n.x == 0 and n.y == 0 for n in net.nodes.values()) and net.nodes:
-            LY.auto_layout(net)
+        if LY.spread(net):
             w.scene.rebuild()
             w.view.fit()
         keep = "Save it to keep it as a network file (.dwm)."
@@ -2580,7 +2579,8 @@ class MainWindow(QMainWindow):
             w.say(f"Imported {name}. {note + ' ' if note else ''}{keep}")
         elif report.lines():
             info(w, "Workbook opened", f"{name} became a network: {report.summary()}.",
-                 "\n\n".join(report.lines()) + f"\n\n{keep}")
+                 "\n\n".join(report.brief()) + f"\n\n{keep}",
+                 "" if report.brief() == report.lines() else "\n\n".join(report.lines()))
         else:
             w.say(f"Opened {name}: {report.summary()}. {keep}")
         return w

@@ -280,3 +280,46 @@ def test_old_files_with_even_numbers_open_as_not_known():
     assert G.flag_blank(net) == 1 and net.nodes["x"].basis == G.NOT_KNOWN and net.nodes["y"].basis == ""
 
 
+
+
+def test_boxes_without_a_place_are_spread_out():
+    from dwm.core import layout as LY
+    net = Network("Made up")
+    subs = [net.add_submodel(f"Part {i}").id for i in range(4)]
+    for i, s in enumerate(subs):
+        net.add_node(f"n{i}", f"N{i}", x=100.0 * i, y=0.0, submodel=s)
+        net.add_node(f"m{i}", f"M{i}", x=100.0 * i + 300, y=0.0, submodel=s)
+    assert LY.spread(net) == 4
+    assert len({(s.x, s.y) for s in net.submodels.values()}) == 4
+    assert [(net.nodes[f"n{i}"].x, net.nodes[f"m{i}"].x) for i in range(4)] == [(100.0 * i, 100.0 * i + 300) for i in range(4)]
+    assert LY.spread(net) == 0                                  # places people chose are never touched
+    net.nodes["m0"].x, net.nodes["m0"].y = net.nodes["n0"].x, net.nodes["n0"].y
+    net.add_node("k0", "K0", x=900.0, y=0.0, submodel=subs[0])
+    assert LY.spread(net) == 1 and (net.nodes["n0"].x, net.nodes["k0"].x) == (0.0, 900.0)
+
+
+def test_codes_for_words_are_picked_by_name_and_measurements_are_typed():
+    net = Network("Made up")
+    a = net.add_node("a", "Late", states=("yes", "no"))
+    a.states[0].value, a.states[1].value = 1.0, 0.0
+    b = net.add_node("b", "Load", states=("low", "high"))
+    assert not a.measured() and not b.measured()
+    b.states[0].value, b.states[1].value = 5.0, 12.0
+    assert b.measured()
+    c = net.add_node("c", "Count", states=("0", "1", "2"))
+    for i, s in enumerate(c.states):
+        s.value = float(i)
+    assert c.measured()
+    a.unit = "kg"
+    assert a.measured()
+
+
+def test_long_lists_of_missing_files_become_one_line():
+    from dwm.io.excel import Report
+    rep = Report()
+    rep.note("Row 4 names a node that is not there.")
+    for i in range(1200):
+        rep.note(f"The file “p{i}.png” was not found next to the workbook, so it was not attached.", "file-missing")
+    rep.note("The PDF “x.pdf” was not found.", "pdf-missing")
+    out = rep.brief()
+    assert out[0].startswith("Row 4") and out[1].startswith("1,200 pictures or files not found") and "x.pdf" in out[2]

@@ -340,6 +340,19 @@ class Report:
                 out.append(n)
         return out
 
+    # what a whole group of notes comes down to, when it holds more than one
+    SHORT = {
+        "file-missing": "{k:,} pictures or files not found, so they were not attached. Keep their folder beside the workbook and open it again.",
+        "pdf-missing": "{k:,} PDFs not found. The studies open them once they are back in their folder.",
+        "file-link": "{k:,} files not found. The network keeps links to them and no copies.",
+    }
+
+    def brief(self) -> list[str]:
+        """The lines, with every long group of the same kind as one short sentence."""
+        full = self.lines()
+        return [self.SHORT[n[0]].format(k=self._seen[n[0]]) if isinstance(n, tuple) and n[0] in self.SHORT and self._seen[n[0]] > 1
+                else line for n, line in zip(self.notes, full)]
+
     def summary(self) -> str:
         order = ["nodes", "connections", "sources", "numbers", "files", "PDFs"]
         parts = [f"{self.counts[k]} {k if self.counts[k] != 1 else k[:-1]}" for k in order if self.counts.get(k)]

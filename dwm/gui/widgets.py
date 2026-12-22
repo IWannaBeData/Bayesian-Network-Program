@@ -220,12 +220,15 @@ def confirm(parent, title: str, text: str, yes: str = "OK") -> bool:
     return box.clickedButton() is b
 
 
-def info(parent, title: str, text: str, detail: str = ""):
+def info(parent, title: str, text: str, detail: str = "", more: str = ""):
+    """A plain message. `more` stays behind a Show Details button."""
     box = QMessageBox(parent)
     box.setWindowTitle(title)
     box.setText(text)
     if detail:
         box.setInformativeText(detail)
+    if more:
+        box.setDetailedText(more)
     box.setIcon(QMessageBox.Icon.NoIcon)
     run_dialog(box)
 

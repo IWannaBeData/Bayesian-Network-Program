@@ -11,7 +11,7 @@ from ..core import definitions as D
 from ..core.model import CHANCE, DECISION, DEF_EFFECTS, DEF_EXPR, DEF_NOISY, DEF_TABLE, UTILITY, ModelError
 from . import theme as T
 from .tables import CptView, MeasureDialog
-from .widgets import HelpButton, NumberEdit, beep, button, clear_layout, fmt, hint, link, row, run_dialog, tool, warn
+from .widgets import FlowLayout, HelpButton, NumberEdit, beep, button, clear_layout, fmt, hint, link, row, run_dialog, tool, warn
 
 TYPE_INFO = {
     DEF_TABLE: ("Table", "table", "One number for every combination of the parents."),
@@ -72,7 +72,7 @@ class IntervalFields(QWidget):
     def __init__(self, prob: bool, ci, store, current, say):
         super().__init__()
         self.prob, self.store, self.current, self.say = prob, store, current, say
-        self.lo, self.hi = NumberEdit(prob, "low", 54), NumberEdit(prob, "high", 54)
+        self.lo, self.hi = NumberEdit(prob, "low", 50), NumberEdit(prob, "high", 50)
         self.lo.setToolTip("Low end of the 95% interval (optional)")
         self.hi.setToolTip("High end of the 95% interval (optional)")
         self.lo.set_value(ci[0])
@@ -301,17 +301,21 @@ class EffectsEditor(_Base):
             for s in p.states:
                 refbox.addItem(s.label or s.name, s.name)
             refbox.setCurrentIndex(ref)
-            refbox.setMaximumWidth(84)
+            refbox.setMaximumWidth(76)
             refbox.setToolTip("The level every ratio of this factor is compared with")
             refbox.activated.connect(lambda _i, pid=pid, box=refbox: self._set_ref(pid, box.currentData()))
             firstrow = True
             for si, st in enumerate(p.states):
                 if si == ref:
                     continue
-                g.addWidget(_lab(p.name if firstrow else "", tip=p.description), r, 0)
+                name = _lab(p.name if firstrow else "", tip=p.description)
+                name.setWordWrap(True)          # long names wrap, so the numbers stay in view
+                g.addWidget(name, r, 0)
                 if firstrow:
                     g.addWidget(refbox, r, 1)
-                g.addWidget(_lab(st.label or st.name, "hint"), r, 2)
+                level = _lab(st.label or st.name, "hint")
+                level.setWordWrap(len(st.label or st.name) > 8)
+                g.addWidget(level, r, 2)
                 f = (d.get("factors", {}).get(pid) or {}).get(st.name) or {}
                 vs = np.atleast_1d(np.array(f.get("v", [1.0] * (k - 1)), dtype=float))
                 if len(vs) != k - 1:
@@ -422,9 +426,7 @@ class FormulaEditor(_Base):
         self.status.setWordWrap(True)
         lay.addWidget(self.status)
         self.parents_row = QWidget()
-        self.parents_lay = QHBoxLayout(self.parents_row)
-        self.parents_lay.setContentsMargins(0, 0, 0, 0)
-        self.parents_lay.setSpacing(4)
+        self.parents_lay = FlowLayout(self.parents_row, 4)
         lay.addWidget(self.parents_row)
         lay.addWidget(_lab("Functions (click to insert)", "hint"))
         self.funcs = QListWidget()
@@ -459,7 +461,6 @@ class FormulaEditor(_Base):
             for pid in n.parents[:12]:
                 self.parents_lay.addWidget(link(pid, lambda _=False, pid=pid: self._insert(pid),
                                                 f"{self.doc.net.nodes[pid].name}: click to insert its identifier"))
-        self.parents_lay.addStretch(1)
         self._check()
 
     def _insert(self, text):

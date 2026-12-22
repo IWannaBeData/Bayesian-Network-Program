@@ -493,6 +493,17 @@ class Node(Info):
         vals = self.state_values()
         return int(np.argmin(np.abs(vals - value))) if vals is not None else None
 
+    def measured(self) -> bool:
+        """Whether a number can be typed for this node (9.5 g/dL). False when its states have no numbers, and when the
+        numbers only stand in for words in an equation (yes = 1, no = 0): those are picked by name."""
+        if self.state_for(0.0) is None:
+            return False
+        if self.unit or any(s.lo is not None or s.hi is not None for s in self.states):
+            return True
+        codes = sorted(s.value for s in self.states if s.value is not None)
+        plain = codes in ([float(i) for i in range(len(codes))], [float(i + 1) for i in range(len(codes))])
+        return not plain or any(re.fullmatch(r"\s*[-+\u2212]?\d+(\.\d+)?\s*", s.label or s.name) for s in self.states)
+
     def studied(self) -> tuple[float, float] | None:
         """The range of numbers the study behind this node covered (from what was typed), else what its states span."""
         found = re.findall(r"(?<![\d.])-?\d+(?:\.\d+)?", str(self.studied_range or "").replace("\u2212", "-").replace("–", " to "))
