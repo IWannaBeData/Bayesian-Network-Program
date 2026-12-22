@@ -267,7 +267,7 @@ class EffectsEditor(_Base):
         grid_w = QWidget()
         g = QGridLayout(grid_w)
         g.setContentsMargins(0, 0, 0, 0)
-        g.setHorizontalSpacing(8)
+        g.setHorizontalSpacing(5)
         g.setVerticalSpacing(5)
         r = 0
         word = "OR" if scale == "odds" else "RR"
@@ -280,7 +280,7 @@ class EffectsEditor(_Base):
         g.addWidget(_lab("Baseline risk", tip="The chance of the outcome when every factor is at its reference level."), r, 0)
         g.addWidget(_lab("all at ref.", "hint", "Every factor at its reference level"), r, 1, 1, 2)
         for j in range(k - 1):
-            e = NumberEdit(True, width=64)
+            e = NumberEdit(True, width=58)
             e.set_value(base[j])
             e.committed.connect(lambda v, j=j: self._set_base(j, v))
             g.addWidget(e, r, 3 + j)
@@ -301,14 +301,17 @@ class EffectsEditor(_Base):
             for s in p.states:
                 refbox.addItem(s.label or s.name, s.name)
             refbox.setCurrentIndex(ref)
-            refbox.setMaximumWidth(84)
+            refbox.setMaximumWidth(62)
             refbox.setToolTip("The level every ratio of this factor is compared with")
             refbox.activated.connect(lambda _i, pid=pid, box=refbox: self._set_ref(pid, box.currentData()))
             firstrow = True
             for si, st in enumerate(p.states):
                 if si == ref:
                     continue
-                g.addWidget(_lab(p.name if firstrow else "", tip=p.description), r, 0)
+                who = _lab(p.name if firstrow else "", tip=p.description)
+                who.setWordWrap(True)               # the numbers of a long list stay in view
+                who.setMinimumWidth(84)
+                g.addWidget(who, r, 0)
                 if firstrow:
                     g.addWidget(refbox, r, 1)
                 g.addWidget(_lab(st.label or st.name, "hint"), r, 2)
@@ -317,7 +320,7 @@ class EffectsEditor(_Base):
                 if len(vs) != k - 1:
                     vs = np.resize(vs, k - 1)
                 for j in range(k - 1):
-                    e = NumberEdit(False, width=64)
+                    e = NumberEdit(False, width=58)
                     e.set_value(float(vs[j]))
                     e.committed.connect(lambda v, pid=pid, s=st.name, j=j: self._set_factor(pid, s, j, v))
                     g.addWidget(e, r, 3 + j)

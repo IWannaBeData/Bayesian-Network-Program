@@ -452,6 +452,7 @@ class NodePage(QWidget):
             return
         if not self.name.hasFocus():
             self.name.setText(n.name)
+            self.name.setCursorPosition(0)
         if not self.ident.hasFocus():
             self.ident.setText(n.id)
         self.refresh_parents()
@@ -859,6 +860,7 @@ class SubmodelPage(QWidget):
         net = self.doc.net
         if not self.name.hasFocus():
             self.name.setText(s.name)
+            self.name.setCursorPosition(0)
         self.color.set_color(s.color)
         deep = len(net.nodes_in(self.sid, deep=True))
         subs = len(net.submodel_descendants(self.sid))
@@ -902,6 +904,7 @@ class NetworkPage(QWidget):
         hl.setContentsMargins(12, 10, 12, 8)
         hl.setSpacing(5)
         self.name = QLineEdit(self.doc.net.name)
+        self.name.setCursorPosition(0)          # a long title shows its beginning
         self.name.setProperty("role", "title")
         self.name.editingFinished.connect(self._rename)
         hl.addWidget(self.name)
@@ -940,6 +943,7 @@ class NetworkPage(QWidget):
         net = self.doc.net
         if not self.name.hasFocus():
             self.name.setText(net.name)
+            self.name.setCursorPosition(0)
         if self.doc.heavy() and not now:
             # counting the sources of a very large network takes a moment: do it once things are quiet
             if getattr(self, "_quiet", None) is None:
