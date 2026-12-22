@@ -7,7 +7,7 @@ extract_network  a copy of the network that keeps only the chosen nodes.
 """
 from __future__ import annotations
 
-from .model import Arc, DECISION, CHANCE, Network, Node, Submodel, TextBox
+from .model import Arc, DECISION, CHANCE, DEF_TABLE, Network, Node, Submodel, TextBox
 
 
 def _merge_info(mine, theirs) -> int:
@@ -103,8 +103,12 @@ def merge_network(net: Network, other: Network) -> dict:
             cards = net.parent_cards(n)
             shape = cards + ((n.n,) if n.kind == CHANCE else ())
             fits = tuple(n.table.shape) == tuple(shape)
+            for p in n.parents:                 # the same parent may have its states in another order here
+                if fits and p in rep["matched"] and p in other.nodes:
+                    fits = net.fit_parent_states(n, p, other.nodes[p].state_names)
         if not fits:
             net._reset_table(n)
+            n.def_type, n.noisy, n.effects, n.expression, n.param_sources = DEF_TABLE, None, None, "", {}
             rep["reset"].append(nid)
         for p in n.parents:
             theirs = other.arcs.get((p, nid))

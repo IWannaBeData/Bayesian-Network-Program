@@ -61,6 +61,7 @@ class Result:
         self.scope = "all"            # "all" | "targets" (only what the targets and findings depend on)
         self.partial = False          # a sampled answer shown while the run is still going
         self.error = ""
+        self.problem = ""             # some nodes have no answer, because this is wrong with a definition
         self.treewidth = 0
         self.total_table = 0
         self._comp = None
@@ -360,13 +361,10 @@ class Compiled:
             if kind == "soft":
                 vec = np.array(ev["likelihood"], dtype=float)
                 if len(vec) != n.n:
-                    continue
+                    raise ModelError(f"The uncertain finding on {n.name} has {len(vec)} numbers for {n.n} states.")
                 like[v] = vec
                 continue
-            try:
-                si = n.state_index(ev.get("state"))
-            except ModelError:
-                continue
+            si = n.state_index(ev.get("state"))
             vec = np.zeros(n.n)
             vec[si] = 1.0
             like[v] = vec
@@ -513,6 +511,7 @@ class Engine:
         self._comp = None
         self._comp_key = None
         self._sub = {}
+        self._sub_key = None
         self._last = None
         self._last_key = None
         self.sample_count = 20000
@@ -529,7 +528,6 @@ class Engine:
         key = (self.net.struct_rev, round(self.max_total))
         if self._comp_key != key:
             self._comp_key = key
-            self._sub = {}
             try:
                 self._comp = Compiled(self.net, self.net.topological_order(), self.max_total)
                 self.too_complex = ""
@@ -540,6 +538,10 @@ class Engine:
 
     def compiled_for(self, keep: set[str]):
         """Junction tree for the part of the network that matters for `keep` (they and their ancestors)."""
+        now = (self.net.struct_rev, round(self.max_total))
+        if self._sub_key != now:                # the arrows or states changed: earlier trees no longer fit
+            self._sub_key = now
+            self._sub = {}
         ids = set(keep) | self.net.ancestors(keep)
         key = frozenset(ids)
         if key not in self._sub:
@@ -562,10 +564,11 @@ class Engine:
 
     def infer(self, evidence: dict | None = None, node_overrides: dict | None = None,
               targets: set | None = None, samples: int | None = None, scope: str | None = None,
-              tolerance: float | None = None) -> Result:
+              tolerance: float | None = None, partial: bool = False) -> Result:
         """Posterior of every node (scope "all") or of the targets and what they depend on
         (scope "targets"). `tolerance` keeps a sampled answer going until every target state is
-        known to within that fraction of itself, up to the limits in the settings."""
+        known to within that fraction of itself, up to the limits in the settings. With `partial`, a definition
+        that does not work only costs the nodes that depend on it (Result.problem says why); otherwise it raises."""
         net = self.net
         ev = net.evidence if evidence is None else evidence
         scope = scope or net.settings.get("scope", "all")
@@ -577,6 +580,57 @@ class Engine:
             cache_key = (net.struct_rev, net.param_rev, net.evid_rev, scope, self.sample_count, marked)
             if self._last_key == cache_key:
                 return self._last
+        try:
+            res = self._infer(ev, node_overrides, targets, samples, scope, tolerance)
+        except InconsistentEvidence:
+            raise
+        except ModelError as e:
+            res = self._without_broken(ev, node_overrides, str(e)) if partial else None
+            if res is None:
+                raise
+            return res
+        if cache_key is not None:
+            self._last, self._last_key = res, cache_key
+        return res
+
+    def _without_broken(self, ev, node_overrides, why: str) -> "Result | None":
+        """One node's definition does not work (an equation with a typing mistake, say). The nodes that do not
+        depend on it still get their answers; None when a finding ties them all together."""
+        net = self.net
+        broken = set()
+        for n in net.nodes.values():
+            if n.kind != CHANCE:
+                continue
+            try:
+                if D.cpt_size(net, n) <= 1 << 16:
+                    D.full_cpt(net, n)
+                else:
+                    D.cond_dist(net, n, np.zeros((1, len(n.parents)), dtype=np.int64))
+            except Exception:       # noqa: BLE001
+                broken.add(n.id)
+        if not broken:
+            return None
+        lost = broken | net.descendants(broken)
+        if any(i in lost for i in ev) or len(lost) >= len(net.nodes):
+            return None
+        comp = self.compiled_for(set(net.nodes) - lost)
+        if comp is None:
+            return None
+        res = Result()
+        try:
+            self._exact(comp, ev, node_overrides, res)
+        except InconsistentEvidence:
+            return None
+        res.method = "exact"
+        res.exact_ids = set(res.marginals)
+        for i in lost:
+            if net.nodes[i].kind != UTILITY:
+                res.marginals[i] = np.full(net.nodes[i].n, np.nan)
+        res.problem = why
+        return res
+
+    def _infer(self, ev, node_overrides, targets, samples, scope, tolerance) -> Result:
+        net = self.net
         res = Result()
         tg = set(targets or ()) | {n.id for n in net.nodes.values() if n.target}
         tg = {i for i in tg if i in net.nodes}
@@ -596,8 +650,6 @@ class Engine:
                         self._sample(ev, node_overrides, res, samples or self.sample_count, ids=ids,
                                      tolerance=tolerance, targets=tg)
                         res.method = "sampling"
-                    if cache_key is not None:
-                        self._last, self._last_key = res, cache_key
                     return res
             comp = self.compiled()
             if comp is not None:
@@ -627,8 +679,6 @@ class Engine:
             for n in net.nodes.values():
                 if n.kind != UTILITY:
                     res.marginals[n.id] = np.full(n.n, np.nan)
-        if cache_key is not None:
-            self._last, self._last_key = res, cache_key
         return res
 
     def _exact(self, comp: Compiled, ev, node_overrides, res: Result):

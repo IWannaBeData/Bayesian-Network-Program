@@ -14,8 +14,8 @@ ordinary engine (or any other program, after export) can calculate."""
 from __future__ import annotations
 
 import math
-import re
 
+from .definitions import rename_names
 from .model import CHANCE, ModelError, Network
 
 UNITS = ["", "seconds", "minutes", "hours", "days", "weeks", "months", "years"]
@@ -138,11 +138,8 @@ def _remap(d: dict, new_id: str, mapping: dict) -> dict:
                     part[sub] = {mapping.get(k, k): v for k, v in part[sub].items()}
             d[key] = part
     if mapping:
-        pat = re.compile(r"\b(" + "|".join(re.escape(k) for k in sorted(mapping, key=len, reverse=True)) + r")\b")
         if d.get("expression"):
-            d["expression"] = pat.sub(lambda m: mapping[m.group(1)], d["expression"])
-        if d.get("param_sources"):
-            d["param_sources"] = {pat.sub(lambda m: mapping[m.group(1)], k): v for k, v in d["param_sources"].items()}
+            d["expression"] = rename_names(d["expression"], mapping)
     d.pop("later_of", None)
     d.pop("time", None)
     return d

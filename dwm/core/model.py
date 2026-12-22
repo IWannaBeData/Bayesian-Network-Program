@@ -9,7 +9,9 @@ consistent with the graph.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
+import keyword
 import math
 import mimetypes
 import re
@@ -40,12 +42,21 @@ class ModelError(Exception):
     pass
 
 
+# Words that mean something in an equation cannot be a node's identifier (a node called "Count" gets count_).
+_RESERVED = set(keyword.kwlist) | {
+    "true", "false", "none", "noisy_or", "noisy_and", "m_from_n", "logistic", "logit", "odds_ratio", "relative_risk",
+    "iff", "clip", "val", "state", "count", "exp", "log", "sqrt", "abs", "min", "max", "pow", "round", "all_of",
+    "any_of", "pi", "normal"}
+
+
 def slugify(text: str) -> str:
     s = re.sub(r"[^A-Za-z0-9]+", "_", text.strip()).strip("_").lower()
     if not s:
         s = "node"
     if s[0].isdigit():
         s = "n_" + s
+    if s in _RESERVED:
+        s += "_"
     return s[:60]
 
 
@@ -450,8 +461,8 @@ class Node(Info):
         n.table = _arr(d.get("table"))
         n.table_lo = _arr(d.get("table_lo"))
         n.table_hi = _arr(d.get("table_hi"))
-        n.noisy = d.get("noisy")
-        n.effects = d.get("effects")
+        n.noisy = copy.deepcopy(d.get("noisy"))
+        n.effects = copy.deepcopy(d.get("effects"))
         n.expression = d.get("expression", "")
         n.param_sources = dict(d.get("param_sources", {}))
         for k in ("ordered", "icd10", "target", "submodel", "time", "later_of", "w", "color", "display", "watch"):
@@ -623,6 +634,7 @@ class Network(Info):
         self.evid_rev = 0
         self._children = None
         self._engine = None
+        self.notices: list[str] = []    # what an edit changed beyond what was asked, for the window to say; never saved
         self.kept = None        # answers (and an unfinished long run) to save with the file; never part of to_dict
 
     # ---- revision helpers
@@ -817,12 +829,14 @@ class Network(Info):
             return
         if not ID_RE.match(new):
             raise ModelError(f"{new!r} is not a valid identifier")
+        if new in _RESERVED:
+            raise ModelError(f"{new!r} has a meaning of its own in equations, so it cannot be an identifier")
         if new in self.nodes:
             raise ModelError(f"A node with identifier {new!r} already exists")
         n = self.nodes[old]
         self.nodes = {(new if k == old else k): v for k, v in self.nodes.items()}
         n.id = new
-        pat = re.compile(rf"\b{re.escape(old)}\b")
+        from .definitions import rename_names
         for m in self.nodes.values():
             if old in m.parents:
                 m.parents = [new if p == old else p for p in m.parents]
@@ -832,8 +846,7 @@ class Network(Info):
                             if key in d and old in d[key]:
                                 d[key][new] = d[key].pop(old)
                 if m.expression:
-                    m.expression = pat.sub(new, m.expression)
-                m.param_sources = {pat.sub(new, k): v for k, v in m.param_sources.items()}
+                    m.expression = rename_names(m.expression, {old: new})
                 m.invalidate()
         self.arcs = {((new if a.parent == old else a.parent), (new if a.child == old else a.child)): a
                      for a in self.arcs.values()}
@@ -912,6 +925,7 @@ class Network(Info):
             return
         if c.table is not None:
             axis = len(c.parents) - 1
+            self._move_cell_sources(c, lambda a: np.repeat(np.expand_dims(a, axis), p.n, axis=axis))
             c.table = np.repeat(np.expand_dims(c.table, axis), p.n, axis=axis)
             for nm in ("table_lo", "table_hi"):
                 t = getattr(c, nm)
@@ -928,6 +942,7 @@ class Network(Info):
     def _detach_parent(self, c: Node, pid: str):
         if pid not in c.parents:
             return
+        self._drop_from_equation(c, pid)
         axis = c.parents.index(pid)
         c.parents.remove(pid)
         if c.kind != DECISION and c.table is not None:
@@ -947,8 +962,48 @@ class Network(Info):
                 for key in ("strengths", "ci", "factors", "ref"):
                     if key in d:
                         d[key].pop(pid, None)
-        c.param_sources = {k: v for k, v in c.param_sources.items() if pid not in re.split(r"[:,]", k)}
+        c.param_sources = {}                # they pointed at cells that are averaged together now
         c.invalidate()
+
+    def _drop_from_equation(self, c: Node, pid: str):
+        """Before a parent goes away: an equation that names it would stop working. A regression loses that
+        parent's terms; any other equation becomes the table it stood for, averaged like every table is."""
+        if c.kind != CHANCE or c.def_type != DEF_EXPR:
+            return
+        from . import definitions as D
+        gone = self.nodes[pid].name if pid in self.nodes else pid
+        try:
+            if pid not in D.compile_expression(c.expression)[1]:
+                return
+            shorter = D.without_parent(c.expression, pid)
+            if shorter is not None:
+                c.expression = shorter
+                self.notices.append(f"{gone} was taken out of the equation of {c.name}.")
+                return
+            table = np.array(D.full_cpt(self, c))
+        except (ModelError, KeyError):
+            return                          # it did not work before either
+        c.table, c.table_lo, c.table_hi, c.def_type = table, None, None, DEF_TABLE
+        self.notices.append(f"The equation of {c.name} used {gone}. {c.name} now has a plain table with the numbers "
+                            "the equation gave, averaged over what was removed.")
+
+    def _move_cell_sources(self, c: Node, change):
+        """The sources of single table cells are kept as "row:state". `change` rearranges a grid with the shape
+        of the table the way the table itself is rearranged."""
+        if not c.param_sources or c.table is None:
+            return
+        shape = c.table.shape
+        grid = np.full(shape, None, dtype=object)
+        flat = grid.reshape(-1, shape[-1])
+        for k, v in c.param_sources.items():
+            try:
+                r, j = (int(x) for x in k.split(":"))
+                flat[r, j] = v
+            except (ValueError, IndexError):
+                continue
+        out = change(grid)
+        out = out.reshape(-1, out.shape[-1])
+        c.param_sources = {f"{r}:{j}": out[r, j] for r, j in zip(*np.nonzero(out != None))}      # noqa: E711
 
     def reorder_parents(self, child: str, order: list[str]):
         c = self.nodes[child]
@@ -957,12 +1012,13 @@ class Network(Info):
         perm = [c.parents.index(p) for p in order]
         if c.kind != DECISION and c.table is not None:
             extra = [len(perm)] if c.kind == CHANCE else []
+            if c.kind == CHANCE and c.table.ndim == len(perm) + 1:
+                self._move_cell_sources(c, lambda a: np.transpose(a, perm + extra))
             for nm in ("table", "table_lo", "table_hi"):
                 t = getattr(c, nm)
                 if t is not None:
                     setattr(c, nm, np.transpose(t, perm + extra))
         c.parents = list(order)
-        c.param_sources = {}
         c.invalidate()
         self.touch_structure()
 
@@ -1015,53 +1071,375 @@ class Network(Info):
             self.__dict__.pop("_twinning", None)
 
     def set_states(self, id: str, names: list[str]):
-        """Replace the state list (table reset to uniform if the count changes)."""
+        """Replace the state list. With the same number of states each one is renamed in place; otherwise the
+        numbers of the node and of its children start again."""
         n = self.nodes[id]
-        names = [str(s) for s in names]
+        names = [str(s).strip() for s in names]
         if len(set(names)) != len(names) or not all(names):
             raise ModelError("State names must be unique and not empty")
+        if len(names) == n.n:
+            changed = [i for i, nm in enumerate(names) if nm != n.states[i].name]
+            for i in changed:                   # by way of names nobody uses, so that two states can swap names
+                self.rename_state(id, i, f"\u241f{i}\u241f")
+            for i in changed:
+                self.rename_state(id, i, names[i])
+            return
         self._same_on_twin(id, lambda o: self.set_states(o, names))
-        same = len(names) == n.n
         old = n.states
         n.states = [State(nm) if i >= len(old) else State(nm, old[i].label, old[i].value, old[i].lo, old[i].hi,
                                                            old[i].description) for i, nm in enumerate(names)]
-        if not same:
-            self._states_changed(n)
+        self._states_changed(n)
         self.touch_structure()
 
-    def add_state(self, id: str, name: str | None = None, index: int | None = None):
+    # Changing the states of a node touches everything that is written in terms of them: its own numbers, its
+    # children's numbers, findings, scenarios and the sources of single cells. `_edit_states` makes the change
+    # and then compares every definition concerned with what it was before; if an edit would silently change what
+    # the numbers mean, it is undone and refused with the reason.
+
+    _DEF_NAMES = {DEF_NOISY: "Independent causes", DEF_EFFECTS: "Risk factors", DEF_EXPR: "Equation"}
+    _KEPT = ("states", "table", "table_lo", "table_hi", "noisy", "effects", "expression", "param_sources", "def_type")
+
+    def _edit_states(self, id: str, where: list, what: str, work):
+        """`where[i]` = the new place of state i, None when it goes away. `what`: "move", "add", "remove", "rename"."""
+        if getattr(self, "_editing", False):
+            return work()
+        same = {id} | {m.id for m in self.nodes.values() if m.later_of == id}
+        if self.nodes[id].later_of in self.nodes:
+            same.add(self.nodes[id].later_of)
+            same |= {m.id for m in self.nodes.values() if m.later_of == self.nodes[id].later_of}
+        touched = list(dict.fromkeys(list(same) + [c for i in same for c in self.children(i)]))
+        careful = [i for i in touched if self.nodes[i].kind == CHANCE and self.nodes[i].def_type != DEF_TABLE]
+        if not careful:
+            return work()
+        saved = {i: {k: copy.deepcopy(getattr(self.nodes[i], k)) for k in self._KEPT} for i in touched}
+        rest = copy.deepcopy((self.evidence, self.cases, self.settings))
+        before = {i: self._sample_rows(self.nodes[i]) for i in careful}
+        told = len(self.notices)
+
+        def back(reason):
+            for i, d in saved.items():
+                for k, v in d.items():
+                    setattr(self.nodes[i], k, v)
+                self.nodes[i].invalidate()
+            self.evidence, self.cases, self.settings = rest
+            del self.notices[told:]
+            self.touch_structure()
+            raise ModelError(reason)
+        self._editing = True
+        try:
+            out = work()
+        except ModelError as e:
+            back(str(e))
+        finally:
+            self.__dict__.pop("_editing", None)
+        self.touch_structure()
+        for i in careful:
+            if before[i] is None:
+                continue                        # it did not work before either
+            n = self.nodes[i]
+            fault, moved = self._compare_rows(n, before[i], where, same, own=i in same, removed=what == "remove")
+            how = self._DEF_NAMES.get(n.def_type, n.def_type)
+            fix = f"Set {n.name} to Table first, then change the states."
+            if fault:
+                if what == "add" and i in same and n.def_type == DEF_EXPR and \
+                        ("normal(" in n.expression.replace(" ", "") or n.states[0].lo is not None or n.states[0].value is not None):
+                    continue                    # the new state gets its number or range next
+                back(f"{n.name} is filled in with {how}, which would stop working: {fault} {fix}")
+            elif moved and what == "move":
+                back(f"The numbers of {n.name} ({how}) depend on the order of the states of "
+                     f"{'itself' if i in same else self.nodes[id].name}, so this move would change what they mean. {fix}")
+            elif moved and what == "add":
+                if i in same:
+                    back(f"The numbers of {n.name} ({how}) would mean something else with one more state. {fix}")
+                self.notices.append(f"The equation of {n.name} uses {self.nodes[id].name} as a number, and with one more state "
+                                    "those numbers changed. Give its states numbers of their own, or check the equation.")
+            elif moved and what == "remove":
+                self.notices.append(f"The numbers of {n.name} changed, because its equation uses {self.nodes[id].name} "
+                                    "as a number and that has one state less. Check the equation.")
+        return out
+
+    def _sample_rows(self, n: Node):
+        """(parent configurations, distribution of the node in each): all of them, or 2,000 when there are many."""
+        from . import definitions as D
+        cards = self.parent_cards(n)
+        if math.prod(cards) <= 2000:
+            cfg = D.all_configs(cards)
+        else:
+            rng = np.random.default_rng(1)
+            cfg = np.stack([rng.integers(0, c, 2000) for c in cards], axis=1)
+        try:
+            return cfg, np.array(D.cond_dist(self, n, cfg))
+        except Exception:       # noqa: BLE001 - a definition that does not work (yet)
+            return None
+
+    def _compare_rows(self, n: Node, before, where, same, own: bool, removed: bool):
+        """-> (why the definition stopped working or "", whether its numbers changed)"""
+        from . import definitions as D
+        cfg, P = before
+        new, keep = cfg.copy(), np.ones(len(cfg), dtype=bool)
+        to = np.array([-1 if w is None else w for w in where])
+        for j, p in enumerate(n.parents):
+            if p in same:
+                new[:, j] = to[cfg[:, j]]
+                keep &= new[:, j] >= 0
+        try:
+            Q = np.array(D.cond_dist(self, n, new[keep]))
+        except Exception as e:       # noqa: BLE001
+            return f"{str(e).rstrip('.')}.", False
+        if own and removed:
+            return "", False                    # what was on the removed state is shared by the others
+        if own:
+            Q = Q[:, to]
+        return "", bool(Q.size and np.abs(Q - P[keep]).max() > 1e-7)
+
+    def _pin_reference(self, id: str):
+        """A risk factor's "compared with" state is the last one until another is chosen. Before the states
+        change, that choice is written down by name so that it stays the same state."""
+        for cid in self.children(id):
+            c = self.nodes[cid]
+            if c.effects is not None:
+                from .definitions import effects_ref_index
+                c.effects.setdefault("ref", {})[id] = self.nodes[id].states[effects_ref_index(self, c, id)].name
+
+    def _move_findings(self, id: str, where: list, size: int):
+        """Findings and scenarios after the states of a node moved, came or went."""
         n = self.nodes[id]
-        name = name or unique_id("state", set(n.state_names))
+        gone = {n.states[i].name for i, w in enumerate(where) if w is None}
+
+        def change(e):
+            if e.get("kind", "hard") != "soft":
+                return None if e.get("state") in gone else e
+            old = e.get("likelihood") or []
+            if len(old) != len(where):
+                return None
+            vec = [0.0] * size
+            for i, w in enumerate(where):
+                if w is not None:
+                    vec[w] = old[i]
+            return {**e, "likelihood": vec} if sum(vec) > 0 else None
+        if id in self.evidence:
+            e = change(self.evidence[id])
+            if e is None:
+                del self.evidence[id]
+            else:
+                self.evidence[id] = e
+        for c in self.cases:
+            if id in c.evidence:
+                e = change(c.evidence[id])
+                if e is None:
+                    c.lost.append(f"{n.name} = {c.evidence[id].get('state', 'an uncertain finding')}")
+                    del c.evidence[id]
+                else:
+                    c.evidence[id] = e
+
+    def add_state(self, id: str, name: str | None = None, index: int | None = None) -> int:
+        """Add a state with no probability yet. -> its place. Risk factors and Independent causes measure
+        everything against the last state, so there a new state goes in before it."""
+        n = self.nodes[id]
+        name = str(name).strip() if name else unique_id("state", set(n.state_names))
         if name in n.state_names:
             raise ModelError(f"{id} already has a state named {name!r}")
-        index = n.n if index is None else index
+        index = n.n if index is None else max(0, min(n.n, index))
+        same = [m for m in self.nodes.values() if m is n or m.later_of == id or m.id == n.later_of]
+        if any(m.kind == CHANCE and m.def_type in (DEF_EFFECTS, DEF_NOISY) for m in same):
+            index = min(index, n.n - 1)
+        where = [i if i < index else i + 1 for i in range(n.n)]
+        return self._edit_states(id, where, "add", lambda: self._add_state(id, name, index, where))
+
+    def _add_state(self, id, name, index, where):
+        n = self.nodes[id]
         self._same_on_twin(id, lambda o: self.add_state(o, name, index))
-        n.states.insert(index, State(name))
+        self._pin_reference(id)
+        self._move_findings(id, where, n.n + 1)
         if n.kind == CHANCE and n.table is not None:
+            self._move_cell_sources(n, lambda a: np.insert(a, index, None, axis=-1))
             n.table = np.insert(n.table, index, 0.0, axis=-1)
             for nm in ("table_lo", "table_hi"):
                 t = getattr(n, nm)
                 if t is not None:
                     setattr(n, nm, np.insert(t, index, np.nan, axis=-1))
+        k = n.n
+        if n.effects:
+            d = n.effects
+            if d.get("baseline"):
+                d["baseline"] = list(d["baseline"])
+                d["baseline"].insert(min(index, k - 1), 0.0)
+            d.pop("baseline_ci", None)
+            for f in self._factors(n):
+                for key, blank in (("v", 1.0), ("lo", None), ("hi", None)):
+                    if f.get(key) is not None:
+                        f[key] = self._per_state(f[key], k - 1)
+                        f[key].insert(min(index, k - 1), blank)
+        if n.noisy:
+            for vec in self._strengths(n):
+                vec.insert(index, 0.0)
+            n.noisy.pop("leak_ci", None)
+            n.noisy.pop("ci", None)
+        n.states.insert(index, State(name))
         self._resize_in_children(n, index, add=True)
-        self.evidence.pop(id, None)
         self.touch_structure()
+        return index
+
+    @staticmethod
+    def _per_state(v, k):
+        """A ratio written once for all states, or one per state -> one per state."""
+        v = list(v) if isinstance(v, (list, tuple)) else [v]
+        return v * k if len(v) == 1 else v
+
+    @staticmethod
+    def _factors(n: Node):
+        """Every ratio of a Risk factors definition, as the dictionary that holds it."""
+        out = []
+        for by_state in (n.effects.get("factors") or {}).values():
+            for st, f in list((by_state or {}).items()):
+                if f is None:
+                    continue
+                if not isinstance(f, dict):
+                    f = by_state[st] = {"v": f}
+                out.append(f)
+        return out
+
+    @staticmethod
+    def _strengths(n: Node):
+        """Every list of chances of an Independent causes definition."""
+        d = n.noisy
+        out = []
+        if d.get("leak"):
+            d["leak"] = list(d["leak"])
+            out.append(d["leak"])
+        for by_state in (d.get("strengths") or {}).values():
+            for st, v in list((by_state or {}).items()):
+                if v is not None:
+                    by_state[st] = list(v)
+                    out.append(by_state[st])
+        return out
 
     def remove_state(self, id: str, index: int):
         n = self.nodes[id]
         if n.n <= 2 and n.kind != DECISION or n.n <= 1:
             raise ModelError("A node needs at least two states")
+        index = range(n.n)[index]
+        where = [None if i == index else (i if i < index else i - 1) for i in range(n.n)]
+        return self._edit_states(id, where, "remove", lambda: self._remove_state(id, index, where))
+
+    def _remove_state(self, id, index, where):
+        n = self.nodes[id]
         self._same_on_twin(id, lambda o: self.remove_state(o, index))
-        n.states.pop(index)
+        self._pin_reference(id)
+        gone = n.states[index].name
+        for cid in self.children(id):
+            self._drop_factor(self.nodes[cid], id, gone)
+        self._move_findings(id, where, n.n - 1)
         if n.kind == CHANCE and n.table is not None:
+            self._move_cell_sources(n, lambda a: np.delete(a, index, axis=-1))
             n.table = normalize_rows(np.delete(n.table, index, axis=-1))
             for nm in ("table_lo", "table_hi"):
                 t = getattr(n, nm)
                 if t is not None:
                     setattr(n, nm, np.delete(t, index, axis=-1))
+        k = n.n
+        if n.effects:
+            if index == k - 1:                  # the state everything is measured against
+                self._new_reference(n, [i for i in range(k - 1)][:-1] + [k - 1, k - 2])
+            at = min(index, k - 2)
+            d = n.effects
+            if d.get("baseline"):
+                d["baseline"] = list(d["baseline"])
+                d["baseline"].pop(at)
+                if not sum(d["baseline"]) > 0:
+                    d["baseline"] = [0.0] * (k - 2) + [1.0]
+            d.pop("baseline_ci", None)
+            for f in self._factors(n):
+                for key in ("v", "lo", "hi"):
+                    if f.get(key) is not None:
+                        f[key] = self._per_state(f[key], k - 1)
+                        f[key].pop(at)
+        if n.noisy:
+            for vec in self._strengths(n):
+                vec.pop(index)
+                if not sum(vec) > 0:            # all of it was on the state that went: no effect is left
+                    vec[-1] = 1.0
+            n.noisy.pop("leak_ci", None)
+            n.noisy.pop("ci", None)
+        n.states.pop(index)
         self._resize_in_children(n, index, add=False)
-        self.evidence.pop(id, None)
         self.touch_structure()
+
+    def _drop_factor(self, c: Node, pid: str, state: str):
+        """A parent's state goes away. When it was the one the ratios compare with, the last remaining state
+        takes its place: its ratio moves into the starting chance and the other ratios are divided by it."""
+        p = self.nodes[pid]
+        for d in (c.noisy, c.effects):
+            for key in ("strengths", "ci"):
+                if d and pid in (d.get(key) or {}):
+                    d[key][pid].pop(state, None)
+        if not c.effects:
+            return
+        d = c.effects
+        fs = d.setdefault("factors", {}).setdefault(pid, {})
+        if d.get("ref", {}).get(pid) != state:
+            fs.pop(state, None)
+            return
+        fs.pop(state, None)
+        new = [s.name for s in p.states if s.name != state][-1]
+        d["ref"][pid] = new
+        f = fs.pop(new, None)
+        if f is None or c.n < 2:
+            return
+        k = c.n - 1
+        r = self._per_state(f.get("v") if isinstance(f, dict) else f, k)
+        r = [1.0 if x is None else float(x) for x in r]
+        if min(r) <= 0:
+            raise ModelError(f"{c.name} compares {p.name} with {state!r}, and the ratio of {new!r} is 0, so {new!r} cannot "
+                             "take its place. Change that ratio first.")
+        base = [float(x) for x in (d.get("baseline") or [0.1 / k] * k + [0.9])]
+        base = [b * x for b, x in zip(base, r)] + [base[-1]]
+        if d.get("scale", "odds") == "risk":
+            total = sum(base[:-1])
+            base[-1] = max(0.0, 1.0 - total)
+        whole = sum(base)
+        d["baseline"] = [b / whole for b in base]
+        d.pop("baseline_ci", None)
+        for st, g in list(fs.items()):
+            if g is None:
+                continue
+            g = g if isinstance(g, dict) else {"v": g}
+            fs[st] = {"v": [float(a) / b for a, b in zip(self._per_state(g["v"], k), r)]}
+        self.notices.append(f"{c.name} compared {p.name} with {state!r}. It now compares with {new!r}, and its ratios "
+                            "were recalculated to match.")
+
+    def _new_reference(self, n: Node, order: list):
+        """The states of a Risk factors node get a new order (old places, in the new order). When another state
+        comes last, everything is measured against that one: exact for odds ratios, not possible for relative risks."""
+        d = n.effects
+        k = n.n
+        if d.get("baseline"):
+            d["baseline"] = [d["baseline"][o] for o in order]
+        last = order[-1]
+        ci = d.pop("baseline_ci", None)
+        if ci and k == 2 and ci[0] is not None and ci[1] is not None:
+            d["baseline_ci"] = [1 - ci[1], 1 - ci[0]] if last == 0 else ci
+        for f in self._factors(n):
+            v = [1.0 if x is None else float(x) for x in self._per_state(f["v"], k - 1)] + [1.0]
+            lo = self._per_state(f["lo"], k - 1) + [None] if f.get("lo") is not None else None
+            hi = self._per_state(f["hi"], k - 1) + [None] if f.get("hi") is not None else None
+            if last != k - 1 and any(abs(x - 1) > 1e-12 for x in v):
+                if d.get("scale", "odds") == "risk":
+                    raise ModelError(f"The relative risks of {n.name} are about {n.states[0].name!r} compared with "
+                                     f"{n.states[-1].name!r}, so {n.states[-1].name!r} has to stay last. "
+                                     f"Set {n.name} to Table first, then change the states.")
+                if v[last] <= 0:
+                    raise ModelError(f"{n.name} has an odds ratio of 0, which cannot be turned around. Set {n.name} to "
+                                     "Table first, then change the states.")
+            f["v"] = [v[o] / v[last] for o in order[:-1]]
+            if lo is None or hi is None:
+                continue
+            if last == k - 1:
+                f["lo"], f["hi"] = [lo[o] for o in order[:-1]], [hi[o] for o in order[:-1]]
+            elif k == 2 and lo[0] and hi[0]:
+                f["lo"], f["hi"] = [1 / hi[0]], [1 / lo[0]]
+            else:
+                f.pop("lo"), f.pop("hi")
 
     def rename_state(self, id: str, index: int, new: str):
         n = self.nodes[id]
@@ -1070,8 +1448,15 @@ class Network(Info):
             raise ModelError("A state needs a name")
         if new in n.state_names and n.state_names.index(new) != index:
             raise ModelError(f"{id} already has a state named {new!r}")
+        return self._edit_states(id, list(range(n.n)), "rename", lambda: self._rename_state(id, index, new))
+
+    def _rename_state(self, id, index, new):
+        from .definitions import rename_state_in
+        n = self.nodes[id]
         old = n.states[index].name
         self._same_on_twin(id, lambda o: self.rename_state(o, index, new))
+        if n.expression:
+            n.expression = rename_state_in(n.expression, None, old, new)
         n.states[index].name = new
         for cid in self.children(id):
             c = self.nodes[cid]
@@ -1082,6 +1467,8 @@ class Network(Info):
                             d[key][id][new] = d[key][id].pop(old)
                     if d.get("ref", {}).get(id) == old:
                         d["ref"][id] = new
+            if c.expression:
+                c.expression = rename_state_in(c.expression, id, old, new)
             c.invalidate()
         ev = self.evidence.get(id)
         if ev and ev.get("state") == old:
@@ -1104,17 +1491,33 @@ class Network(Info):
         n = self.nodes[id]
         order = list(range(n.n))
         order.insert(new_index, order.pop(index))
+        where = [order.index(i) for i in range(n.n)]
+        return self._edit_states(id, where, "move", lambda: self._move_state(id, order, where, index, new_index))
+
+    def _move_state(self, id, order, where, index, new_index):
+        n = self.nodes[id]
         self._same_on_twin(id, lambda o: self.move_state(o, index, new_index))
-        n.states = [n.states[i] for i in order]
+        self._pin_reference(id)
+        self._move_findings(id, where, n.n)
+        if n.effects:
+            self._new_reference(n, order)
+        if n.noisy:
+            for vec in self._strengths(n):
+                if len(vec) == n.n:
+                    vec[:] = [vec[o] for o in order]
         if n.kind == CHANCE and n.table is not None:
+            self._move_cell_sources(n, lambda a: np.take(a, order, axis=-1))
             for nm in ("table", "table_lo", "table_hi"):
                 t = getattr(n, nm)
                 if t is not None:
                     setattr(n, nm, np.take(t, order, axis=-1))
+        n.states = [n.states[i] for i in order]
         for cid in self.children(id):
             c = self.nodes[cid]
             if c.kind != DECISION and c.table is not None:
                 ax = c.parents.index(id)
+                if c.kind == CHANCE:
+                    self._move_cell_sources(c, lambda a: np.take(a, order, axis=ax))
                 for nm in ("table", "table_lo", "table_hi"):
                     t = getattr(c, nm)
                     if t is not None:
@@ -1123,11 +1526,25 @@ class Network(Info):
         self.touch_structure()
 
     def _states_changed(self, n: Node):
+        from . import definitions as D
         self._reset_table(n)
+        n.param_sources = {}
+        n.noisy = D.default_noisy(self, n) if n.def_type == DEF_NOISY else None
+        n.effects = D.default_effects(self, n) if n.def_type == DEF_EFFECTS else None
         for cid in self.children(n.id):
             c = self.nodes[cid]
             if c.kind != DECISION:
                 self._reset_table(c)
+            c.param_sources = {}
+            for d in (c.noisy, c.effects):
+                for key in ("strengths", "factors", "ci", "ref"):
+                    if d and key in d:
+                        d[key].pop(n.id, None)
+        for c in self.cases:
+            e = c.evidence.get(n.id)
+            if e is not None and not self._finding_fits(n, e):
+                c.lost.append(f"{n.name} = {e.get('state', 'an uncertain finding')}")
+                del c.evidence[n.id]
         self.evidence.pop(n.id, None)
 
     def _resize_in_children(self, n: Node, index: int, add: bool):
@@ -1136,17 +1553,52 @@ class Network(Info):
             if c.kind == DECISION or c.table is None:
                 continue
             ax = c.parents.index(n.id)
+
+            def change(t):
+                if not add:
+                    return np.delete(t, index, axis=ax)
+                src = np.take(t, [min(index, t.shape[ax] - 1)], axis=ax)
+                return np.insert(t, [index], src, axis=ax)
+            if c.kind == CHANCE:
+                self._move_cell_sources(c, change)
             for nm in ("table", "table_lo", "table_hi"):
                 t = getattr(c, nm)
-                if t is None:
-                    continue
-                if add:
-                    src = np.take(t, [min(index, t.shape[ax] - 1)], axis=ax)
-                    t = np.insert(t, [index], src, axis=ax)
-                else:
-                    t = np.delete(t, index, axis=ax)
-                setattr(c, nm, t)
+                if t is not None:
+                    setattr(c, nm, change(t))
             c.invalidate()
+
+    def fit_parent_states(self, c: Node, pid: str, written_for: list[str]) -> bool:
+        """`c` came from elsewhere, where its parent `pid` had the states `written_for`. When the parent here has
+        the same states in another order, the numbers are put in that order. -> False when the states differ."""
+        here = self.nodes[pid].state_names
+        if here == list(written_for):
+            return True
+        low = [s.lower() for s in written_for]
+        if sorted(low) != sorted(s.lower() for s in here) or len(set(low)) != len(low):
+            return False
+        if c.kind == DECISION:
+            return True
+        order = [low.index(s.lower()) for s in here]
+        if c.def_type == DEF_EXPR and order != list(range(len(order))):
+            return False                    # an equation may count the first state as 1
+        ax = c.parents.index(pid)
+        if c.table is not None:
+            if c.kind == CHANCE:
+                self._move_cell_sources(c, lambda a: np.take(a, order, axis=ax))
+            for nm in ("table", "table_lo", "table_hi"):
+                t = getattr(c, nm)
+                if t is not None:
+                    setattr(c, nm, np.take(t, order, axis=ax))
+        names = {written_for[o]: s for o, s in zip(order, here)}
+        for d in (c.noisy, c.effects):
+            for key in ("strengths", "factors", "ci"):
+                if d and pid in (d.get(key) or {}):
+                    d[key][pid] = {names.get(k, k): v for k, v in d[key][pid].items()}
+        if c.effects:
+            ref = c.effects.setdefault("ref", {})
+            ref[pid] = names.get(ref.get(pid) or written_for[-1], here[-1])
+        c.invalidate()
+        return True
 
     # ---- definition type
     def set_def_type(self, id: str, def_type: str):
@@ -1366,15 +1818,57 @@ class Network(Info):
                 n.submodel = ""
         net.textboxes = [TextBox.from_dict(t) for t in d.get("textboxes", [])]
         net.cases = [Case.from_dict(c) for c in d.get("cases", [])]
-        net.evidence = {k: v for k, v in d.get("evidence", {}).items() if k in net.nodes}
+        net.evidence = {k: dict(v) for k, v in d.get("evidence", {}).items() if k in net.nodes}
         net.tag_colors = dict(d.get("tag_colors", {}))
         net.settings = dict(d.get("settings", {}))
         net.scripts = dict(d.get("scripts", {}))
+        net._mend()
         net.touch_structure()
         return net
 
+    def _mend(self):
+        """Faults that version 1.2 and earlier could leave in a file when states were added, are put right and said."""
+        for n in self.nodes.values():
+            if n.kind != CHANCE:
+                continue
+            if n.effects and n.effects.get("baseline") and len(n.effects["baseline"]) != n.n:
+                n.effects["baseline"] = [0.1 / max(1, n.n - 1)] * (n.n - 1) + [0.9]
+                n.effects.pop("baseline_ci", None)
+                if n.def_type == DEF_EFFECTS:
+                    self.notices.append(f"{n.name}: its starting chance did not fit its states, so 10% was used in the "
+                                        "calculation. That number is now shown. Please type the right one.")
+            if n.noisy:
+                bad = []
+                if n.noisy.get("leak") and len(n.noisy["leak"]) != n.n:
+                    n.noisy["leak"] = [0.0] * (n.n - 1) + [1.0]
+                    n.noisy.pop("leak_ci", None)
+                    bad.append("the chance without any cause")
+                for pid, by_state in (n.noisy.get("strengths") or {}).items():
+                    for st in [s for s, v in by_state.items() if v is not None and len(v) != n.n]:
+                        by_state.pop(st)
+                        bad.append(self.nodes[pid].name if pid in self.nodes else pid)
+                if bad and n.def_type == DEF_NOISY:
+                    self.notices.append(f"{n.name}: some numbers did not fit its states and counted as no effect "
+                                        f"({', '.join(dict.fromkeys(bad))}). Please type them again.")
+        for ev in [self.evidence] + [c.evidence for c in self.cases]:
+            for nid in [k for k, e in ev.items() if k in self.nodes and not self._finding_fits(self.nodes[k], e)]:
+                ev.pop(nid)
+                if ev is self.evidence:
+                    self.notices.append(f"The finding on {self.nodes[nid].name} did not fit its states and was left out.")
+
+    @staticmethod
+    def _finding_fits(n: Node, e: dict) -> bool:
+        if e.get("kind", "hard") == "soft":
+            return len(e.get("likelihood") or []) == n.n
+        try:
+            n.state_index(e.get("state"))
+        except ModelError:
+            return False
+        return True
+
     def copy(self) -> "Network":
         c = Network.from_dict(self.to_dict())
+        c.notices = []
         c.blobs = self.blobs
         return c
 

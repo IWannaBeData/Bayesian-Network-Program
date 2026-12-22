@@ -134,7 +134,7 @@ def test_a_table_that_is_off_by_rounding_is_reported_in_good_grammar():
     net = Network("v")
     net.add_node("a")
     net.nodes["a"].table = np.array([0.6, 0.39])
-    assert D.validate(net, net.nodes["a"]) == ["1 column of the table does not add up to 1."]
+    assert D.validate(net, net.nodes["a"]) == ["1 column of the table does not add up to 1. Until it does, the calculation scales it."]
 
 
 # ---------------------------------------------------------------- formats

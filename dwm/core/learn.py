@@ -36,11 +36,13 @@ def encode_value(node, text) -> int:
     """State index for a cell, or -1 when missing / not understood."""
     s = str(text).strip()
     low = s.lower()
-    if low in MISSING:
+    if not low:
         return -1
-    for i, st in enumerate(node.states):
+    for i, st in enumerate(node.states):        # before "missing": a state may well be called "none"
         if low == st.name.lower() or (st.label and low == st.label.lower()):
             return i
+    if low in MISSING:
+        return -1
     try:
         v = float(s)
     except ValueError:
@@ -52,12 +54,20 @@ def encode_value(node, text) -> int:
         for i, st in enumerate(node.states):
             if st.value is not None and float(st.value) == v:
                 return i
-    if node.n == 2:
-        if low in TRUE_WORDS:
-            return 0
-        if low in FALSE_WORDS:
-            return 1
+    if node.n == 2 and (low in TRUE_WORDS or low in FALSE_WORDS):
+        no = _no_state(node)
+        return (1 - no) if low in TRUE_WORDS else no
     return -1
+
+
+def _no_state(node) -> int:
+    """Which of two states means "no": the one whose name says so, else the last."""
+    def says(st, words):
+        return any((t or "").strip().lower() in words for t in (st.name, st.label))
+    for i, st in enumerate(node.states):
+        if says(st, FALSE_WORDS):
+            return i
+    return 1 if not says(node.states[1], TRUE_WORDS) else 0
 
 
 def encode(net: Network, header, rows, mapping=None) -> dict[str, np.ndarray]:
@@ -129,6 +139,7 @@ def update_from_data(net: Network, data: dict[str, np.ndarray], nodes=None, prio
                          "n": float(complete[nid].sum())}
     else:
         work = net.copy()
+        row_sets = {nid: {int(x) for x in rows} for nid, rows in incomplete_rows.items()}
         rows_needed = sorted({int(r) for nid in ids for r in incomplete_rows[nid]})
         expected = {nid: complete[nid].copy() for nid in ids}
         for it in range(max_iter):
@@ -140,7 +151,7 @@ def update_from_data(net: Network, data: dict[str, np.ndarray], nodes=None, prio
                 if res.error or res._comp is None:
                     continue
                 for nid in ids:
-                    if r in _rowset(incomplete_rows, nid):
+                    if r in row_sets[nid]:
                         fam = res.family(nid)
                         if fam is not None:
                             expected[nid] += fam
@@ -189,18 +200,6 @@ def family_fit(net: Network, data: dict[str, np.ndarray], proposal: dict, nodes=
     if not m:
         return None
     return float(np.exp(before / m)), float(np.exp(after / m)), m
-
-
-_rowsets = {}
-
-
-def _rowset(incomplete_rows, nid):
-    key = (id(incomplete_rows), nid)
-    if key not in _rowsets:
-        if len(_rowsets) > 2000:
-            _rowsets.clear()
-        _rowsets[key] = set(int(x) for x in incomplete_rows[nid])
-    return _rowsets[key]
 
 
 def apply_update(net: Network, proposal: dict, nodes=None):

@@ -14,6 +14,7 @@ import zlib
 from PySide6.QtCore import QObject, QSettings, Qt, QTimer, Signal
 
 from ..core import analysis as A
+from ..core.definitions import rename_names
 from ..core.model import (CHANCE, DECISION, UTILITY, Arc, ModelError, Network, Node, Submodel, unique_id)
 
 CLIP_MIME = "application/x-dwm-nodes"
@@ -332,6 +333,13 @@ class Document(QObject):
         self.changed.emit(kind, origin)
         if kind in ("structure", "params", "evidence", "all"):
             self.recompute()
+        self.tell_notices()
+
+    def tell_notices(self):
+        """Say what the last edit (or opening a file) changed beyond what was asked for."""
+        told, self.net.notices = self.net.notices, []
+        if told:
+            self.message.emit(" ".join(dict.fromkeys(told)))
 
     def can_undo(self):
         return len(self._undo) > 1
@@ -397,7 +405,9 @@ class Document(QObject):
         self._cancel_job()
         self.stale = False
         try:
-            self.results = net.engine().infer()
+            self.results = net.engine().infer(partial=True)
+            if self.results.problem:
+                self.message.emit(self.results.problem)
         except ModelError as e:
             self.results = None
             self.message.emit(str(e))
@@ -733,6 +743,7 @@ class Document(QObject):
         self.changed.emit("all", None)
         if not self._use_kept():
             self.recompute()
+        self.tell_notices()
 
     def _use_kept(self) -> bool:
         """A large network saved with its answers opens showing them, without recalculating."""
@@ -851,7 +862,9 @@ class Document(QObject):
             for att in h.attachments:
                 if att.blob and att.blob in net.blobs:
                     blobs[att.blob] = base64.b64encode(net.blobs[att.blob]).decode("ascii")
-        return {"dwm_nodes": 1, "nodes": [net.nodes[i].to_dict() for i in ids], "arcs": arcs, "blobs": blobs}
+        outside = {p for i in ids for p in net.nodes[i].parents if p not in idset}
+        return {"dwm_nodes": 1, "nodes": [net.nodes[i].to_dict() for i in ids], "arcs": arcs, "blobs": blobs,
+                "states": {p: net.nodes[p].state_names for p in outside}}
 
     def paste(self, payload: dict, x: float | None = None, y: float | None = None, submodel: str = "") -> list[str]:
         """Insert nodes from a payload. Parents that are part of the payload come along; parents that
@@ -886,10 +899,7 @@ class Document(QObject):
                         if k in d:
                             d[k] = {mapping.get(p, p): v for p, v in d[k].items()}
             if n.expression:
-                import re
-                for old, new in mapping.items():
-                    if old != new:
-                        n.expression = re.sub(rf"\b{re.escape(old)}\b", new, n.expression)
+                n.expression = rename_names(n.expression, mapping)
             net.nodes[n.id] = n
             new_ids.append(n.id)
         net._children = None
@@ -901,6 +911,9 @@ class Document(QObject):
                     # an existing node of this network: only keep if its states fit the pasted table
                     axis = n.parents.index(p)
                     ok = n.kind == DECISION or n.table is None or n.table.shape[axis] == net.nodes[p].n
+                    want = (payload.get("states") or {}).get(p)
+                    if ok and want:
+                        ok = net.fit_parent_states(n, p, want)
                 if ok:
                     keep.append(p)
                 else:

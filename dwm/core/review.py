@@ -200,7 +200,7 @@ def check_case(net: Network, case: Case, engine=None) -> list[dict]:
             elif getattr(case, "lost", None):
                 if row["ok"]:
                     row["ok"] = None        # right, but for another question than the one the answer was written for
-                row["why"] = ("the scenario lost a finding when its node was deleted (" + ", ".join(case.lost)
+                row["why"] = ("the scenario lost a finding when its node or state was deleted (" + ", ".join(case.lost)
                               + "); open Expected… and confirm the answers for the scenario as it is now")
         out.append(row)
     return out

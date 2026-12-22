@@ -869,8 +869,9 @@ def test_a_node_and_its_next_step_copy_keep_the_same_states():
     net.rename_state(nid, 0, "late")
     assert net.nodes[copy].state_names == net.nodes[nid].state_names
     net.add_state(copy, "very late")
-    assert net.nodes[nid].state_names == ["late", "no", "very late"] == net.nodes[copy].state_names
-    net.move_state(nid, 2, 0)
+    # its numbers are odds ratios, measured against the last state: a new state goes in before that one
+    assert net.nodes[nid].state_names == ["late", "very late", "no"] == net.nodes[copy].state_names
+    net.move_state(nid, 1, 0)
     assert net.nodes[copy].state_names == net.nodes[nid].state_names
     net.remove_state(nid, 0)
     assert net.nodes[copy].state_names == net.nodes[nid].state_names == ["late", "no"]

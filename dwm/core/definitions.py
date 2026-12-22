@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import ast
 import copy
+import json
 import math
+import re
 
 import numpy as np
 
@@ -49,9 +51,10 @@ def cond_dist(net, n: Node, cfg: np.ndarray) -> np.ndarray:
         return np.full((len(cfg), max(1, n.n)), 1.0 / max(1, n.n))
     t = n.def_type
     if t == DEF_TABLE:
+        table = _table(net, n)
         if cfg.shape[1] == 0:
-            return np.broadcast_to(n.table, (len(cfg), n.n))
-        return n.table[tuple(cfg.T)]
+            return np.broadcast_to(table, (len(cfg), n.n))
+        return table[tuple(cfg.T)]
     if t == DEF_NOISY:
         return _noisy_dist(net, n, cfg)
     if t == DEF_EFFECTS:
@@ -61,14 +64,38 @@ def cond_dist(net, n: Node, cfg: np.ndarray) -> np.ndarray:
     raise ModelError(f"{n.id}: unknown definition type {t!r}")
 
 
+def _table(net, n: Node) -> np.ndarray:
+    """A typed table as the calculation uses it. A row that does not add up to 1 (yet) is scaled, so that a
+    half-finished table cannot bend the answers of the nodes above it; `validate` tells the user about it."""
+    t = n.table
+    c = n._cpt_cache
+    if c is not None and c[0] == net.param_rev and len(c) == 3 and c[2] is t:
+        return c[1]
+    if t is None:
+        raise ModelError(f"{n.name} has no table yet.")
+    s = t.sum(axis=-1)
+    out = t
+    if t.size:
+        if not np.all(np.isfinite(s)):
+            raise ModelError(f"The table of {n.name} has empty cells.")
+        if t.min() < 0:
+            raise ModelError(f"The table of {n.name} has a chance below zero.")
+        if s.min() <= 0:
+            raise ModelError(f"The table of {n.name} has a row with only zeros.")
+        if np.abs(s - 1.0).max() > 1e-9:
+            out = t / s[..., None]
+    n._cpt_cache = (net.param_rev, out, t)
+    return out
+
+
 def full_cpt(net, n: Node) -> np.ndarray:
     """The whole table, shape (*parent_cards, n_states). Cached on the node."""
     if n.kind != CHANCE:
         raise ModelError(f"{n.id} is not a chance node")
     if n.def_type == DEF_TABLE:
-        return n.table
+        return _table(net, n)
     key = net.param_rev
-    if n._cpt_cache is not None and n._cpt_cache[0] == key:
+    if n._cpt_cache is not None and n._cpt_cache[0] == key and len(n._cpt_cache) == 2:
         return n._cpt_cache[1]
     cards = parent_cards(net, n)
     if cpt_size(net, n) > MAX_FULL_CPT:
@@ -91,16 +118,50 @@ def validate(net, n: Node) -> list[str]:
             s = t.sum(axis=-1)
             if np.any(np.abs(s - 1) > 1e-6):
                 bad = int(np.sum(np.abs(s - 1) > 1e-6))
-                out.append(f"1 column of the table does not add up to 1." if bad == 1
-                           else f"{bad} columns of the table do not add up to 1.")
+                out.append("1 column of the table does not add up to 1. Until it does, the calculation scales it."
+                           if bad == 1 else f"{bad} columns of the table do not add up to 1. Until they do, "
+                                            "the calculation scales them.")
         elif n.def_type == DEF_EXPR:
             compile_expression(n.expression)
             if cpt_size(net, n) <= 4096:
                 full_cpt(net, n)
+            for pid, word in unknown_states(net, n):
+                p = net.nodes[pid]
+                out.append(f'The equation compares {p.name} with "{word}", which is not one of its states '
+                           f"({', '.join(p.state_names)}), so that part is never true.")
         elif cpt_size(net, n) <= 4096:
             full_cpt(net, n)
     except Exception as e:            # noqa: BLE001 - shown to the user
         out.append(str(e))
+    return out
+
+
+def cautions(net, n: Node) -> list[str]:
+    """Things about a definition that work but may not be what was meant, as plain sentences."""
+    out = []
+    if n.kind != CHANCE:
+        return out
+    if n.def_type == DEF_EFFECTS and n.effects and n.effects.get("scale", "odds") == "risk":
+        try:
+            base = _effects_base(net, n)
+            top = base[:-1].copy()
+            for m in _effects_mats(net, n, n.effects):
+                top = top * np.maximum(m, 0).max(axis=0)
+            if top.sum() > 1 + 1e-9:
+                out.append("With every risk factor present, the relative risks times the starting chance come to "
+                           f"{top.sum() * 100:.0f}%. A chance cannot pass 100%, so it is held there. A lower starting "
+                           "chance or odds ratios avoid this.")
+        except (ModelError, ValueError, TypeError):
+            pass
+    if n.def_type == DEF_EXPR and n.parents:
+        try:
+            names = compile_expression(n.expression)[1]
+        except ModelError:
+            return out
+        left = [net.nodes[p].name for p in n.parents if p not in names]
+        if left:
+            out.append(f"The equation does not mention {', '.join(left)}, so {'it has' if len(left) == 1 else 'they have'} "
+                       f"no effect on {n.name}.")
     return out
 
 
@@ -118,9 +179,13 @@ def _off_vector(k):
 def noisy_strength(net, n: Node, pid: str, pstate: str) -> np.ndarray:
     d = n.noisy or {}
     v = d.get("strengths", {}).get(pid, {}).get(pstate)
-    if v is None or len(v) != n.n:
+    if v is None:
         return _off_vector(n.n)
-    return np.array(v, dtype=float)
+    if len(v) != n.n:
+        raise ModelError(f"{n.name}: the strength of {net.nodes[pid].name} = {pstate} has {len(v)} numbers for "
+                         f"{n.n} states. Type it again.")
+    v = np.array(v, dtype=float)
+    return v if v.sum() > 0 else _off_vector(n.n)
 
 
 def _noisy_cumulative(net, n: Node):
@@ -128,8 +193,11 @@ def _noisy_cumulative(net, n: Node):
     d = n.noisy or default_noisy(net, n)
     leak = np.array(d.get("leak") or _off_vector(n.n), dtype=float)
     if len(leak) != n.n:
+        raise ModelError(f"{n.name}: the chance without any cause has {len(leak)} numbers for {n.n} states. "
+                         "Type it again.")
+    if not leak.sum() > 0:
         leak = _off_vector(n.n)
-    leak = leak / max(leak.sum(), EPS)
+    leak = leak / leak.sum()
     mats = []
     for pid in n.parents:
         p = net.nodes[pid]
@@ -254,12 +322,21 @@ def _effects_mats(net, n: Node, d: dict):
     return mats
 
 
+def _effects_base(net, n: Node) -> np.ndarray:
+    d = n.effects or default_effects(net, n)
+    if not d.get("baseline"):
+        d = default_effects(net, n)
+    base = np.array(d["baseline"], dtype=float)
+    if len(base) != n.n:
+        raise ModelError(f"{n.name}: the starting chance has {len(base)} numbers for {n.n} states. Type it again.")
+    if not np.all(np.isfinite(base)) or base.min() < 0 or not base.sum() > 0:
+        raise ModelError(f"{n.name}: the starting chance is not filled in.")
+    return base / base.sum()
+
+
 def _effects_dist(net, n: Node, cfg):
     d = n.effects or default_effects(net, n)
-    base = np.array(d.get("baseline") or [], dtype=float)
-    if len(base) != n.n:
-        base = np.array(default_effects(net, n)["baseline"])
-    base = base / max(base.sum(), EPS)
+    base = _effects_base(net, n)
     mult = np.ones((len(cfg), n.n - 1))
     for i, m in enumerate(_effects_mats(net, n, d)):
         mult *= m[cfg[:, i]]
@@ -565,6 +642,93 @@ _ALLOWED = (ast.Expression, ast.BoolOp, ast.BinOp, ast.UnaryOp, ast.IfExp, ast.C
 
 _compiled_cache: dict[str, object] = {}
 
+_STRING = r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\''
+
+
+def rename_names(text: str, mapping: dict) -> str:
+    """The formula with parents' identifiers replaced, all at once; text inside quotes is left alone."""
+    mapping = {a: b for a, b in mapping.items() if a != b}
+    if not text or not mapping:
+        return text
+    names = "|".join(re.escape(k) for k in sorted(mapping, key=len, reverse=True))
+    return re.sub(_STRING + rf"|\b(?:{names})\b", lambda m: mapping.get(m.group(0), m.group(0)), text)
+
+
+def _state_words(text: str, parent: str | None):
+    """The quoted state names in a formula: those compared with `parent`, or (None) those that name a state of
+    the node itself. -> (text as parsed, [ast constant])"""
+    text = (text or "").strip().replace("\n", " ")
+    try:
+        tree = ast.parse(text, mode="eval")
+    except SyntaxError:
+        return text, []
+
+    def words(x):
+        if isinstance(x, ast.Constant) and isinstance(x.value, str):
+            return [x]
+        if isinstance(x, (ast.List, ast.Tuple)):
+            return [w for e in x.elts for w in words(e)]
+        return []
+
+    def is_parent(x):
+        if isinstance(x, ast.Call) and isinstance(x.func, ast.Name) and x.func.id == "state" and len(x.args) == 1:
+            x = x.args[0]
+        return isinstance(x, ast.Name) and x.id == parent
+    out, compared = [], set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Compare):
+            continue
+        items = [node.left] + list(node.comparators)
+        compared.update(id(w) for x in items for w in words(x))
+        for a, b in zip(items, items[1:]):
+            if is_parent(a):
+                out += words(b)
+            if is_parent(b):
+                out += words(a)
+    if parent is None:
+        out = [w for w in ast.walk(tree) if isinstance(w, ast.Constant) and isinstance(w.value, str)
+               and id(w) not in compared]
+    return text, out
+
+
+def rename_state_in(text: str, parent: str | None, old: str, new: str) -> str:
+    """The formula after a state got a new name (see _state_words for `parent`)."""
+    t, found = _state_words(text, parent)
+    hits = {(w.col_offset, w.end_col_offset) for w in found if w.value.lower() == old.lower()}
+    if not hits:
+        return text
+    raw = t.encode("utf-8")             # positions from the parser count bytes
+    for a, b in sorted(hits, reverse=True):
+        raw = raw[:a] + quoted(new).encode("utf-8") + raw[b:]
+    return raw.decode("utf-8")
+
+
+def quoted(name: str) -> str:
+    return json.dumps(str(name), ensure_ascii=False)
+
+
+def unknown_states(net, n: Node) -> list[tuple[str, str]]:
+    """(parent, word) for every comparison with a state name the parent does not have."""
+    out = []
+    for pid in n.parents:
+        p = net.nodes[pid]
+        for w in _state_words(n.expression, pid)[1]:
+            try:
+                p.state_index(w.value)
+            except ModelError:
+                if (pid, w.value) not in out:
+                    out.append((pid, w.value))
+    return out
+
+
+def without_parent(text: str, pid: str) -> str | None:
+    """A regression formula without the terms of one parent; None when the formula is of another kind."""
+    spec = parse_regression(text)
+    if spec is None:
+        return None
+    spec["terms"] = [t for t in spec["terms"] if t["parent"] != pid]
+    return regression_formula(spec)
+
 
 def compile_expression(text: str):
     text = (text or "").strip()
@@ -782,8 +946,10 @@ def perturbed(net, n: Node, rng) -> Node:
 
 def _num_text(v: float) -> str:
     """A coefficient as short text that reads back to the same number."""
-    t = f"{float(v):.6g}"
-    return t
+    t = repr(float(v))
+    if not math.isfinite(float(v)):
+        raise ModelError("A coefficient must be a number")
+    return t[:-2] if t.endswith(".0") else t
 
 
 def regression_formula(spec: dict) -> str:
@@ -801,7 +967,7 @@ def regression_formula(spec: dict) -> str:
         sign = "-" if c < 0 else "+"
         mag = _num_text(abs(c))
         if t.get("state"):
-            parts.append(f'{sign} {mag}*({t["parent"]} == "{t["state"]}")')
+            parts.append(f'{sign} {mag}*({t["parent"]} == {quoted(t["state"])})')
         else:
             parts.append(f'{sign} {mag}*{t["parent"]}')
     score = " ".join(parts)
