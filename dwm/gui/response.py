@@ -194,7 +194,8 @@ class ResponsePanel(QWidget):
         dist, exp = res["dist"], res["expected"]
         names = res["x_names"]
         curve = (res["curve"]["x"], res["curve"]["y"]) if res["curve"] else None
-        if n.n == 2:
+        chance = n.n == 2 and not D.two_ranges(n)
+        if chance:
             first = n.states[0].label or n.states[0].name
             vals = [float(v) for v in dist[:, 0]]
             self.chart.set_data(names, res["x_values"], [(f"{n.name} = {first}", vals, T.ACCENT)], curve, True, p.name)
@@ -216,7 +217,7 @@ class ResponsePanel(QWidget):
         if max(vals) - min(vals) < 1e-9:
             self.text.setText(f"No difference: always {show_v(a)}")
         elif len(vals) == 2:
-            change = points(abs(a - b) * 100) if (n.n == 2 or exp is None) else num(abs(a - b), 3)
+            change = points(abs(a - b) * 100) if (chance or exp is None) else num(abs(a - b), 3)
             self.text.setText(f"{names[0]} {show_v(a)}, {names[1]} {show_v(b)}: {change} {'higher' if a > b else 'lower' if a < b else 'apart'} with {names[0]}")
         else:
             k_hi = max(range(len(vals)), key=lambda i: vals[i])
@@ -254,9 +255,10 @@ class RegressionDialog(QDialog):
         lay.setSpacing(9)
         vals = n.state_values()
         # a yes/no node starts with the straight-line form (each parent adds to the chance); logistic is the other choice
-        self.kind = "additive" if n.n == 2 else ("linear" if vals is not None else "")
+        chance = n.n == 2 and not D.two_ranges(n)
+        self.kind = "additive" if chance else ("linear" if vals is not None else "")
         old = D.parse_regression(n.expression) if n.def_type == DEF_EXPR else None
-        if old and n.n == 2 and old.get("kind") in ("additive", "logistic"):
+        if old and chance and old.get("kind") in ("additive", "logistic"):
             self.kind = old["kind"]
         elif old and old.get("kind") != self.kind:
             old = None
@@ -277,7 +279,7 @@ class RegressionDialog(QDialog):
         self.first_name = first
         self.form_linear = self.form_logistic = None
         self.intro = None
-        if n.n == 2:
+        if chance:
             self.form_linear = QRadioButton("Linear: each parent adds to the chance")
             self.form_logistic = QRadioButton("Logistic: each parent multiplies the odds")
             self.form_linear.setToolTip("chance = intercept + coefficient × each parent. A coefficient of 0.10 adds ten "
@@ -300,7 +302,7 @@ class RegressionDialog(QDialog):
         self.as_b.setChecked(True)
         r = 0
         self.scale_row = None
-        if n.n == 2:
+        if chance:
             self.scale_row = row(QLabel("I am typing"), self.as_b, self.as_or, None)
             g.addWidget(self.scale_row, r, 0, 1, 3)
             self.as_or.setToolTip("An odds ratio per unit of the parent, as papers often report it. The coefficient is its natural logarithm.")
@@ -316,7 +318,7 @@ class RegressionDialog(QDialog):
         g.addWidget(self.intercept, r, 1)
         self.base = None
         self.base_row = self.zero_note = None
-        if n.n == 2:
+        if chance:
             self.base = NumberEdit(True, "or a chance", 90)
             self.base.setToolTip(f"Instead of an intercept: the chance of {first} when every term below is zero")
             self.base_row = row(_small("or the chance when every term is zero:"), self.base, None)

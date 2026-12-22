@@ -458,12 +458,17 @@ def test_the_line_passes_through_the_dots_with_many_other_parents():
         assert r["curve"]["y"][r["curve"]["x"].index(v)] == pytest.approx(got, abs=1e-12)
 
 
-def test_an_equation_for_two_states_is_a_chance_not_a_measurement():
+def test_an_equation_for_two_ranges_is_a_measurement_unless_it_says_it_is_a_chance():
     net = _measure_net("0.4")
     n = _ranges(net, "two", [0, 5, 9])
-    n.def_type, n.expression = "expression", "0.4"
+    n.def_type, n.expression = "expression", "clip(0.4)"
     assert D.expression_number(net, n, {}) is None
     assert net.query("two", {})["0 to 5"] == pytest.approx(0.4)
+    n.expression = "6.5"
+    net.touch_structure()
+    n.invalidate()
+    assert D.expression_number(net, n, {}) == 6.5
+    assert net.query("two", {})["0 to 5"] == 0
 
 
 def test_names_under_the_graph_never_touch(gui):

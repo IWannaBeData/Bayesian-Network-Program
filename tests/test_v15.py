@@ -329,3 +329,41 @@ def test_a_paper_on_the_arrow_that_gave_both_numbers_is_named_on_the_node():
     P.drop(net, ("node", "b"))
     assert P.cited(net, "b") is None and n.param_sources == {"0:0": s.uid} and n.basis == "guess"
     assert np.allclose(n.table, [[0.3, 0.7], [0.1, 0.9]])
+
+
+def two(expression, ranges=True):
+    from dwm.core import definitions as D
+    net = Network("two")
+    net.add_node("a", "A")
+    net.set_table("a", [0.25, 0.75])
+    net.add_node("b", "B")
+    net.add_arc("a", "b")
+    b = net.nodes["b"]
+    if ranges:
+        for s, (lo, hi) in zip(b.states, ((0, 5), (5, 12))):
+            s.lo, s.hi = lo, hi
+    net.set_def_type("b", "expression")
+    b.expression = expression
+    b.invalidate()
+    net.touch_structure()
+    return net, D.full_cpt(net, b)
+
+
+def test_a_quantity_in_two_ranges_takes_the_value_of_its_equation():
+    from dwm.core import analysis as A
+    from dwm.core import definitions as D
+    net, t = two("2 + 6*a")                                 # a: 8, in 5 to 12; not a: 2, in 0 to 5
+    assert t.tolist() == [[0, 1], [1, 0]]
+    assert net.engine().infer({}, targets={"b"})["b"].tolist() == pytest.approx([0.75, 0.25])
+    assert A.response(net, "b", "a")["expected"].tolist() == [8, 2]
+    assert D.expression_number(net, net.nodes["b"], {"a": 1}) == 8
+    assert two("20*a - 3")[1].tolist() == [[0, 1], [1, 0]]                 # beyond the ends: the nearest range
+
+
+def test_what_says_it_is_a_chance_stays_a_chance():
+    for f, yes, no in (("logistic(-1 + 2*a)", 0.7310585786300049, 0.2689414213699951), ("clip(0.2 + 0.3*a)", 0.5, 0.2),
+                       ("iff(a, logistic(0), clip(0.1))", 0.5, 0.1), ("noisy_or(0.6*a)", 0.6, 0.0)):
+        assert np.allclose(two(f)[1][:, 0], [yes, no], atol=1e-12), f
+    assert np.allclose(two("0.2 + 0.3*a", ranges=False)[1][:, 0], [0.5, 0.2])                 # yes/no: as before
+    assert np.allclose(two("7*a", ranges=False)[1][:, 0], [1, 0])
+    assert np.allclose(two("[0.3, 0.7]")[1], [[0.3, 0.7]] * 2)

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.1 (22 December 2026)
+
+- A quantity cut into just two ranges, with an equation: the equation's number is now the quantity itself and falls in one
+  of the ranges, as it always did with three ranges or more. It used to be read as a chance and held between 0 and 1.
+  logistic(...), noisy_or(...), clip(x) and other formulas that say they are a chance still are one, and yes/no nodes are
+  as they were.
+- Graph: no guide line left behind after a point is dragged.
+
 ## 1.5.0 (22 December 2026)
 
 One number, one paper

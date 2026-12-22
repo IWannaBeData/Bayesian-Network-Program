@@ -864,6 +864,40 @@ def _no_crumbs(n: Node, row: np.ndarray) -> np.ndarray:
     return np.where(tiny, 0.0, row) if tiny.any() and _only_adds(n.expression) else row
 
 
+_CHANCES = {"logistic", "noisy_or", "noisy_and", "odds_ratio", "relative_risk"}
+_chance_cache: dict[str, bool] = {}
+
+
+def _says_chance(text: str) -> bool:
+    """Does this formula say outright that it gives a chance: logistic(...), noisy_or(...), clip(x), or a choice between
+    such things?"""
+    if text not in _chance_cache:
+        def look(t):
+            if isinstance(t, ast.IfExp):
+                return look(t.body) and look(t.orelse)
+            if not isinstance(t, ast.Call):
+                return False
+            f = getattr(t.func, "id", "")
+            if f == "iff" and len(t.args) == 3:
+                return look(t.args[1]) and look(t.args[2])
+            return f in _CHANCES or f == "clip" and len(t.args) == 1 and not t.keywords
+        try:
+            got = look(ast.parse((text or "").strip().replace("\n", " "), mode="eval").body)
+        except SyntaxError:
+            return False
+        if len(_chance_cache) > 5000:
+            _chance_cache.clear()
+        _chance_cache[text] = got
+    return _chance_cache[text]
+
+
+def two_ranges(n: Node) -> bool:
+    """A quantity cut into just two ranges (0 to 5, 5 to 12) with an equation for the quantity itself. A plain number is
+    then a value that falls in one of the ranges, not the chance of the first state, as it is for yes/no."""
+    return (n.n == 2 and n.def_type == DEF_EXPR and all(s.lo is not None and s.hi is not None for s in n.states)
+            and not _says_chance(n.expression))
+
+
 def _result_to_row(n: Node, r) -> np.ndarray:
     k = n.n
     if isinstance(r, StateVal):
@@ -896,7 +930,7 @@ def _result_to_row(n: Node, r) -> np.ndarray:
     v = _f(r)
     if math.isnan(v):
         raise ModelError(f"{n.id}: the formula gave no number")
-    if k == 2:
+    if k == 2 and not two_ranges(n):
         v = min(1.0, max(0.0, v))
         if v < CRUMB and _only_adds(n.expression):
             v = 0.0                             # 0.3 - 0.1 - 0.1 - 0.1 is 0, not 3e-17
@@ -949,7 +983,7 @@ def default_expression(net, n: Node) -> str:
     if n.n == 2 and n.parents:
         terms = ", ".join(f"0.5*{p}" for p in n.parents)
         return f"noisy_or({terms}, leak=0.01)"
-    if n.n == 2:
+    if n.n == 2 and not all(s.lo is not None and s.hi is not None for s in n.states):
         return "0.5"
     return "[" + ", ".join(f"{1 / n.n:.3g}" for _ in n.states) + "]"
 
@@ -1181,8 +1215,8 @@ def expression_value(net, n: Node, states: dict, numbers: dict) -> float | None:
     """The number an equation gives for a node that measures something, before it is sorted into the node's ranges; for
     normal(mean, sd), the mean. states: {parent id: state index} for every parent; numbers: {parent id: number} takes
     the place of the middle of that state's range. None when the equation gives chances or a state, not a number."""
-    if n.def_type != DEF_EXPR or n.n <= 2 or not n.measured():
-        return None                             # (with two states a number is the chance of the first one)
+    if n.def_type != DEF_EXPR or n.n <= 2 and not two_ranges(n) or not n.measured():
+        return None                             # (for yes/no a number is the chance of the first one)
     code, _names = compile_expression(n.expression)
     env = dict(FUNCTIONS)
     env["normal"] = lambda mean, sd: _Mean(_f(mean))
@@ -1202,7 +1236,7 @@ def expression_value(net, n: Node, states: dict, numbers: dict) -> float | None:
 def expression_number(net, n: Node, values: dict) -> float | None:
     """The number an equation gives for a node that measures something (8.96 %), before it is put into one of the node's
     ranges. values: {parent id: number} for every parent. None when the equation gives chances, not one number."""
-    if n.def_type != DEF_EXPR or n.n <= 2 or not n.measured():
+    if n.def_type != DEF_EXPR or n.n <= 2 and not two_ranges(n) or not n.measured():
         return None
     code, _names = compile_expression(n.expression)
     env = dict(FUNCTIONS)

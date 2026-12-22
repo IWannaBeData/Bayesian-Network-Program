@@ -611,7 +611,7 @@ class GraphWindow(QDialog):
         c, net = self.chart, self.doc.net
         c.curve, c.dots, c.here, self.why = None, [], None, ""
         held = []
-        c.chance = n.n == 2
+        c.chance = n.n == 2 and not D.two_ranges(n)
         self.plottable = n.n == 2 or n.state_values() is not None
         first = n.states[0].label or n.states[0].name
         unit = f" ({n.unit})" if n.unit else ""
