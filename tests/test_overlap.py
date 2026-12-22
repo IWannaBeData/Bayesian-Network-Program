@@ -252,10 +252,9 @@ def test_same_answer_as_the_checked_method():
     assert by_hand(net, "B", {}) == pytest.approx(q[1]) and by_hand(net, "B", {"A": 0}) == pytest.approx(both / q[0])
     share = by_hand(net, "C", {})
     n = net.nodes["C"]
-    P.set_share(net, "C", sh)
     O.subtract(net, "A", "C", "keep")
     O.subtract(net, "B", "C", "keep")
-    assert share != pytest.approx(sh) and by_hand(net, "C", {}) == pytest.approx(sh, rel=1e-9)
+    assert share == pytest.approx(sh, rel=1e-9) and by_hand(net, "C", {}) == pytest.approx(sh, rel=1e-9)
     assert [P.effect_of(net, x, "C")[0]["v"] for x in "AB"] == pytest.approx(list(np.exp(b[1:])), rel=1e-6)
     assert n.effects["baseline"][0] == pytest.approx(1 / (1 + math.exp(-b[0])), rel=1e-6)
 
@@ -465,3 +464,128 @@ def test_everything_is_kept_in_files(tmp_path, ending):
     t = back.arcs["Obesity", "Stroke"].sources[0]
     assert (t.mediated, t.not_mediated, t.methods) == (s.mediated, s.not_mediated, s.methods)
     assert by_hand(back, "Stroke", {"Obesity": 0}) == pytest.approx(by_hand(net, "Stroke", {"Obesity": 0}), rel=1e-12)
+
+
+# ------------------------------------------------------------------ very large networks, and numbers solved along the way
+
+def test_a_node_with_very_many_arrows(tmp_path):
+    from dwm.io import excel, native
+    net = web({f"P{i}": 0.1 for i in range(50)} | {"C": 0.01}, [])
+    net.nodes["C"].sources.append(Source(citation="x", measure="Prevalence", value="1%", used=True))
+    with pytest.raises(ModelError, match="table would need"):           # a table has no room; nothing is half done
+        for i in range(50):
+            net.add_arc(f"P{i}", "C")
+    k = len(net.nodes["C"].parents)
+    assert 15 < k < 30 and sum(a.child == "C" for a in net.arcs.values()) == k
+    for i in range(k):
+        net.remove_arc(f"P{i}", "C")
+    net.set_def_type("C", "noisy")
+    for i in range(50):
+        net.add_arc(f"P{i}", "C")
+        net.nodes["C"].noisy["strengths"][f"P{i}"] = {"yes": [0.05, 0.95]}
+    assert net.nodes["C"].table is None
+    again = Network.from_dict(json.loads(json.dumps(net.to_dict(), default=str)))
+    native.save(again, str(tmp_path / "a.dwm"))
+    again = native.load(str(tmp_path / "a.dwm"))
+    want = 1 - (1 - net.nodes["C"].noisy["leak"][0]) * (1 - 0.1 * 0.05) ** 50
+    assert len(again.nodes["C"].parents) == 50 and float(again.engine().infer()["C"][0]) == pytest.approx(want)
+    with pytest.raises(ModelError, match="table would need"):
+        again.set_def_type("C", "table")
+    assert again.nodes["C"].def_type == "noisy"
+    excel.save(again, str(tmp_path / "a.xlsx"))
+    book = excel.load(str(tmp_path / "a.xlsx"))
+    book = book[0] if isinstance(book, tuple) else book
+    assert len(book.nodes["C"].parents) == 50 and float(book.engine().infer()["C"][0]) == pytest.approx(want)
+    again.set_def_type("C", "effects")
+    assert Network.from_dict(again.to_dict()).nodes["C"].def_type == "effects"
+    again.add_state("P3", "maybe")
+    again.remove_state("P3", 1)
+    again.remove_arc("P4", "C")
+    O.check(again)
+
+
+def test_the_check_on_a_network_too_large_for_exact_answers():
+    import random
+    import time
+    rnd = random.Random(1)
+    net = web({f"n{i}": 0.1 for i in range(120)}, [])
+    for i in range(1, 120):
+        for j in rnd.sample(range(max(0, i - 60), i), min(i, 8)):
+            net.add_arc(f"n{j}", f"n{i}")
+            K.set_ratio(net, f"n{j}", f"n{i}", {"yes": (1.2, None, None)}, "odds")
+            net.arcs[f"n{j}", f"n{i}"].sources.append(Source(citation="x", measure="OR", value="1.2", adjustment="none", used=True))
+    net.settings["memory_limit_gb"] = 0.001
+    t = time.monotonic()
+    found = O.check(net)
+    assert time.monotonic() - t < 40 and any(f.status == O.NO and "too large" in f.cannot for f in found)
+
+
+def test_reading_many_arrows_at_once_gives_the_same_numbers():
+    rng = np.random.default_rng(4)
+    for k in range(12):
+        e = lambda: float(np.exp(rng.uniform(-0.8, 1.6)))
+        net = web({"Z": 0.3, "A": 0.2, "B": 0.15, "M": 0.1, "C": 0.05},
+                  [("Z", "A", e(), "none"), ("Z", "B", e(), "none"), ("A", "M", e(), "none"), ("B", "M", e(), "none"), ("M", "C", e(), "none"),
+                   ("A", "C", e(), ("none", "Z")[k % 2]), ("B", "C", e(), "none"), ("Z", "C", e(), "none")], ("odds", "risk")[k % 3 == 0])
+        m = O._Map(net)
+        for f in O.check(net):
+            if f.kind == "arrow" and f.network:
+                held = O._held(net, m, f.parent, f.child)
+                assert f.network == pytest.approx(O.network_ratios(net, f.parent, f.child, held)["yes"], rel=1e-9)
+
+
+@pytest.mark.parametrize("paper", [False, True])
+def test_together_keeps_how_common_the_result_is(paper):
+    net = web({"A": 0.4, "B": 0.4, "C": 0.05, "D": 0.1}, [("A", "C", 5, "none"), ("B", "C", 5, "none"), ("C", "D", 3, "none")])
+    if paper:
+        net.nodes["C"].sources.append(Source(citation="x", measure="Prevalence", value="10.5%", used=True))
+    P.set_share(net, "C", 0.105)
+    d = by_hand(net, "D", {})
+    net.add_maybe("A", "B")
+    O.together(net, "A", "B", 0.8)
+    assert by_hand(net, "C", {}) == pytest.approx(0.105, rel=1e-9) and by_hand(net, "D", {}) == pytest.approx(d, rel=1e-9)
+    for x in "AB":
+        O.subtract(net, x, "C", "keep")
+    assert by_hand(net, "C", {}) == pytest.approx(0.105, rel=1e-9)
+
+
+def test_together_gives_the_other_arrows_their_papers_number_again():
+    def odds(net, x, c):
+        a, b = by_hand(net, c, {x: 0}), by_hand(net, c, {x: 1})
+        return a / (1 - a) / (b / (1 - b))
+    for said, solved in (("none", True), ("A", False), ("", False)):
+        net = web({"Y": 0.4, "Z": 0.3, "A": 0.2, "B": 0.1}, [("Y", "A", 2, "none"), ("Z", "B", 4.48, said)])
+        qb = by_hand(net, "B", {})
+        text = O.together(net, "A", "B", 0.4)
+        assert by_hand(net, "B", {"A": 0}) == pytest.approx(0.4) and by_hand(net, "B", {}) == pytest.approx(qb)
+        if solved:
+            assert odds(net, "Z", "B") == pytest.approx(4.48, rel=1e-9) and get(net, "Z", "B").status == O.YES
+        else:
+            assert P.effect_of(net, "Z", "B")[0]["v"] == pytest.approx(4.48)
+        assert ("does not say" in text) == (said == "")
+
+
+def test_an_arrow_solved_along_the_way_never_turns_round_in_silence():
+    """Two arrows with ways in both directions: whichever ends up the other way than its paper is named."""
+    rng = np.random.default_rng(5)
+    stopped = kept = 0
+    for _ in range(60):
+        e = lambda lo, hi: float(np.exp(rng.uniform(lo, hi) * rng.choice([-1, 1])))
+        net = web({"A": 0.3, "B": 0.2, "M": 0.1, "C": 0.05},
+                  [("A", "M", e(0.8, 2.5), "none"), ("A", "B", e(0.8, 2.5), "none"), ("M", "C", e(0.3, 1.5), "A, B"), ("B", "M", e(0, 1.8), "none"),
+                   ("A", "C", e(0.1, 1), "none"), ("B", "C", e(0.3, 2), "none")])
+        papers = {x: P.effect_of(net, x, "C")[0]["v"] for x in "AB"}
+        for x in "BA":
+            try:
+                O.subtract(net, x, "C")
+            except O.Crosses as err:
+                stopped += 1
+                assert err.parent in papers
+                O.subtract(net, x, "C", "drop")
+            except ModelError:
+                continue
+            for y in "AB":
+                v = P.effect_of(net, y, "C")[0]["v"]
+                assert math.log(v) * math.log(papers[y]) > -1e-6
+            kept += 1
+    assert stopped > 3 and kept > 20

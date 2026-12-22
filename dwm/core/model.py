@@ -623,7 +623,7 @@ class Arc(Info):
                 with_number = ranked(with_number, net)
             first = with_number[0]
         text = first.short().split(" (")[0]
-        used = self.overlap.get("used") if first.used else None
+        used = self.overlap.get("used") if first.used and "share" not in self.overlap else None
         if used and len(used) == 1 and net is not None and self.parent in net.nodes:     # what is left after a double count was taken out
             from .overlap import in_force, left_for
             if in_force(net, self.parent, self.child):
@@ -1031,6 +1031,7 @@ class Network(Info):
         if used:
             if self.would_cycle(parent, child):
                 raise ModelError("That arrow would create a loop. Add it as a reference-only arrow instead.")
+            self._room_for(c, p)
         a = Arc(parent, child, used)
         self.arcs[(parent, child)] = a
         if used:
@@ -1069,6 +1070,7 @@ class Network(Info):
         if used:
             if self.would_cycle(parent, child):
                 raise ModelError("Using this arrow in the calculation would create a loop")
+            self._room_for(c, self.nodes[parent])
             a.used, a.maybe, a.found = True, False, ""
             self._attach_parent(c, self.nodes[parent])
         else:
@@ -1076,12 +1078,21 @@ class Network(Info):
             self._detach_parent(c, parent)
         self.touch_structure()
 
+    def _room_for(self, c: Node, p: Node):
+        """Before an arrow p -> c is made: a table that would be too large is refused while nothing has changed yet."""
+        if c.kind != DECISION and (c.kind != CHANCE or c.def_type == DEF_TABLE) and p.id not in c.parents and not self._loading:
+            self._check_table_size(c, math.prod(self.parent_cards(c)) * p.n * (c.n if c.kind == CHANCE else 1))
+
     def _attach_parent(self, c: Node, p: Node):
         if p.id in c.parents:
             return
         c.parents.append(p.id)
         if c.kind == DECISION:
             return
+        if c.kind == CHANCE and c.def_type != DEF_TABLE:
+            c.table = c.table_lo = c.table_hi = None        # left over from an earlier definition
+        elif self._loading and c.kind == CHANCE and self._too_large(math.prod(self.parent_cards(c)) * c.n):
+            c.table = c.table_lo = c.table_hi = None
         if c.table is not None:
             axis = len(c.parents) - 1
             self._move_cell_sources(c, lambda a: np.repeat(np.expand_dims(a, axis), p.n, axis=axis))
@@ -1188,13 +1199,45 @@ class Network(Info):
     def _reset_table(self, n: Node):
         cards = self.parent_cards(n)
         if n.kind == CHANCE:
-            n.table = np.full(cards + (n.n,), 1.0 / max(1, n.n))
+            # only a typed table needs every combination: with 40 causes there are more than any computer can hold
+            n.table = None
+            if n.def_type == DEF_TABLE and not (self._loading and self._too_large(math.prod(cards) * n.n)):
+                self._check_table_size(n, math.prod(cards) * n.n)
+                n.table = np.full(cards + (n.n,), 1.0 / max(1, n.n))
         elif n.kind == UTILITY:
             n.table = np.zeros(cards)
         else:
             n.table = None
         n.table_lo = n.table_hi = None
         n.invalidate()
+
+    _loading = False        # while a file is read, how a node is defined is only known after its arrows
+
+    @staticmethod
+    def _too_large(size: int) -> bool:
+        from .definitions import MAX_FULL_CPT
+        return size > MAX_FULL_CPT
+
+    def settle_tables(self) -> list[str]:
+        """After a file was read: a node with so many arrows that a table cannot hold them, and no other definition,
+        works with ratios (none given yet). -> the names of those nodes"""
+        from . import definitions as D
+        self._loading = False
+        out = []
+        for n in self.nodes.values():
+            if n.kind == CHANCE and n.def_type == DEF_TABLE and n.table is None:
+                if self._too_large(math.prod(self.parent_cards(n)) * n.n):
+                    n.def_type, n.effects, n.basis = DEF_EFFECTS, D.default_effects(self, n), "not known"
+                    out.append(n.name)
+                    n.invalidate()
+                else:
+                    self._reset_table(n)
+        return out
+
+    def _check_table_size(self, n: Node, size: int):
+        if self._too_large(size):
+            raise ModelError(f"{n.name} is defined by a table, and with this many arrows into it the table would need {size:,} "
+                             "numbers. Choose ratios or a chance for each cause as its definition first.")
 
     def set_table(self, id: str, values, normalize: bool = False):
         n = self.nodes[id]
@@ -1787,7 +1830,12 @@ class Network(Info):
             current = None            # the old definition was broken or too large: start fresh
         if def_type == DEF_TABLE:
             if current is None:
-                self._reset_table(n)
+                was, n.def_type = n.def_type, DEF_TABLE
+                try:
+                    self._reset_table(n)
+                except ModelError:
+                    n.def_type = was
+                    raise
             else:
                 n.table = current
             n.table_lo = n.table_hi = None
@@ -1799,6 +1847,8 @@ class Network(Info):
             if not n.expression:
                 n.expression = D.default_expression(self, n)
         n.def_type = def_type
+        if def_type != DEF_TABLE:
+            n.table = n.table_lo = n.table_hi = None
         n.invalidate()
         self.touch_structure()
 
@@ -1982,9 +2032,9 @@ class Network(Info):
             n.parents = [p for p in n.parents if p in net.nodes]
             cards = net.parent_cards(n)
             shape = cards + ((n.n,) if n.kind == CHANCE else ())
-            if n.kind == DECISION:
-                n.table = None
-            elif n.table is None or n.table.size != int(np.prod(shape)):
+            if n.kind == DECISION or (n.kind == CHANCE and n.def_type != DEF_TABLE):
+                n.table = n.table_lo = n.table_hi = None
+            elif n.table is None or n.table.size != math.prod(shape):
                 net._reset_table(n)
             else:
                 n.table = n.table.reshape(shape)

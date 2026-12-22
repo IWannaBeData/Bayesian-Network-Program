@@ -93,6 +93,8 @@ def is_number(s: str) -> bool:
 
 def finish_import(net: Network, warnings: list[str]):
     """Common clean-up after reading a foreign file."""
+    for name in net.settle_tables():
+        warnings.append(f"{name}: a table cannot hold this many arrows, so it is defined by ratios now, without numbers.")
     for n in net.nodes.values():
         if n.kind == CHANCE and n.table is not None:
             s = n.table.sum(axis=-1)

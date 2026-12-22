@@ -899,6 +899,7 @@ def load(path: str) -> Network:
                          "Nodes (with a Node column) or Connections (with From and To columns). "
                          "File > Excel example workbook shows the layout.")
     net = Network(os.path.splitext(os.path.basename(path))[0])
+    net._loading = True
     later_pending: dict[str, str] = {}      # node id -> name of the node it is the next-step copy of
     by_name: dict[str, str] = {}
     exact_name: dict[str, str] = {}
@@ -1068,7 +1069,7 @@ def load(path: str) -> Network:
             arc = net.arcs.get((p.id, c.id))
             first = arc is None
             if first:
-                arc = _add_arc(net, p, c, used, rep, asked=_yes(t.get(row, "used")) is True)
+                arc = _add_arc(net, p, c, used, rep, asked=_yes(t.get(row, "used")) is True, defined=defined.get(c.id, ""))
                 if arc is None:
                     continue
                 rep.add("connections")
@@ -1211,7 +1212,11 @@ def load(path: str) -> Network:
             n.def_type = DEF_EFFECTS
         elif want == DEF_EXPR:
             n.def_type = DEF_EXPR
+        if want != DEF_TABLE:
+            n.table = n.table_lo = n.table_hi = None
         n.invalidate()
+    for name in net.settle_tables():
+        rep.note(f"{name} has more arrows than a table can hold, so it is defined by ratios. No numbers are given for them yet.", "too-many-arrows")
     for nid, seen in kinds_seen.items():
         if {"or", "rr"} <= seen and net.nodes[nid].def_type == DEF_EFFECTS:
             rep.note(f"{net.nodes[nid].name} has both odds ratios and relative risks. One node works with one kind, so all of "
@@ -1346,8 +1351,8 @@ def load(path: str) -> Network:
                 n.def_type = DEF_TABLE
                 n.basis = G.NOT_KNOWN
                 n.missing = "; ".join(x for x in (n.missing, "Its equation could not be used, see the notes") if x)
-                n.table_lo = n.table_hi = None
-                net._reset_table(n)
+                n.table = n.table_lo = n.table_hi = None
+                net.settle_tables()
                 n.invalidate()
                 rep.note(f"{n.name}: its equation could not be used ({msgs[0]}). Its numbers are not known for now and "
                          "the equation text is in its notes.", "bad-equation")
@@ -1405,8 +1410,10 @@ MAX_CELLS = 1 << 22          # the largest table a workbook may ask for in so ma
 SOFT_CELLS = 1 << 12         # and the largest one made without being asked (no "Used in calculation" column)
 
 
-def _add_arc(net: Network, p, c, used: bool, rep: Report, asked: bool = False):
-    if used and c.kind != DECISION:
+def _add_arc(net: Network, p, c, used: bool, rep: Report, asked: bool = False, defined: str = ""):
+    """`defined`: how the workbook says c is defined. Only a table has to have room for every combination."""
+    no_table = c.kind == CHANCE and (defined not in ("", DEF_TABLE) or asked and not defined)
+    if used and c.kind != DECISION and not no_table:
         cells = c.n * p.n
         for pid in c.parents:
             cells *= net.nodes[pid].n

@@ -881,7 +881,8 @@ TOPICS = [
      "network gives the study's number once. A number that was already adjusted is never corrected again. For a dotted line, first say "
      "<b>how often the two go together</b>.</p>"
      "<p>The check also finds nodes whose relative risks together pass 100%. <b>Give every cause its own chance</b> makes each cause "
-     "work by itself: alone it gives the same as before, together they stay below 100%.</p>"
+     "work by itself: alone it gives the same as before, together they stay below 100%. With several causes the answer then depends a "
+     "little on which state each one is compared with, which multiplying does not.</p>"
      + ex("Made-up numbers. A study finds that heavy traffic multiplies the odds of a late delivery by 3. Traffic also multiplies the odds of a "
           "breakdown by 4, and a breakdown the odds of a late delivery by 4. Read off the whole network, traffic then does more than the study "
           "found: 4.1. With the double count taken out, 2.2 is left for the arrow, and the network gives 3 again.")

@@ -99,16 +99,16 @@ def merge_network(net: Network, other: Network) -> dict:
             if p not in net.nodes:
                 net._detach_parent(n, p)
         fits = True
-        if n.kind != DECISION and n.table is not None:
+        if n.kind != DECISION:
             cards = net.parent_cards(n)
             shape = cards + ((n.n,) if n.kind == CHANCE else ())
-            fits = tuple(n.table.shape) == tuple(shape)
+            fits = n.table is None or tuple(n.table.shape) == tuple(shape)
             for p in n.parents:                 # the same parent may have its states in another order here
                 if fits and p in rep["matched"] and p in other.nodes:
                     fits = net.fit_parent_states(n, p, other.nodes[p].state_names)
         if not fits:
-            net._reset_table(n)
             n.def_type, n.noisy, n.effects, n.expression, n.param_sources = DEF_TABLE, None, None, "", {}
+            net._reset_table(n)
             rep["reset"].append(nid)
         for p in n.parents:
             theirs = other.arcs.get((p, nid))

@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import math
 import re
+import time
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -21,6 +22,7 @@ from . import gaps as G
 from . import linknumbers as K
 from . import medical as MD
 from . import onepaper as P
+from .engine import TOO_LARGE
 from .model import CHANCE, DEF_EFFECTS, DEF_EXPR, DEF_TABLE, Arc, ModelError, Network, Source, unique_id
 
 YES, NO, UNSURE = "accounted for", "not accounted for", "can't tell"
@@ -208,7 +210,8 @@ class _Map:
                 both = self.up.get(x, set()) & self.up.get(y, set())
                 if both:
                     way = {(y, c)}
-                    for z in both:
+                    near = both if len(both) <= 12 else sorted(both, key=lambda z: (-len(self.up.get(z, ())), z))[:12]
+                    for z in near:              # (only for drawing: the nearest ones are enough)
                         way |= set(_way(self.came[z], z, x)) | set(_way(self.came[z], z, y))
                     out.append(Tie(y, SHARED, way=sorted(way)))
                 elif frozenset((x, y)) in self.maybe:
@@ -293,8 +296,8 @@ def _held(net: Network, m: _Map, x: str, c: str) -> dict:
     """What the paper on x -> c held still, as findings: the number it gives is about people who are alike in these."""
     s = study_of(net, (x, c))
     out = {}
-    if s is None:
-        return out
+    if s is None or not (s.mediated.strip() or s.population.strip()) and (not s.adjustment.strip() or _NOTHING.search(" ".join(s.adjustment.split()))):
+        return out                      # (it held nothing still, or does not say so)
     for y in m.up.get(c, ()):
         n = net.nodes[y]
         if y == x or n.kind != CHANCE or covers(s, n)[0] != YES:
@@ -306,9 +309,7 @@ def _held(net: Network, m: _Map, x: str, c: str) -> dict:
 
 def _chance(net: Network, c: str, ev: dict) -> float:
     """The chance of the first state of c. ModelError when it cannot be worked out exactly."""
-    res = net.engine().infer(ev, targets={c}, scope="targets")
-    if res.method != "exact" and c not in res.exact_ids:
-        raise ModelError("The network is too large to work this out exactly.")
+    res = net.engine().infer(ev, targets={c}, scope="exact")
     v = float(res[c][0])
     if v != v:
         missing = [n for n in G.sources_of(net, G.assumed(net, ev))[0] if c in G.reach(net, [n], {**ev, **G.assumed(net, ev)})]
@@ -336,6 +337,62 @@ def network_ratios(net: Network, x: str, c: str, held: dict | None = None) -> di
     return {st: _ratio(_chance(net, c, {**ev, x: {"kind": "hard", "state": st}}), p0, scale) for st in _factors(net, x, c)}
 
 
+class _Reader:
+    """The ratios of many arrows, for `check`. One calculation gives the ratios of all arrows into a node (and of every node,
+    when the whole network can be calculated at once), as long as their papers held the same things still."""
+
+    def __init__(self, net: Network, seconds: float = 8.0):
+        self.net, self.done = net, {}
+        self.until = time.monotonic() + seconds
+
+    def _run(self, c: str, held: dict):
+        key = tuple(sorted((y, e["state"]) for y, e in held.items()))
+        for k in ((None, key), (c, key)):
+            if k in self.done:
+                if self.done[k] is not None:
+                    return self.done[k]
+                continue
+            if time.monotonic() > self.until:
+                raise _NoTime(_LATER)
+            ids = {i for i, n in self.net.nodes.items() if n.kind == CHANCE} if k[0] is None else {c}
+            res, e = None, self.net.engine()
+            tree = e.compiled() if k[0] is None else e.compiled_for(ids | set(held))
+            if tree is None and k[0] is not None:
+                raise ModelError(TOO_LARGE)
+            if k[0] is not None and tree.total_table > 3e7:         # minutes for all arrows, so only for one that is asked for
+                raise _NoTime(_LATER)
+            if tree is not None and (k[0] is not None or tree.total_table <= 4e6):
+                res = e.infer(held, targets=ids, scope="exact")
+            self.done[k] = res
+            if res is not None:
+                return res
+
+    def ratios(self, x: str, c: str, held: dict) -> dict[str, float]:
+        net = self.net
+        res = self._run(c, held)
+        n, p = net.nodes[c], net.nodes[x]
+        joint = None if x in G.assumed(net, held) or np.isnan(res[c]).any() else res.family(c)
+        if joint is not None:
+            i = n.parents.index(x)
+            both = joint.sum(axis=tuple(k for k in range(joint.ndim - 1) if k != i))        # x by c
+            at = [p.state_index(st) for st in _factors(net, x, c)]
+            ref = D.effects_ref_index(net, n, x)
+            if both[[*at, ref]].sum(axis=1).min() > 1e-200:
+                share = both[:, 0] / np.where(both.sum(axis=1) > 0, both.sum(axis=1), 1.0)
+                scale = n.effects.get("scale", "odds")
+                return {st: _ratio(float(share[j]), float(share[ref]), scale) for st, j in zip(_factors(net, x, c), at)}
+        if time.monotonic() > self.until:
+            raise _NoTime(_LATER)
+        return network_ratios(net, x, c, held)
+
+
+class _NoTime(ModelError):
+    pass
+
+
+_LATER = "The network is so large that this number was not worked out."
+
+
 def _fits(net: Network, c: str) -> str:
     """Why the double count cannot be taken out of the arrows into c; "" when it can."""
     n = net.nodes[c]
@@ -359,8 +416,9 @@ def _highest(net: Network, c: str) -> tuple[float, float]:
 def check(net: Network) -> list[Finding]:
     """Everything that may be counted twice, what is not accounted for first. Changes nothing."""
     m = _Map(net)
+    read = _Reader(net)
     out = []
-    for (x, c), a in net.arcs.items():
+    for (x, c), a in sorted(net.arcs.items(), key=lambda kv: kv[0][1]):     # (child by child: they share a calculation)
         if not a.used or c not in net.nodes or x not in m.causes.get(c, ()):
             continue
         n = net.nodes[c]
@@ -370,9 +428,11 @@ def check(net: Network) -> list[Finding]:
             out.append(Finding(c, x, "groups", status=YES, why="the number is for both together, so nothing is counted twice"))
         ties = m.ties(x, c)
         if ties:
-            out.append(_look(net, m, x, c, ties))
+            out.append(_look(net, m, x, c, ties, read))
         elif a.overlap.get("paper") and not _record(net, x, c):
             out.append(Finding(c, x, status=UNSURE, why=_CHANGED))
+        elif a.overlap.get("paper") and "share" not in a.overlap:
+            out.append(_look(net, m, x, c, [], read))
     for n in net.nodes.values():
         if n.kind != CHANCE or n.n != 2 or n.def_type != DEF_EFFECTS or not n.effects or n.effects.get("scale") != "risk" or G.NOT_KNOWN == n.basis:
             continue
@@ -399,7 +459,8 @@ def check(net: Network) -> list[Finding]:
 _CHANGED = "a double count was taken out here, and the number was changed afterwards"
 
 
-def _look(net: Network, m: _Map, x: str, c: str, ties: list[Tie]) -> Finding:
+def _look(net: Network, m: _Map, x: str, c: str, ties: list[Tie], read: "_Reader | None" = None) -> Finding:
+    ratios = read.ratios if read is not None else lambda *a: network_ratios(net, *a)
     f = Finding(c, x, ties=ties)
     _judge(net, m, x, c, ties)
     n, a = net.nodes[c], net.arcs[(x, c)]
@@ -423,8 +484,10 @@ def _look(net: Network, m: _Map, x: str, c: str, ties: list[Tie]) -> Finding:
                 by_hand = True                      # the arrow holds another number than its paper
         if real and level is not None:
             try:
-                got = network_ratios(net, x, c, _held(net, m, x, c))
+                got = ratios(x, c, _held(net, m, x, c))
                 f.network = turn(got[level]) if got[level] == got[level] else None
+            except _NoTime:             # taking it out works the number out for this arrow alone
+                pass
             except ModelError as e:
                 f.cannot = str(e)
         if by_hand:
@@ -432,7 +495,19 @@ def _look(net: Network, m: _Map, x: str, c: str, ties: list[Tie]) -> Finding:
                 f.paper = said                      # somebody corrected it already: the network gives the paper's number
             else:
                 f.cannot = f"The arrow holds {f.paper:.3g} and its paper says {said:.3g}. Select the paper again first."
-    f.taken_out = bool(rec)
+    f.taken_out = bool(rec) and "share" not in rec
+    if not ties:
+        f.status, f.why = YES, "its number was worked out again together with the other arrows, so that the network gives the paper's own"
+        try:
+            got = ratios(x, c, _held(net, m, x, c))
+            f.network = turn(got[level]) if got[level] == got[level] else None
+        except _NoTime:
+            pass
+        except ModelError as e:
+            f.cannot = str(e)
+        if f.network and f.paper and abs(math.log(f.network / f.paper)) >= CLOSE:
+            f.status, f.why = UNSURE, "its number was worked out again once, but the network changed since and no longer gives the paper's own"
+        return f
     loose = [t for t in real if t.status != YES]
     if loose and f.paper and f.network and f.paper > 0 and abs(math.log(f.network / f.paper)) < CLOSE:
         for t in loose:
@@ -451,6 +526,16 @@ def _look(net: Network, m: _Map, x: str, c: str, ties: list[Tie]) -> Finding:
         else:
             f.cannot = "How often the two go together is not in the network yet."
     return f
+
+
+def _one(net: Network, x: str, c: str) -> Finding | None:
+    """What `check` says about one arrow."""
+    m = _Map(net)
+    a = net.arcs.get((x, c))
+    if a is None or not a.used or x not in m.causes.get(c, ()) or _certain(net, net.nodes[c]):
+        return None
+    ties = m.ties(x, c)
+    return _look(net, m, x, c, ties) if ties else None
 
 
 def summary(found: list[Finding]) -> str:
@@ -481,18 +566,18 @@ def explain(net: Network, f: Finding) -> str:
     if not parts:
         parts.append(f"{f.why[0].upper() + f.why[1:]}.")
     if f.paper is not None and f.network is not None:
-        parts.append(f"The paper's {f.word} is {f.paper:.3g}; the whole network gives {f.network:.3g}.")
+        parts.append(f"The {'given' if 'share' in net.arcs[f.key].overlap else 'paper' + chr(39) + 's'} {f.word} is {f.paper:.3g}; the whole network gives {f.network:.3g}.")
     return " ".join(parts)
 
 
 # ------------------------------------------------------------------ taking a double count out
 
 class Crosses(ModelError):
-    """What is left for the arrow itself points the other way than the paper: the other ways alone give more than the paper."""
+    """What is left for an arrow itself points the other way than its paper: the other ways alone give more than the paper."""
 
-    def __init__(self, text, left):
+    def __init__(self, text, left, parent=""):
         super().__init__(text)
-        self.left = left
+        self.left, self.parent = left, parent
 
 
 def _root(f, u0: list[float]) -> list[float]:
@@ -631,7 +716,34 @@ def _papers_now(net: Network, c: str) -> tuple[dict, list]:
     return papers, flat
 
 
-def _note(net: Network, c: str, papers: dict, flat):
+def _crossed(net: Network, c: str, papers: dict, flat=()) -> list[tuple[str, float]]:
+    """[(parent, the ratio that is left)] of the arrows that now point the other way than their paper, the farthest first.
+    An arrow for which somebody chose that before is not named again."""
+    out = []
+    for x, paper in papers.items():
+        if x in flat or net.arcs[(x, c)].overlap.get("crossed"):
+            continue
+        now = _factors(net, x, c)
+        for st, p in paper.items():
+            a, b = math.log(p["v"]), math.log(now[st])
+            if abs(a) > 1e-9 and a * b < 0 and abs(b) > 1e-6:
+                out.append((abs(b), x, now[st]))
+                break
+    return [(x, v) for _b, x, v in sorted(out, reverse=True)]
+
+
+def _left_text(net: Network, c: str, v: float) -> str:
+    return f"{(1 / v if K.outcome(net, c) == 1 and net.nodes[c].effects.get('scale', 'odds') == 'odds' else v):.3g}"
+
+
+def _no_crossing(net: Network, c: str, papers: dict, flat, what: str):
+    """Refuse when a number that was worked out along the way now points the other way than its paper."""
+    for x, v in _crossed(net, c, papers, flat):
+        raise ModelError(f"{what}, what is left for {net.nodes[x].name} → {net.nodes[c].name} itself would be {_left_text(net, c, v)}, the other "
+                         "way than its paper. The papers do not fit together. Nothing was changed.")
+
+
+def _note(net: Network, c: str, papers: dict, flat, crossed=()):
     n = net.nodes[c]
     for x, paper in papers.items():
         now = _factors(net, x, c)
@@ -640,8 +752,13 @@ def _note(net: Network, c: str, papers: dict, flat):
             if x not in flat and p.get("lo") and p.get("hi"):
                 _set(net, c, x, st, now[st], p["lo"] * k, p["hi"] * k)
         r = {"paper": paper, "used": now, "scale": n.effects.get("scale", "odds")}
+        was = net.arcs[(x, c)].overlap
         if x in flat:
             r["flat"] = True
+        elif x in crossed or was.get("crossed"):
+            r["crossed"] = True
+        if "share" in was:
+            r["share"] = was["share"]
         net.arcs[(x, c)].overlap = r
     net.touch_structure()
     n.invalidate()
@@ -649,13 +766,14 @@ def _note(net: Network, c: str, papers: dict, flat):
 
 def subtract(net: Network, parent: str, child: str, crossing: str = "stop") -> str:
     """Take out of the arrow what also goes other ways, so that the whole network gives the paper's number, once.
-    When less than nothing is left, `crossing` decides: "stop" raises Crosses, "drop" leaves the arrow without an effect of
-    its own, "keep" uses what comes out. Every arrow into the child corrected before is worked out again with it.
+    Every arrow into the child corrected before is worked out again with it. When less than nothing is left for one of
+    them, `crossing` decides: "stop" raises Crosses, "drop" leaves that arrow without an effect of its own, "keep" uses
+    what comes out.
     -> a sentence that says what happened. Nothing is changed when it fails."""
     why = _fits(net, child)
     if why:
         raise ModelError(why)
-    f = next((f for f in check(net) if f.key == (parent, child) and f.kind == "arrow"), None)
+    f = _one(net, parent, child)
     if f is None or f.fix != "subtract":
         raise ModelError((f.cannot or f"{f.why[0].upper() + f.why[1:]}.") if f else "Nothing is counted twice on this arrow.")
     n, name = net.nodes[child], net.nodes[parent].name
@@ -663,40 +781,42 @@ def subtract(net: Network, parent: str, child: str, crossing: str = "stop") -> s
     def work():
         papers, flat = _papers_now(net, child)
         share = _share_to_keep(net, child)
-        old = n.effects["factors"][parent]
         if parent not in papers:            # (corrected before, and something else changed since: still the paper's number)
-            papers[parent] = {st: {"v": v, **{k: float(np.atleast_1d(old[st][k])[0]) for k in ("lo", "hi")
-                                              if isinstance(old[st], dict) and old[st].get(k) is not None}}
-                              for st, v in _factors(net, parent, child).items()}
-        if crossing == "drop":
-            flat = [x for x in flat if x != parent] + [parent]
-        else:
-            flat = [x for x in flat if x != parent]
+            papers[parent] = _as_paper(net, parent, child)
+        flat = [x for x in flat if x != parent]
+        net.arcs[(parent, child)].overlap.pop("crossed", None)
         _solve(net, child, papers, share, flat)
-        now = _factors(net, parent, child)
-        if crossing == "stop":
-            for st, v in now.items():
-                a, b = math.log(papers[parent][st]["v"]), math.log(v)
-                if abs(a) > 1e-9 and a * b < 0 and abs(b) > 1e-6:
-                    names = ", ".join(net.nodes[t.node].name for t in f.ties if t.how != MAYBE)
-                    raise Crosses(f"The way through {names} alone already gives more than the paper's number for {name} → {n.name}. "
-                                  f"What is left for the arrow itself would be {(1 / v if K.outcome(net, child) == 1 else v):.3g}.", v)
-        _note(net, child, papers, flat)
-        return now
+        over = _crossed(net, child, papers, flat)
+        if over and crossing == "stop":
+            x, v = over[0]
+            also = f.ties if x == parent else _Map(net).ties(x, child)
+            names = ", ".join(net.nodes[t.node].name for t in also if t.how != MAYBE) or "the other nodes"
+            raise Crosses(f"The way through {names} alone already gives more than the paper's number for {net.nodes[x].name} → {n.name}. "
+                          f"What is left for the arrow itself would be {_left_text(net, child, v)}.", v, x)
+        while over and crossing == "drop":
+            flat = flat + [over[0][0]]
+            dropped.append(over[0][0])
+            _solve(net, child, papers, share, flat)
+            over = _crossed(net, child, papers, flat)
+        _note(net, child, papers, flat, [x for x, _v in over])
+        return _factors(net, parent, child)
+    dropped: list[str] = []
     now = _undoing(net, child, work)
-    if crossing == "drop":
-        return f"{name} → {n.name} has no effect of its own any more: all of it goes through the other nodes."
+    none = " and ".join(f"{net.nodes[x].name} → {n.name}" for x in dropped)
+    none = none and f"{none} {'has' if len(dropped) == 1 else 'have'} no effect of {'its' if len(dropped) == 1 else 'their'} own any more: all of it goes through the other nodes."
+    if parent in dropped:
+        return none
     turn = K.outcome(net, child) == 1 and f.word == "odds ratio"
     v = max(now.values(), key=lambda v: abs(math.log(v)))
     return (f"{name} → {n.name}: the paper's {f.word} is {f.paper:.3g}. {(1 / v if turn else v):.3g} is left for the arrow itself, and the whole "
-            "network gives the paper's number back.")
+            "network gives the paper's number back." + (" " + none if none else ""))
 
 
 def put_back(net: Network, parent: str, child: str) -> str:
     """The paper's own number on the arrow again."""
     a = net.arcs[(parent, child)]
     r = a.overlap
-    if not r.get("paper"):
+    if not r.get("paper") or "share" in r:
         raise ModelError("Nothing was taken out of this arrow.")
     n = net.nodes[child]
     why = _fits(net, child)
@@ -712,8 +832,10 @@ def put_back(net: Network, parent: str, child: str) -> str:
             if st in net.nodes[parent].state_names:
                 _set(net, child, parent, st, p["v"], p.get("lo"), p.get("hi"))
         net.touch_params(n)
-        _solve(net, child, papers, share, [x for x in flat if x != parent])
-        _note(net, child, papers, [x for x in flat if x != parent])
+        flat = [x for x in flat if x != parent]
+        _solve(net, child, papers, share, flat)
+        _no_crossing(net, child, papers, flat, "With the paper's number back")
+        _note(net, child, papers, flat)
     _undoing(net, child, work)
     return f"{net.nodes[parent].name} → {n.name} holds the paper's own number again."
 
@@ -809,6 +931,7 @@ def _groups(net, a, b, child, only_a, only_b, both, kind, source):
     if share is not None:
         papers, flat = _papers_now(net, child)
         _solve(net, child, papers, share, flat)
+        _no_crossing(net, child, papers, flat, "With these numbers")
         _note(net, child, papers, flat)
     net.touch_structure()
     n.invalidate()
@@ -821,6 +944,45 @@ def together(net: Network, a: str, b: str, share: float, source: Source | None =
     trial = net.copy()
     _together(trial, a, b, share, copy.deepcopy(source))
     return _together(net, a, b, share, source)
+
+
+def _as_paper(net: Network, x: str, c: str) -> dict:
+    """The numbers an arrow holds now, written the way a record keeps a paper's: {state: {"v", "lo", "hi"}}."""
+    old = net.nodes[c].effects["factors"][x]
+    return {st: {"v": v, **{k: float(np.atleast_1d(old[st][k])[0]) for k in ("lo", "hi") if isinstance(old[st], dict) and old[st].get(k) is not None}}
+            for st, v in _factors(net, x, c).items()}
+
+
+def _shares_below(net: Network, top: str) -> list[tuple[str, float, float | None]]:
+    """[(node, how common its first state is, the same when that is to be kept)] of everything below, from top to bottom."""
+    out = []
+    under = net.descendants({top})
+    for i in net.topological_order():
+        n = net.nodes[i]
+        if i == top or i not in under or n.kind != CHANCE or n.n != 2:
+            continue
+        try:
+            now = _chance(net, i, {})
+        except ModelError:
+            continue
+        out.append((i, now, None if _fits(net, i) else _share_to_keep(net, i)))
+    return out
+
+
+def _keep_shares(net: Network, below) -> list[tuple[str, float, float]]:
+    """After two causes were tied: what comes from both stays as common as it was, and corrected arrows give their paper's
+    number again. -> [(node, before, now)] of the nodes whose numbers do not allow it"""
+    out = []
+    for i, was, keep in below:
+        now = _chance(net, i, {})
+        papers, flat = _papers_now(net, i) if not _fits(net, i) else ({}, [])
+        if papers or keep is not None and abs(now - keep) > 1e-12:
+            _solve(net, i, papers, keep, flat)
+            _no_crossing(net, i, papers, flat, "With this share")
+            _note(net, i, papers, flat)
+        elif abs(now - was) > 0.0005 * was and not _certain(net, net.nodes[i]) and net.nodes[i].def_type in (DEF_TABLE, DEF_EXPR):
+            out.append((i, was, now))
+    return out
 
 
 def _together(net, a, b, share, source):
@@ -837,6 +999,7 @@ def _together(net, a, b, share, source):
         raise ModelError(f"That cannot be: {qa * 100:.3g}% have {na.name} and {qb * 100:.3g}% have {nb.name}, so of those with {na.name} "
                          f"between {max(0.0, (qa + qb - 1) / qa) * 100:.3g}% and {min(1.0, qb / qa) * 100:.3g}% can have {nb.name}.")
     first, second, p1, p0 = a, b, share, rest
+    left: list[str] = []
     line = net.arcs.get((a, b)) or net.arcs.get((b, a))
     if line is not None and line.used:
         raise ModelError(f"{na.name} and {nb.name} are already connected by an arrow with a number.")
@@ -848,6 +1011,7 @@ def _together(net, a, b, share, source):
     if net.would_cycle(first, second):
         raise ModelError("An arrow between them would close a circle.")
     n = net.nodes[second]
+    below = _shares_below(net, second)
     odds = p1 / (1 - p1) / (p0 / (1 - p0)) if 0 < p0 < 1 and 0 < p1 < 1 else math.nan
     if not simple[second] and (_fits(net, second) or odds != odds):
         raise ModelError(f"{n.name} has numbers of its own that a share cannot be fitted into.")
@@ -877,19 +1041,24 @@ def _together(net, a, b, share, source):
     else:
         st = net.nodes[first].states[there].name
         whole = _chance(net, second, {})
-        want = p1 if here == 0 else 1 - p1
+        papers, flat = _papers_now(net, second)
+        for x in n.parents:                 # the other arrows hold numbers that now also contain what comes through `first`
+            if x == first or x in papers or not F.matters(net, second, x):
+                continue
+            said = covers(study_of(net, (x, second)), net.nodes[first])[0]
+            if said == NO:
+                papers[x] = _as_paper(net, x, second)
+            elif said == UNSURE:
+                left.append(f"{net.nodes[x].name} → {n.name}")
+        a1, a0 = (p1, p0) if here == 0 else (1 - p1, 1 - p0)
+        papers[first] = {st: {"v": _ratio(a1, a0, n.effects.get("scale", "odds"))}}
 
-        def put(u):
-            _set(net, second, first, st, math.exp(u[0]))
-            b0 = _expit(u[1])
-            n.effects["baseline"] = [b0, D.leftover(b0)]
-            net.touch_params(n)
-
-        def miss(u):
-            put(u)
-            return [_logit(_chance(net, second, {first: {"kind": "hard", "state": st}})) - _logit(want), _logit(_chance(net, second, {})) - _logit(whole)]
-        n.effects.pop("baseline_ci", None)
-        put(_root(miss, [math.log(odds if here == 0 else 1 / odds), _logit(float(D._effects_base(net, n)[0]))]))
+        def work():
+            line.overlap = {"share": share}
+            _solve(net, second, papers, whole, flat)
+            _no_crossing(net, second, papers, flat, "With this share")
+            _note(net, second, papers, flat)
+        _undoing(net, second, work)
     line.relation = line.relation or "is associated with"
     if source is not None:
         source.used = True
@@ -899,4 +1068,12 @@ def _together(net, a, b, share, source):
         line.basis = G.GUESS
     net.touch_structure()
     n.invalidate()
-    return (f"Of those with {na.name}, {share * 100:.3g}% also have {nb.name}; without it {rest * 100:.3g}%. How common each of them is did not change.")
+    moved = _keep_shares(net, below)
+    more = ""
+    if left:
+        more += (f" The number of {' and '.join(left)} was left as it is, because its paper does not say whether it adjusted for "
+                 f"{net.nodes[first].name}.")
+    if moved:
+        more += " " + " ".join(f"How common {net.nodes[i].name} is went from {p * 100:.3g}% to {q * 100:.3g}%: its own numbers are for each combination."
+                               for i, p, q in moved[:3])
+    return (f"Of those with {na.name}, {share * 100:.3g}% also have {nb.name}; without it {rest * 100:.3g}%. How common each of them is did not change." + more)

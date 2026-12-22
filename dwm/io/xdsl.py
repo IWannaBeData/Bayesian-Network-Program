@@ -17,6 +17,7 @@ def _floats(text):
 def load(path: str) -> Network:
     root = ET.parse(path).getroot()
     net = Network(root.get("id", "Untitled"))
+    net._loading = True
     warnings: list[str] = []
     nodes_el = root.find("nodes")
     pending = []

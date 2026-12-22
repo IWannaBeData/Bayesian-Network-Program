@@ -19,6 +19,9 @@ from .model import CHANCE, DECISION, DEF_EXPR, DEF_NOISY, UTILITY, ModelError, N
 from .sampling import InconsistentEvidence, SamplingRun, available_memory_bytes
 
 
+TOO_LARGE = "The network is too large to work this out exactly."
+
+
 class TooComplex(Exception):
     pass
 
@@ -593,8 +596,8 @@ class Engine:
     def infer(self, evidence: dict | None = None, node_overrides: dict | None = None,
               targets: set | None = None, samples: int | None = None, scope: str | None = None,
               tolerance: float | None = None, partial: bool = False) -> Result:
-        """Posterior of every node (scope "all") or of the targets and what they depend on
-        (scope "targets"). `tolerance` keeps a sampled answer going until every target state is
+        """Posterior of every node (scope "all") or of the targets and what they depend on (scope "targets";
+        scope "exact" is the same for these targets alone, and raises instead of sampling). `tolerance` keeps a sampled answer going until every target state is
         known to within that fraction of itself, up to the limits in the settings. With `partial`, a definition
         that does not work only costs the nodes that depend on it (Result.problem says why); otherwise it raises."""
         net = self.net
@@ -664,6 +667,18 @@ class Engine:
     def _infer(self, ev, node_overrides, targets, samples, scope, tolerance) -> Result:
         net = self.net
         res = Result()
+        if scope == "exact":
+            comp = self.compiled_for({i for i in set(targets) | set(ev) if i in net.nodes})
+            if comp is None:
+                raise ModelError(TOO_LARGE)
+            try:
+                self._exact(comp, ev, node_overrides, res)
+            except InconsistentEvidence as e:
+                res.error = str(e)
+                for i in targets:
+                    res.marginals[i] = np.full(net.nodes[i].n, np.nan)
+            res.method, res.scope, res.exact_ids = "exact", "targets", set(res.marginals)
+            return res
         tg = set(targets or ()) | {n.id for n in net.nodes.values() if n.target}
         tg = {i for i in tg if i in net.nodes}
         only = scope == "targets" and bool(tg)

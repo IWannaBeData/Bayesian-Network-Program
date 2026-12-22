@@ -604,7 +604,12 @@ class DefinitionEditor(QWidget):
         n = self.node
         if n is None or n.def_type == t:
             return
-        self.doc.net.set_def_type(self.nid, t)
+        try:
+            self.doc.net.set_def_type(self.nid, t)
+        except ModelError as e:             # a table that no computer can hold
+            self.doc.message.emit(str(e))
+            self.refresh()
+            return
         self.doc.commit("Change how the node is defined", "structure", origin=None)
 
     def _measure(self):
