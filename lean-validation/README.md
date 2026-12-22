@@ -3,7 +3,7 @@
 Machine-checked proofs, in [Lean 4](https://lean-lang.org), that the rules this program uses to calculate chances are
 valid, and an exact checker that recomputes the program's own answers with fractions, so nothing is rounded.
 
-There are 53 theorems. None uses `sorry` (Lean's word for a skipped proof), and they rest only on Lean's standard axioms.
+There are 54 theorems. None uses `sorry` (Lean's word for a skipped proof), and they rest only on Lean's standard axioms.
 
 ## What is proven
 
@@ -20,6 +20,7 @@ There are 53 theorems. None uses `sorry` (Lean's word for a skipped proof), and 
 | Logistic regression is the same thing as the odds ratio rule | `oddsRule_is_logistic` | `Logistic.lean` |
 | A number such as age: each unit multiplies the odds by the same factor | `per_unit` | `Logistic.lean` |
 | A hazard ratio of 1 or more, used as a relative risk, can only overstate the chance | `hazardChance_le_risk` | `Hazard.lean` |
+| Correcting unadjusted odds ratios for risk factors that occur together has at most one answer (a method being tried out, not in the program yet) | `overlap_unique` | `Overlap.lean` |
 | The exact checker equals the full sum over every combination | `total_eq_bruteForce` | `Checker.lean` |
 
 `Limits.lean` holds counterexamples: what is **not** valid. A relative risk is not an odds ratio, relative risks lose
