@@ -479,3 +479,82 @@ def test_names_under_the_graph_never_touch(gui):
         placed = c._labels(fm, [plot.left() + 8 + (m - lo) / (hi - lo) * 284 for m in mids], plot)
         spans = sorted((x - w / 2, x + w / 2) for x, w, _i in placed)
         assert len(spans) >= 2 and all(a[1] < b[0] for a, b in zip(spans, spans[1:]))
+
+
+def _dies(net, ev):
+    from dwm.core.engine import InconsistentEvidence
+    try:
+        r = net.engine().infer({k: {"kind": "hard", "state": s} for k, s in ev.items()})
+    except InconsistentEvidence:
+        return True
+    return bool(r.error)
+
+
+def test_a_finding_that_cannot_happen_is_always_refused():
+    """Relative risks that reach 100% leave nothing for the last state: not even 1e-16."""
+    rng = np.random.default_rng(3)
+    tried = 0
+    for _ in range(600):
+        k = int(rng.integers(2, 6))
+        net = Network("t")
+        net.add_node("a", states=["yes", "no"])
+        net.add_node("b", states=["yes", "no"])
+        c = net.add_node("c", states=[f"s{i}" for i in range(k)])
+        net.add_arc("a", "c")
+        net.add_arc("b", "c")
+        base = rng.dirichlet(np.ones(k) * 3).round(2)
+        base[-1] = round(1 - base[:-1].sum(), 2)
+        if base.min() <= 0:
+            continue
+        exactly = rng.random() < 0.5                    # just 100%, or more than that
+        ratio = float(1 / base[:-1].sum()) if exactly else float(rng.uniform(1.01, 6)) / float(base[:-1].sum())
+        c.def_type = "effects"
+        c.effects = {"scale": "risk", "baseline": base.tolist(), "ref": {"a": "no", "b": "no"},
+                     "factors": {"a": {"yes": {"v": [ratio] * (k - 1)}}, "b": {"yes": {"v": [1.0] * (k - 1)}}}}
+        net.touch_params(c)
+        row = D.cond_dist(net, c, np.array([[0, 0]]))[0]
+        assert row[-1] == 0 and row.sum() == pytest.approx(1, abs=1e-14)
+        assert _dies(net, {"a": "yes", "c": f"s{k - 1}"}) and not _dies(net, {"a": "no", "c": f"s{k - 1}"})
+        tried += 1
+    assert tried > 400
+
+
+def test_a_starting_chance_of_zero_stays_zero_whatever_the_odds_ratio():
+    for base, gone in (([0.0, 0.4, 0.6], "s0"), ([0.3, 0.7, 0.0], "s2")):
+        net = Network("t")
+        net.add_node("a", states=["yes", "no"])
+        c = net.add_node("c", states=["s0", "s1", "s2"])
+        net.add_arc("a", "c")
+        c.def_type = "effects"
+        c.effects = {"scale": "odds", "baseline": base, "ref": {"a": "no"}, "factors": {"a": {"yes": {"v": [3.0, 0.2]}}}}
+        net.touch_params(c)
+        assert _dies(net, {"c": gone}) and not _dies(net, {"c": "s1"})
+        w = np.array([base[0] * 3, base[1] * 0.2, base[2]])
+        assert D.cond_dist(net, c, np.array([[0]]))[0] == pytest.approx(w / w.sum(), abs=1e-15)
+
+
+@pytest.mark.parametrize("expression, impossible", [
+    ("0.7*a + 0.2*b + 0.1", "no"), ("0.3 - 0.1*a - 0.1*b - 0.1", "yes"), ("clip(0.1*a + 0.2*b + 0.7)", "no"),
+    ("[0.7*a + 0.2*b + 0.1, 1 - 0.7*a - 0.2*b - 0.1]", "no"), ("relative_risk(0.35, 1/0.35)", "no"),
+    ("odds_ratio(0, 5)", "yes"), ("odds_ratio(1, 0.2)", "no")])
+def test_an_equation_that_reaches_0_or_100_percent_leaves_no_crumb(expression, impossible):
+    net = Network("t")
+    for i in "ab":
+        net.add_node(i, states=["yes", "no"])
+    c = net.add_node("c", states=["yes", "no"])
+    net.add_arc("a", "c")
+    net.add_arc("b", "c")
+    c.def_type, c.expression = "expression", expression
+    net.touch_params(c)
+    assert _dies(net, {"a": "yes", "b": "yes", "c": impossible})
+
+
+@pytest.mark.parametrize("expression, chance", [("logistic(-46)", 1 / (1 + math.exp(46))), ("exp(-40)", math.exp(-40)),
+                                                ("0.00001*0.00001*0.00001*0.00001", 1e-20), ("2 ** -60", 2.0 ** -60)])
+def test_a_really_tiny_chance_is_kept(expression, chance):
+    net = Network("t")
+    c = net.add_node("c", states=["yes", "no"])
+    c.def_type, c.expression = "expression", expression
+    net.touch_params(c)
+    assert D.cond_dist(net, c, np.zeros((1, 0), int))[0, 0] == pytest.approx(chance, rel=1e-12)
+    assert not _dies(net, {"c": "yes"})

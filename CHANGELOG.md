@@ -56,6 +56,9 @@ Fixed
 - "How a parent changes this node" showed the middle of the range an equation's answer falls in (13 for 11.1). It now shows
   the equation's own value, and it uses the exact values that were entered for the other parents.
 - With many other parents the line in that graph could run beside its dots.
+- A finding that cannot happen is always refused. When relative risks or an equation reached 100%, rounding could leave a
+  crumb (1e-16) for a state that has become impossible, and a finding of that state got an answer. A starting chance of 0
+  stays 0 with odds ratios.
 
 ## 1.3.0 (22 December 2026)
 

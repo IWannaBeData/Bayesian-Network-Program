@@ -198,7 +198,7 @@ class NoisyEditor(_Base):
             beep()
             vec[j] = max(0.0, vec[j] + rest)
             rest = 0.0
-        vec[-1] = max(0.0, rest)
+        vec[-1] = D.leftover(1.0 - rest)
         return vec
 
     def _set_leak(self, j, v):
@@ -351,7 +351,7 @@ class EffectsEditor(_Base):
         n = self.node
         base = list(n.effects.get("baseline") or D.default_effects(self.doc.net, n)["baseline"])
         base[j] = 0.0 if v is None else float(v)
-        rest = 1.0 - sum(base[:-1])
+        rest = D.leftover(sum(base[:-1]))
         if rest <= 0:
             beep()
             return

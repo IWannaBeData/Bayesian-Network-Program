@@ -1509,7 +1509,8 @@ class Network(Info):
         base = [b * x for b, x in zip(base, r)] + [base[-1]]
         if d.get("scale", "odds") == "risk":
             total = sum(base[:-1])
-            base[-1] = max(0.0, 1.0 - total)
+            from .definitions import leftover
+            base[-1] = leftover(total)
         whole = sum(base)
         d["baseline"] = [b / whole for b in base]
         d.pop("baseline_ci", None)

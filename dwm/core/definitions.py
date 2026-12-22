@@ -22,6 +22,15 @@ from .model import CHANCE, DEF_EFFECTS, DEF_EXPR, DEF_NOISY, DEF_TABLE, ModelErr
 
 MAX_FULL_CPT = 4_000_000     # entries; beyond this a table is never materialized
 EPS = 1e-12
+CRUMB = 2e-15       # what rounding can leave of a sum that is really 1 or 0
+
+
+def leftover(total):
+    """What is left of 1 after `total` (a number or an array): exactly 0 once nothing but rounding is left. A crumb of
+    1e-16 there would make an impossible state possible, and a finding of that state would get an answer."""
+    rest = 1.0 - np.asarray(total, dtype=float)
+    rest = np.where(rest <= CRUMB, 0.0, np.minimum(rest, 1.0))
+    return float(rest) if rest.ndim == 0 else rest
 
 
 # ------------------------------------------------------------------ public
@@ -373,12 +382,12 @@ def _effects_dist(net, n: Node, cfg):
         s = p.sum(axis=1, keepdims=True)
         p = np.where(s > 1, p / np.maximum(s, EPS), p)
         out[:, :-1] = p
-        out[:, -1] = np.clip(1 - p.sum(axis=1), 0, 1)
-    else:
-        odds = (base[:-1] / max(base[-1], EPS)) * mult
-        den = 1 + odds.sum(axis=1, keepdims=True)
-        out[:, :-1] = odds / den
-        out[:, -1] = 1 / den[:, 0]
+        out[:, -1] = np.where(s[:, 0] >= 1, 0.0, leftover(s[:, 0]))
+    else:                                       # (a starting chance of 0 stays 0, whatever the ratios)
+        w = np.concatenate([base[:-1] * mult, np.full((len(cfg), 1), base[-1])], axis=1)
+        s = w.sum(axis=1, keepdims=True)
+        out[:] = np.divide(w, s, out=np.zeros_like(w), where=s > 0)
+        out[s[:, 0] <= 0, -1] = 1.0
     return out
 
 
@@ -400,6 +409,8 @@ def effects_from_table(net, n: Node, scale="odds") -> dict:
             else:
                 v = (row[:-1] / row[-1]) / (base[:-1] / base[-1])
             d["factors"][pid][p.states[si].name] = {"v": [float(f"{x:.12g}") for x in v]}
+    never = t.reshape(-1, n.n).max(axis=0) <= 0     # a state no row allows stays impossible (EPS only stood in for it)
+    d["baseline"] = [0.0 if x else b for x, b in zip(never, d["baseline"])]
     if scale == "odds" and n.parents and t.size <= 1 << 17:
         better = _effects_fit(net, n, t, cards, d)
         if better is not None:
@@ -596,11 +607,12 @@ def fn_logit(p):
 
 def fn_odds_ratio(baseline, *ratios):
     """Baseline probability moved by odds ratios: odds_ratio(0.08, 1.37 if depression else 1, ...)."""
-    b = min(1 - 1e-12, max(1e-12, _f(baseline)))
-    odds = b / (1 - b)
+    b = min(1.0, max(0.0, _f(baseline)))
+    m = 1.0
     for r in ratios:
-        odds *= _f(r)
-    return odds / (1 + odds)
+        m *= _f(r)
+    a = b * m
+    return a / (a + 1 - b) if a + 1 - b > 0 else 0.0
 
 
 def fn_relative_risk(baseline, *ratios):
@@ -809,6 +821,36 @@ def _bins_normal(n: Node, mean, sd):
     return out
 
 
+def _only_adds(text: str) -> bool:
+    """Is a tiny result of this formula rounding? True when it adds up ordinary numbers; false when it can really give a
+    tiny chance (an exponential, a power, a division, small numbers multiplied)."""
+    if text not in _adds_cache:
+        try:
+            tree = ast.parse((text or "").strip().replace("\n", " "), mode="eval")
+        except SyntaxError:
+            return False
+        ok, small = True, 1.0
+        for x in ast.walk(tree):
+            if isinstance(x, (ast.Pow, ast.Div)) or (isinstance(x, ast.Call) and getattr(x.func, "id", "") not in (
+                    "clip", "iff", "min", "max", "abs", "val", "count", "all_of", "any_of", "state")):
+                ok = False
+            elif isinstance(x, ast.Constant) and isinstance(x.value, (int, float)) and 0 < abs(x.value) < 1:
+                small *= abs(x.value)
+        if len(_adds_cache) > 5000:
+            _adds_cache.clear()
+        _adds_cache[text] = ok and small > 1e-12
+    return _adds_cache[text]
+
+
+_adds_cache: dict[str, bool] = {}
+
+
+def _no_crumbs(n: Node, row: np.ndarray) -> np.ndarray:
+    """[0.7, 0.3, 1 - 0.7 - 0.3] leaves 6e-17 for the last state, which is really impossible."""
+    tiny = (row > 0) & (row < CRUMB)
+    return np.where(tiny, 0.0, row) if tiny.any() and _only_adds(n.expression) else row
+
+
 def _result_to_row(n: Node, r) -> np.ndarray:
     k = n.n
     if isinstance(r, StateVal):
@@ -830,20 +872,23 @@ def _result_to_row(n: Node, r) -> np.ndarray:
         if row.sum() < 1 - 1e-9 and len(r) < k:      # remainder goes to unnamed states
             rest = [i for i in range(k) if n.states[i].name not in {str(x) for x in r}]
             row[rest] = (1 - row.sum()) / len(rest)
-        return row / row.sum()
+        return _no_crumbs(n, row / row.sum())
     if isinstance(r, (list, tuple)):
         if len(r) != k:
             raise ModelError(f"{n.id}: the formula gave {len(r)} numbers for {k} states")
         row = np.array([max(0.0, _f(v)) for v in r])
         if row.sum() <= 0:
             raise ModelError(f"{n.id}: the formula gave all zeros")
-        return row / row.sum()
+        return _no_crumbs(n, row / row.sum())
     v = _f(r)
     if math.isnan(v):
         raise ModelError(f"{n.id}: the formula gave no number")
     if k == 2:
         v = min(1.0, max(0.0, v))
-        return np.array([v, 1 - v])
+        if v < CRUMB and _only_adds(n.expression):
+            v = 0.0                             # 0.3 - 0.1 - 0.1 - 0.1 is 0, not 3e-17
+        rest = leftover(v)
+        return np.array([v if rest else 1.0, rest])
     vals = n.state_values()
     if vals is None:
         raise ModelError(f"{n.id}: the formula gave a single number, but the node has {k} states. "
