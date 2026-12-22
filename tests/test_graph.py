@@ -383,7 +383,7 @@ def test_the_window_follows_the_network(gui):
     doc.rename_node("speed", "Pace", "pace")
     settle(gui)
     assert w.nid == "braking" and "Pace" in w.windowTitle() and w.data["points"] and graph._windows(doc) == {"braking": w}
-    assert w.equation.text() == "braking = normal(-5 + 0.7*pace, 6)"
+    assert w.equation.text() == "Braking distance = normal(-5 + 0.7*Pace, 6)"
     n = doc.net.nodes["braking"]
     n.expression = "normal(1 + 0.5*pace, 6)"
     doc.net.touch_params(n)
