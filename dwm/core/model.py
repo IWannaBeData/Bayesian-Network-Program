@@ -543,9 +543,10 @@ class Node(Info):
         d = {"id": self.id, "name": self.name, "kind": self.kind,
              "states": [s.to_dict() for s in self.states], "parents": list(self.parents),
              "def": self.def_type, "x": round(self.x, 1), "y": round(self.y, 1)}
-        if self.table is not None:
+        typed = self.kind != CHANCE or self.def_type == DEF_TABLE       # (with another definition a table would only be left over)
+        if self.table is not None and typed:
             d["table"] = _clean(self.table)
-        if self.table_lo is not None and np.any(~np.isnan(self.table_lo)):
+        if typed and self.table_lo is not None and np.any(~np.isnan(self.table_lo)):
             d["table_lo"] = _clean(self.table_lo)
             d["table_hi"] = _clean(self.table_hi)
         if self.noisy:
