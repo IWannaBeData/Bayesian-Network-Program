@@ -342,7 +342,7 @@ def test_a_value_typed_into_an_equation_is_no_gap():
     assert not G.is_input(net, net.nodes["age"])                # something else needs its rate
 
 
-def test_pictures_come_before_other_files_and_say_whose_they_are(tmp_path):
+def test_pictures_come_before_other_files_and_say_whose_they_are(gui):
     pytest.importorskip("PySide6")
     from dwm.core.model import Attachment
     from dwm.gui.document import Document
@@ -378,7 +378,7 @@ def test_an_equation_for_a_measurement_gives_its_number():
     assert D.expression_number(net, r, {"x": 150}) is None
 
 
-def test_the_study_in_use_stands_on_top_with_its_reason():
+def test_the_study_in_use_stands_on_top_with_its_reason(gui):
     pytest.importorskip("PySide6")
     from dwm.gui.document import Document
     from dwm.gui.infotabs import SourceCard, SourcesTab
