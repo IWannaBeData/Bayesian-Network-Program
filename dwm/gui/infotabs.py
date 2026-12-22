@@ -14,7 +14,7 @@ from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QMimeData, QSize, Qt,
 from PySide6.QtGui import QColor, QCursor, QDesktopServices, QGuiApplication, QIcon, QImage, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QCompleter, QDialog, QDialogButtonBox, QFileDialog,
                                QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListView,
-                               QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QRadioButton, QScrollArea, QSizePolicy,
+                               QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QRadioButton, QScrollArea, QSizePolicy,
                                QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
 from ..core import ranking as RK
@@ -23,8 +23,9 @@ from ..core import flow as F
 from . import theme as T
 from .arrownumbers import usable, use_study
 from .rankdialog import RankDialog, summary
+from .studyview import StudyView, open_label
 from .widgets import (Card, ElidedLabel, FlowLayout, Fold, HelpButton, TagBar, ask_text, button, clear_layout, heading, hint,
-                      link, natural_key, row, run_dialog, tool, warn)
+                      info, link, natural_key, row, run_dialog, tool, warn)
 
 SOURCE_MIME = "application/x-dwm-source"
 GRADES = ["", "High", "Moderate", "Low", "Very low"]
@@ -95,12 +96,13 @@ def guess_from_text(text: str) -> Source:
 
 # ------------------------------------------------------------------ pictures and files (shared by Sources and Figures)
 
-def attachment_bytes(net, att: Attachment) -> bytes | None:
+def attachment_bytes(net, att: Attachment, network_path: str | None = "") -> bytes | None:
     if att.blob and att.blob in net.blobs:
         return net.blobs[att.blob]
-    if att.path and os.path.exists(att.path):
+    full = att.find(network_path or "")
+    if full:
         try:
-            with open(att.path, "rb") as f:
+            with open(full, "rb") as f:
                 return f.read()
         except OSError:
             return None
@@ -185,17 +187,26 @@ def dropped_files(md: QMimeData):
 
 def show_attachment(doc, a: Attachment, parent=None):
     """Open a picture in the viewer, anything else in the program Windows uses for it."""
-    data = attachment_bytes(doc.net, a)
+    if a.linked and not a.find(doc.path or "") and not find_file(doc, a, parent):
+        return
+    if (a.path or a.name).lower().endswith(PROGRAMS):
+        info(parent, "This file is a program", f"{a.name} is a program or a script, and the network does not start those. "
+             "Save a copy if you need it (right-click the file).")
+        return
+    if a.linked and not a.is_image:                 # a long PDF need not be read here first
+        QDesktopServices.openUrl(QUrl.fromLocalFile(a.find(doc.path or "")))
+        return
+    data = attachment_bytes(doc.net, a, doc.path)
     if data is None:
-        doc.message.emit(f"{a.name} could not be found" + (f" at {a.path}" if a.path else "") + ".")
+        doc.message.emit(f"{a.name} could not be read.")
         return
     if a.is_image and not a.mime.endswith("svg+xml"):
         pm = QPixmap()
         if pm.loadFromData(data):
             run_dialog(ImageViewer(pm, a.name, a.caption, parent))
             return
-    if a.path and not a.blob:
-        QDesktopServices.openUrl(QUrl.fromLocalFile(a.path))
+    if a.linked:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(a.find(doc.path or "")))
         return
     d = os.path.join(tempfile.gettempdir(), "OpenSourceBayesianNetwork")
     os.makedirs(d, exist_ok=True)
@@ -205,8 +216,46 @@ def show_attachment(doc, a: Attachment, parent=None):
     QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
 
+PROGRAMS = (".exe", ".com", ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".msi", ".msp", ".scr", ".pif",
+            ".lnk", ".url", ".hta", ".cpl", ".jar", ".reg", ".sh", ".py", ".pyw", ".appref-ms")
+
+
+def find_file(doc, a: Attachment, parent=None) -> bool:
+    """A linked file is not where it was. Ask where it is now; other missing files found in the same folder
+    are put right too. Returns whether the file is there."""
+    box = QMessageBox(QMessageBox.Icon.Information, "File not found", f"{a.name} is not where it was.", parent=parent)
+    box.setInformativeText(f"The network keeps where this file is, not a copy of it:\n{a.path}")
+    b = box.addButton("Find it…", QMessageBox.ButtonRole.AcceptRole)
+    box.addButton(QMessageBox.StandardButton.Cancel)
+    run_dialog(box)
+    if box.clickedButton() is not b:
+        return False
+    path, _ = QFileDialog.getOpenFileName(parent, f"Find {a.name}", "", "PDF files (*.pdf);;All files (*)" if a.is_pdf else "All files (*)")
+    if not path:
+        return False
+    return relink(doc, a, path) > 0
+
+
+def relink(doc, a: Attachment, path: str) -> int:
+    """Point a linked file at `path`, and every other missing one that lies in the same folder. Returns how many."""
+    folder = os.path.dirname(path)
+    net, n = doc.net, 1
+    a.path = path
+    for h in [net] + list(net.nodes.values()) + list(net.arcs.values()) + list(net.submodels.values()):
+        for o in h.attachments:
+            if o is a or not o.linked or o.find(doc.path or ""):
+                continue
+            there = os.path.join(folder, re.split(r"[\\/]", o.path)[-1])
+            if os.path.isfile(there):
+                o.path = there
+                n += 1
+    doc.commit("Find linked files", "info")
+    doc.message.emit(f"{n} file{'s' if n != 1 else ''} found in {folder}")
+    return n
+
+
 def save_attachment_copy(doc, a: Attachment, parent=None):
-    data = attachment_bytes(doc.net, a)
+    data = attachment_bytes(doc.net, a, doc.path)
     if data is None:
         doc.message.emit(f"{a.name} could not be found.")
         return
@@ -474,15 +523,20 @@ class SourceDialog(QDialog):
 
         # ---- quote and notes
         def quote_text():
-            q = " ".join(self.quote.toPlainText().split())
+            q = " ".join((self.quote.toPlainText().strip() or self.long_quote.toPlainText()).split())
             n = " ".join(self.notes.toPlainText().split())
             return " · ".join(x for x in (f"“{q}”" if q else "", n) if x) or "A word-for-word excerpt and your own notes"
-        fo = fold("quote", f"{k + 1}. Quote and notes", bool(s0.quote or s0.notes), quote_text)
+        fo = fold("quote", f"{k + 1}. Quote and notes", bool(s0.quote or s0.long_quote or s0.notes), quote_text)
         self.quote = QPlainTextEdit(s0.quote)
         self.quote.setFixedHeight(52)
         self.quote.setPlaceholderText("Word-for-word excerpt")
         self.quote.setTabChangesFocus(True)
         fo.add(self.quote)
+        self.long_quote = QPlainTextEdit(s0.long_quote)
+        self.long_quote.setFixedHeight(52)
+        self.long_quote.setPlaceholderText("Longer quote: the passage around it, if you want to keep it")
+        self.long_quote.setTabChangesFocus(True)
+        fo.add(self.long_quote)
         self.notes = QPlainTextEdit(s0.notes)
         self.notes.setFixedHeight(42)
         self.notes.setPlaceholderText("Your notes about this source")
@@ -669,6 +723,7 @@ class SourceDialog(QDialog):
         s.setting = self.setting.currentText().strip()
         s.corrections = self.corrections.currentText().strip()
         s.quote = self.quote.toPlainText().strip()
+        s.long_quote = self.long_quote.toPlainText().strip()
         s.notes = self.notes.toPlainText().strip()
         s.used = self.used.isChecked()
         return s
@@ -711,7 +766,7 @@ class Thumb(QLabel):
     def __init__(self, tab, key, src_uid: str, att: Attachment, size: int = 52):
         super().__init__()
         self.tab, self.key, self.src_uid, self.att_uid = tab, key, src_uid, att.uid
-        self.setPixmap(thumbnail(tab.doc.net, att, size))
+        self.setPixmap(thumbnail(tab.doc.net, att, size, tab.doc.path))
         self.setFixedSize(size, size)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip((att.caption or att.name) + "\nClick to open. Right-click for more.")
@@ -805,12 +860,18 @@ class SourceCard(Card):
             self.lay.addWidget(q)
         holder = tab.holder(key)
         files = source_files(holder, src) if holder is not None else []
+        pdfs = [a for a in files if a.is_pdf]
+        files = [a for a in files if not a.is_pdf]
         if files:
             strip = QWidget()
             fl = FlowLayout(strip, 6)
             for a in files:
                 fl.addWidget(Thumb(tab, key, src.uid, a))
             self.lay.addWidget(strip)
+        everything = button("Show everything", lambda: tab.show_study(self.uid, self.key),
+                            tip="The whole quote, the pictures with their captions, the PDF and every other detail, in one window")
+        self.lay.addWidget(row(everything, *[button(open_label(a, pdfs), lambda _=False, u=a.uid: tab.open_file(self.key, u),
+                                                    tip=a.path or a.name) for a in pdfs], None))
         elsewhere = tab.doc.net.cited_elsewhere(src)
         if elsewhere:
             places = []
@@ -837,7 +898,7 @@ class SourceCard(Card):
             used.hide()                 # (never "show" here: it has no parent yet and would be a window for an instant)
         btns = [used, None]
         if src.link():
-            btns.append(link("Open", lambda: QDesktopServices.openUrl(QUrl(src.link())), src.link()))
+            btns.append(link("Online", lambda: QDesktopServices.openUrl(QUrl(src.link())), src.link()))
         btns += [link("Attach", lambda: tab.attach_dialog(self.key, self.uid),
                       "Attach a picture, a PDF or any other file to this source. You can also drop it on this card."),
                  link("Edit", lambda: tab.edit(self.uid, self.key)), link("Remove", lambda: tab.remove(self.uid, self.key))]
@@ -1279,6 +1340,16 @@ class SourcesTab(QWidget):
         if a is not None:
             show_attachment(self.doc, a, self)
 
+    def show_study(self, uid, key=None):
+        h, s = self._find(uid, key)
+        if s is None:
+            return
+        w = StudyView(self.doc, h, s, self.doc.net.where_label(self.where_of(key)) if self.where_of(key) else "",
+                      edit=True, parent=self)
+        run_dialog(w)
+        if w.edit_wanted:
+            self.edit(uid, key)
+
     def save_file(self, key, att_uid):
         _h, a = self._file(key, att_uid)
         if a is not None:
@@ -1358,14 +1429,14 @@ class SourcesTab(QWidget):
 
 # ------------------------------------------------------------------ figures and files
 
-def thumbnail(net, att: Attachment, size: int = 112) -> QPixmap:
+def thumbnail(net, att: Attachment, size: int = 112, network_path: str | None = "") -> QPixmap:
     pm = QPixmap(size, size)
     pm.fill(QColor(T.PANEL))
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
     drawn = False
     if att.is_image:
-        data = attachment_bytes(net, att)
+        data = attachment_bytes(net, att, network_path)
         img = QImage()
         if data and img.loadFromData(data):
             sc = img.scaled(size - 2, size - 2, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
@@ -1455,7 +1526,7 @@ class FiguresTab(QWidget):
         if h is None:
             return
         for a in h.attachments:
-            it = QListWidgetItem(QIcon(thumbnail(self.doc.net, a)), a.caption or a.name)
+            it = QListWidgetItem(QIcon(thumbnail(self.doc.net, a, network_path=self.doc.path)), a.caption or a.name)
             it.setData(Qt.ItemDataRole.UserRole, a.uid)
             tip = a.name + ("\n" + a.caption if a.caption else "")
             tip += "\nLinked file: " + a.path if a.path and not a.blob else ""

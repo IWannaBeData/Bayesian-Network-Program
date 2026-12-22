@@ -1,6 +1,7 @@
 """Automatic layout: parents above children, in layers (a light Sugiyama-style pass)."""
 from __future__ import annotations
 
+import heapq
 import math
 
 from .model import Network
@@ -62,11 +63,128 @@ def _item_edges(net: Network, members) -> dict:
     return parents
 
 
-def _layout(net, members, dx, dy, origin, sizes):
+def _with_reference(net: Network, members, parents: dict) -> dict:
+    """The arrows of `parents` and those kept for reference, without the reference ones that would close a loop.
+    A web of studies is mostly reference arrows, and boxes they join belong together on the page."""
     mset = set(members)
-    if not mset:
+    view = next(iter(net.submodels[i[1:]].parent if i.startswith("@") else net.nodes[i].submodel for i in members), "")
+    plain = not any(i.startswith("@") for i in members)
+    extra: dict[str, list] = {i: [] for i in members}
+    for a in net.arcs.values():
+        if a.used:
+            continue
+        p, c = (a.parent, a.child) if plain else (net.top_container(a.parent, view), net.top_container(a.child, view))
+        if p in mset and c in mset and p != c and p not in parents[c] and p not in extra[c]:
+            extra[c].append(p)
+    if not any(extra.values()):
+        return parents
+    hard = {i: len(parents[i]) for i in members}
+    soft = {i: len(extra[i]) for i in members}
+    below: dict[str, list] = {i: [] for i in members}
+    for c in members:
+        for p in parents[c]:
+            below[p].append((c, True))
+        for p in extra[c]:
+            below[p].append((c, False))
+    ready = [(soft[i], k, i) for k, i in enumerate(members) if not hard[i]]
+    heapq.heapify(ready)
+    number = {i: k for k, i in enumerate(members)}
+    place = {}
+    while ready:
+        s, _k, i = heapq.heappop(ready)
+        if i in place or s != soft[i]:
+            continue                        # its count went down since: a newer entry is waiting
+        place[i] = len(place)
+        for c, used in below[i]:
+            if c in place:
+                continue
+            if used:
+                hard[c] -= 1
+            else:
+                soft[c] -= 1
+            if not hard[c]:
+                heapq.heappush(ready, (soft[c], number[c], c))
+    last = len(members)
+    return {c: parents[c] + [p for p in extra[c] if place.get(p, last) < place.get(c, last)] for c in members}
+
+
+def _pieces(members, parents) -> list[list]:
+    """The members in groups that no arrow joins, the biggest group first."""
+    near = {i: [] for i in members}
+    for c in members:
+        for p in parents[c]:
+            near[c].append(p)
+            near[p].append(c)
+    seen, out = set(), []
+    for i in members:
+        if i in seen:
+            continue
+        seen.add(i)
+        group = [i]
+        for j in group:
+            for k in near[j]:
+                if k not in seen:
+                    seen.add(k)
+                    group.append(k)
+        out.append(group)
+    out.sort(key=lambda g: -len(g))
+    return out
+
+
+def _layout(net, members, dx, dy, origin, sizes):
+    if not members:
         return
-    parents = _item_edges(net, members)
+    members = list(dict.fromkeys(members))
+    used = _item_edges(net, members)
+    parents = _with_reference(net, members, used)
+
+    def box(i):
+        return net.submodels[i[1:]] if i.startswith("@") else net.nodes[i]
+
+    def layers(g, start):
+        _layers(net, g, {i: parents[i] for i in g}, dx, dy, start)
+        if parents is not used and len(g) > 40:
+            across, down = max(box(i).x for i in g) - min(box(i).x for i in g), max(box(i).y for i in g) - min(box(i).y for i in g)
+            if down > 3 * across + 4 * dy:      # reference arrows every which way make one tall tower: leave them out
+                _layers(net, g, {i: used[i] for i in g}, dx, dy, start)
+    groups = _pieces(members, parents)
+    if len(groups) == 1 or len(members) <= 12:
+        layers(members, origin)
+        return
+    # Separate pieces side by side in rows, about as wide as a window is for its height.
+
+    def title(i):
+        return box(i).name.lower()
+    singles = sorted((g[0] for g in groups if len(g) == 1), key=title)
+    blocks = []
+    for g in groups:
+        if len(g) == 1:
+            continue
+        layers(g, (0.0, 0.0))
+        x0, y0 = min(box(i).x for i in g), min(box(i).y for i in g)
+        for i in g:
+            box(i).x -= x0
+            box(i).y -= y0
+        blocks.append((g, max(box(i).x for i in g) + dx, max(box(i).y for i in g) + dy))
+    area = sum(w * h for _g, w, h in blocks) + len(singles) * dx * dy
+    wide = max([(area * 2.0) ** 0.5, 4 * dx] + [w for _g, w, _h in blocks])
+    x = y = tall = 0.0
+    for g, w, h in sorted(blocks, key=lambda b: -b[2]):
+        if x and x + w > wide:
+            x, y, tall = 0.0, y + tall + dy * 0.3, 0.0
+        for i in g:
+            box(i).x += origin[0] + x
+            box(i).y += origin[1] + y
+        x += w + dx * 0.3
+        tall = max(tall, h)
+    if blocks:
+        y += tall + dy * 0.3
+    per = max(1, int(wide // dx))
+    for k, i in enumerate(singles):
+        box(i).x, box(i).y = origin[0] + (k % per) * dx, origin[1] + y + (k // per) * dy
+
+
+def _layers(net, members, parents, dx, dy, origin):
 
     def title(i):
         return (net.submodels[i[1:]].name if i.startswith("@") else net.nodes[i].name).lower()
@@ -74,7 +192,6 @@ def _layout(net, members, dx, dy, origin, sizes):
     def place(i, x, y):
         box = net.submodels[i[1:]] if i.startswith("@") else net.nodes[i]
         box.x, box.y = x, y
-    # also follow reference-only arcs for placement when they do not create a cycle in the layering
     children = {i: [] for i in members}
     for i in members:
         for p in parents[i]:
@@ -128,7 +245,7 @@ def _layout(net, members, dx, dy, origin, sizes):
                 order[i] = k
     lines = []
     widest = max(len(r) for r in rows.values())
-    max_per_row = max(8, int(widest ** 0.5 * 3)) if widest > 40 else widest
+    max_per_row = max(8, int(widest ** 0.5 * 2)) if widest > 16 else widest
     y = origin[1]
     for d in sorted(rows):
         row = rows[d]

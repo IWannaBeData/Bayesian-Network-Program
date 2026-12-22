@@ -193,7 +193,8 @@ class NodeItem(BoxItem):
         return QRectF(b.left() + 11, b.top() + 5, b.width() - 20 - self._badge_width(n), self.header_h - 8)
 
     # ---- layout
-    def relayout(self):
+    def relayout(self, arrows: bool = True):
+        """Work out the size of the box. Its arrows follow, unless the caller sees to all arrows itself."""
         n = self.ctx.net.nodes.get(self.nid)
         if n is None:
             return
@@ -215,10 +216,12 @@ class NodeItem(BoxItem):
             h = self.header_h + 78
         else:
             h = self.header_h + (9 if n.kind != UTILITY else 2)
-        self.prepareGeometryChange()
-        self._size = QSizeF(w, h)
-        for a in self.arcs:
-            a.update_geometry()
+        if self._size != QSizeF(w, h):
+            self.prepareGeometryChange()
+            self._size = QSizeF(w, h)
+        if arrows:
+            for a in self.arcs:
+                a.update_geometry()
 
     def _badge_width(self, n: Node) -> float:
         w = 0.0
@@ -720,6 +723,7 @@ class ArcItem(QGraphicsItem):
         self._path = QPainterPath()
         self._shape = QPainterPath()
         self._label_rect = QRectF()
+        self._drawn = None
         src.arcs.append(self)
         dst.arcs.append(self)
         self.update_geometry()
@@ -772,7 +776,6 @@ class ArcItem(QGraphicsItem):
         return self.arc.auto_label(self.ctx.net)
 
     def update_geometry(self):
-        self.prepareGeometryChange()
         c1, c2 = self.src.pos(), self.dst.pos()
         dx, dy = c2.x() - c1.x(), c2.y() - c1.y()
         ln = math.hypot(dx, dy) or 1.0
@@ -780,13 +783,18 @@ class ArcItem(QGraphicsItem):
         a = self.src.border_point(QPointF(c2.x() + ox * 2, c2.y() + oy * 2))
         b = self.dst.border_point(QPointF(c1.x() + ox * 2, c1.y() + oy * 2))
         self.p1, self.p2 = QPointF(a.x() + ox, a.y() + oy), QPointF(b.x() + ox, b.y() + oy)
+        lab = self.label()
+        drawn = (self.p1.x(), self.p1.y(), self.p2.x(), self.p2.y(), lab, _fonts()[2][0].key())
+        if drawn == self._drawn:
+            return                      # nothing moved: in a web of thousands of arrows this is what keeps an edit quick
+        self.prepareGeometryChange()
+        self._drawn = drawn
         path = QPainterPath(self.p1)
         path.lineTo(self.p2)
         self._path = path
         st = QPainterPathStroker()
         st.setWidth(18)          # generous, so an arrow is easy to click
         self._shape = st.createStroke(path)
-        lab = self.label()
         if lab:
             fm = _fonts()[2][1]
             w = fm.horizontalAdvance(lab) + 12
@@ -1073,7 +1081,7 @@ class CanvasScene(QGraphicsScene):
     def refresh(self, relayout: bool = False):
         for it in self.ctx.items.values():
             if relayout and isinstance(it, NodeItem):
-                it.relayout()
+                it.relayout(arrows=False)
             it.update()
         if relayout:
             for it in self.items():

@@ -178,8 +178,12 @@ def _source_html(s: Source) -> str:
     out += f"<br><span class='meta'>{'Numbers in the model were worked out from this source.' if s.used else 'Kept for reference; the math does not use it.'}</span>"
     if s.quote:
         out += f"<br><span class='quote'>“{_e(s.quote)}”</span>"
+    if s.long_quote:
+        out += f"<br><span class='meta'>Longer quote:</span> <span class='quote'>“{_e(s.long_quote)}”</span>"
     if s.notes:
         out += f"<br>{_e(s.notes)}"
+    if s.custom:
+        out += "<br>" + " &nbsp;·&nbsp; ".join(f"{_e(k)}: {_e(v)}" for k, v in s.custom.items() if v)
     return out + "</p>"
 
 
@@ -227,6 +231,7 @@ def report_document(doc, ids, title: str | None = None) -> QTextDocument:
     """A QTextDocument with one section per node in `ids`: what it is, its numbers now, where the numbers
     come from, and its figures."""
     net = doc.net
+    from .infotabs import attachment_bytes
     td = QTextDocument()
     td.setDefaultStyleSheet(CSS)
     ids = [i for i in ids if i in net.nodes]
@@ -295,15 +300,15 @@ def report_document(doc, ids, title: str | None = None) -> QTextDocument:
         shown = []
         for holder in [n] + arcs:
             for att in holder.attachments:
-                if att.is_image and att.blob in net.blobs:
-                    img = QImage.fromData(net.blobs[att.blob])
-                    if img.isNull():
-                        continue
-                    url = QUrl("blob:" + att.blob)
+                data = attachment_bytes(net, att, doc.path) if att.is_image else None
+                img = QImage.fromData(data) if data else QImage()
+                if not img.isNull():
+                    key = att.blob or att.uid
+                    url = QUrl("blob:" + key)
                     td.addResource(QTextDocument.ResourceType.ImageResource, url, img)
                     w = min(520, img.width())
                     cap = f"<br><span class='meta'>{_e(att.caption or att.name)}</span>" if (att.caption or att.name) else ""
-                    shown.append(f"<p><img src='blob:{att.blob}' width='{w}'>{cap}</p>")
+                    shown.append(f"<p><img src='blob:{key}' width='{w}'>{cap}</p>")
                 else:
                     where = att.path or "stored in the network file"
                     shown.append(f"<p class='meta'>File: {_e(att.name)} ({_e(where)})"

@@ -14,6 +14,7 @@ import hashlib
 import keyword
 import math
 import mimetypes
+import os
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -125,6 +126,7 @@ class Source:
     setting: str = ""       # where the study's cases came from (see SETTINGS); free text is kept as typed
     location: str = ""      # where in the paper (table / figure / page)
     quote: str = ""         # verbatim excerpt
+    long_quote: str = ""    # a longer verbatim passage around it
     notes: str = ""
     used: bool = False      # True when numbers in the model were derived from it
     row_id: str = ""        # row id in the Evidence Library, if imported
@@ -140,7 +142,7 @@ class Source:
 
     FIELDS = ["uid", "citation", "paper_id", "doi", "pmid", "url", "year", "study_type", "measure",
               "value", "ci_low", "ci_high", "p_value", "adjustment", "comparator", "population", "n",
-              "followup", "setting", "location", "quote", "notes", "used", "row_id", "figures", "journal",
+              "followup", "setting", "location", "quote", "long_quote", "notes", "used", "row_id", "figures", "journal",
               "impact_factor", "citations", "corrections", "correction_note", "rank", "custom"]
 
     def to_dict(self):
@@ -224,6 +226,9 @@ def file_type(name: str) -> str:
     return _FILE_TYPES.guess_type(name)[0] or "application/octet-stream"
 
 
+PDF_FOLDERS = ("PDFs", "PDF", "Papers")      # looked in beside a workbook or a network
+
+
 @dataclass
 class Attachment:
     """An embedded file (figure, PDF, anything) or a link to a file on disk."""
@@ -249,6 +254,33 @@ class Attachment:
     @property
     def is_image(self):
         return self.mime.startswith("image/")
+
+    @property
+    def is_pdf(self):
+        return self.mime == "application/pdf" or (self.path or self.name).lower().endswith(".pdf")
+
+    @property
+    def linked(self):
+        """The network holds where the file is, not the file itself."""
+        return bool(self.path) and not self.blob
+
+    def find(self, network_path: str = "") -> str:
+        """Where a linked file is now, or "". When it is not where it was (the folder was moved, or this is
+        another computer) it is looked for beside the network file and in the usual folders there."""
+        if not self.path:
+            return ""
+        if os.path.isabs(self.path) and os.path.isfile(self.path):
+            return self.path
+        if not network_path:
+            return ""
+        base = os.path.dirname(os.path.abspath(network_path))
+        stem = os.path.splitext(os.path.basename(network_path))[0]
+        parts = [p for p in re.split(r"[\\/]+", self.path) if p and p not in (".", "..") and not p.endswith(":")]
+        if not parts:
+            return ""
+        tries = [os.path.join(base, *parts[-k:]) for k in range(min(4, len(parts)), 0, -1)]
+        tries += [os.path.join(base, d, parts[-1]) for d in (stem + " files", "files", *PDF_FOLDERS)]
+        return next((p for p in tries if os.path.isfile(p)), "")
 
 
 class Info:
@@ -318,7 +350,7 @@ class Info:
         parts = [self.description, self.notes, " ".join(self.tags), self.status, self.grade]
         parts += [f"{k} {v}" for k, v in self.custom.items()]
         for s in self.sources:
-            parts += [s.citation, s.paper_id, s.doi, s.pmid, s.quote, s.notes, s.population, s.measure,
+            parts += [s.citation, s.paper_id, s.doi, s.pmid, s.quote, s.long_quote, s.notes, s.journal, s.population, s.measure,
                       s.value, s.location]
         for a in self.attachments:
             parts += [a.name, a.caption]

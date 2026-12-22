@@ -1,5 +1,42 @@
 # Changelog
 
+## 1.3.0 (22 December 2026)
+
+Simpler to use
+
+- Click a node, then a state, to enter a finding; or use the yes / no / Unknown buttons on the right.
+- Drawing an arrow asks for two numbers (the chance of the outcome without and with the cause, or a ratio from a study),
+  so an arrow does something as soon as it is drawn. It can be skipped, and switched off.
+- When a finding moves nothing, the program says why and offers a button that fixes it.
+- "Use this number" on a study puts its number into the calculation. Ticking "Used in the model" is only a mark.
+- The Analysis panel starts closed and the toolbar holds only what drawing a network needs.
+
+Studies
+
+- New fields: journal, journal impact factor, number of citations, corrections/retractions, notice, my rank, longer
+  quote. Studies that report on the same link are sorted in an order you choose. Ranking never changes a number.
+  Retracted papers are marked in red wherever they appear.
+- "Show everything" opens one window with all there is about a study: both quotes, pictures with captions, the PDF,
+  every detail.
+- The PDF column of a workbook links to the paper and copies nothing. Pictures adding up to more than 200 MB are linked
+  as well. A file that was moved can be pointed at again, and the others in its folder are found with it.
+- Columns of the Sources sheet that the program does not know are kept as fields of your own; they used to be dropped.
+
+Fixed
+
+- Moving, adding or renaming a state now carries along everything that depends on it: the numbers of "Risk factors" and
+  "Independent causes" children, state names in equations, uncertain findings and saved scenarios. Before, some of these
+  silently kept the old order and gave wrong answers.
+- "Targets only" calculations no longer reuse an outdated plan after the arrows changed.
+- Deleting a parent named in an equation no longer blanks the rest of the network.
+- Tables that do not add up to 100% and ratios that push a chance past 100% are reported.
+- Numbers of risk factors fitted from a table keep full precision (they were rounded to six decimals).
+- Two files with the same name in different folders are both kept when a workbook is read, and a comma in a file name
+  no longer splits it in two.
+- A file saved by a newer version of the program says so when it is opened.
+- Automatic layout follows reference arrows and puts separate groups side by side instead of in one long strip.
+- Edits in networks with thousands of arrows are about four times faster, and large workbooks open about twice as fast.
+
 ## 1.2.0 (17 December 2026)
 
 After the hands-on test on Windows (same version, 17 December)

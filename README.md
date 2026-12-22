@@ -85,14 +85,22 @@ else: in a spreadsheet, a folder of PDFs, or someone's memory. This program keep
   ICD-10 code) and **your own fields** on every node and arrow.
 - **Evidence Library import**: rows of a findings spreadsheet (one row per reported association) come in as sources and
   draft reference-only arrows, optionally sorted into sections by ICD-10 chapter.
+- **Everything about one study in one window**: the number, the quote and the longer passage around it, the pictures with
+  their captions, the paper's PDF and every other detail.
+- **Study ranking**: when studies disagree you decide what counts most (corrections/retractions, article type, year,
+  citations, journal impact factor, sample size, or your own order). Ranking only sorts; retracted papers are marked in
+  red everywhere. **Use this number** puts the study you choose into the calculation.
 - A **printable report** with one section per node: its numbers, its sources and its figures.
 
 ### Asking questions
 
-- Double-click a state to observe it. Every other node updates, **forward** (what follows) and **backward** (what probably
+- Click a node, then click a state to observe it (or double-click the state at once), or use the **yes / no / Unknown**
+  buttons on the right. Every other node updates, **forward** (what follows) and **backward** (what probably
   caused it). Answers are exact, from a junction tree. When a network is too dense for that, the nodes marked as
   targets are still calculated exactly, the rest are estimated by sampling (likelihood weighting), and the status bar
   says which is which.
+- When a finding moves nothing, the program says why (for example, an arrow whose numbers say it has no effect) and
+  offers the fix.
 - **Test cases**: a scenario can hold the answers it should give, and one button reruns them all.
 - A mark on every arrow, **could something else explain this link?**, that stays silent until a node is set by
   intervention; the answer then lists the arrows on the way that are not marked clean.
@@ -180,11 +188,12 @@ python -m venv .venv
 1. Choose **Three-minute tour** on the start screen, or press **F1** for the Guide.
 2. Open **Help > Examples > Late delivery**. It is a made-up example with everything in it: sections, an equation node,
    risk factors with intervals, independent causes, and arrows that hold several studies.
-3. Double-click **yes** on *Late delivery*. *Heavy traffic* rises from 32.4% to 57.1%: the network reasons backward from what
+3. Click *Late delivery*, then click **yes** on it. *Heavy traffic* rises from 32.4% to 57.1%: the network reasons backward from what
    you observed.
 4. Click the arrow from *Heavy traffic* to *Late delivery* to see its studies and what the model gives for the pair.
 5. Double-click empty canvas to add a node (its name is typed straight into the node), drag from one node to another
-   to draw an arrow, and fill in the numbers in the Inspector on the right. Drag the empty background to move around;
+   to draw an arrow, and type the two numbers it asks for (how likely the outcome is without the cause, and with it, or a
+   ratio from a study). Drag the empty background to move around;
    scroll to zoom.
 
 ![The equation node Customer complaint: its formula, the table it works out to, and a chart of how the chance of a complaint changes with whether the delivery was late](docs/images/equation.png)
@@ -200,7 +209,7 @@ Excel and brought back with everything attached. Drop a workbook on the window, 
 | Network | | Name, description, notes, your own fields |
 | Nodes | node | Name, identifier, section, states, how it is defined, its equation, notes, tags, status, your own columns |
 | Connections | arrow | From, To, whether it is used in the calculation, how the two relate, label |
-| Sources | study | Filed on a node (Node) or on an arrow (From and To), every field of the source, values exactly as typed |
+| Sources | study | Filed on a node (Node) or on an arrow (From and To), every field of the source, values exactly as typed, with columns for a longer quote and the PDF (kept as a link) |
 | Probabilities | number | Table numbers, each with the parent states it applies to and an optional interval |
 | Model numbers | number | Baselines, odds ratios and background chances of nodes not defined by a table |
 | Files | file | Pictures and files, kept in a folder named after the workbook, next to it |

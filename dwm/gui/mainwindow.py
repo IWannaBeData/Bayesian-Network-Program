@@ -2514,6 +2514,12 @@ class MainWindow(QMainWindow):
         w = self.open_network(net, path if native else None)
         if native:
             w._add_recent(path)
+            newer = getattr(net, "newer", "")
+            if newer:
+                info(w, "Saved by a newer version", f"{name} was saved by {newer if newer.startswith('a ') else 'version ' + newer} "
+                     f"of the program, and this is version {__version__}.",
+                     "Parts that this version does not know are not shown, and saving over the file here would lose them. "
+                     "Update the program, or save under another name.")
             return w
         w.doc.dirty = True
         w._title()

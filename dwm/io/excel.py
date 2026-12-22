@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from urllib.parse import unquote
 
 import numpy as np
 
@@ -29,10 +30,11 @@ from ..core import flow as F
 from ..core import measures as M
 from ..core import ranking as R
 from ..core.model import (CHANCE, DECISION, DEF_EFFECTS, DEF_EXPR, DEF_NOISY, DEF_TABLE, RELATIONS, STATUSES, UTILITY,
-                          Attachment, Case, ModelError, Network, Source, TextBox, file_type, slugify, unique_id)
+                          PDF_FOLDERS, Attachment, Case, ModelError, Network, Source, TextBox, file_type, slugify, unique_id)
 from . import tabular as TB
 
-EMBED_LIMIT = 25 * 1024 * 1024
+EMBED_LIMIT = 25 * 1024 * 1024      # a bigger file is linked, not copied into the network
+EMBED_TOTAL = 200 * 1024 * 1024     # when the pictures of a workbook add up to more, all of them are linked
 FORMAT_MARK = "dwm-excel 1"
 
 # (key, header written, width, other headers understood)
@@ -87,9 +89,11 @@ SOURCE_FIELDS = [
     ("setting", "Setting", 20, ("study setting", "source type", "where the cases came from")),
     ("location", "Where in the paper", 20, ("where in paper", "where", "location")),
     ("quote", "Quote", 50, ("verbatim excerpt", "excerpt")),
+    ("long_quote", "Longer quote", 50, ("long quote", "longer excerpt", "full quote", "context quote")),
     ("src_notes", "Source notes", 30, ("extraction notes",)),
     ("src_used", "Used in the model", 10, ("numbers come from this",)),
     ("files", "Files", 26, ("pictures", "figures", "attachments")),
+    ("pdf", "PDF", 34, ("paper pdf", "pdf file", "pdf path", "pdf link", "full text pdf")),
     ("row_id", "Row ID", 10, ("association id",)),
     ("uid", "Source ID", 12, ()),
 ]
@@ -312,7 +316,7 @@ class Report:
         return out
 
     def summary(self) -> str:
-        order = ["nodes", "connections", "sources", "numbers", "files"]
+        order = ["nodes", "connections", "sources", "numbers", "files", "PDFs"]
         parts = [f"{self.counts[k]} {k if self.counts[k] != 1 else k[:-1]}" for k in order if self.counts.get(k)]
         return ", ".join(parts) if parts else "nothing"
 
@@ -407,14 +411,14 @@ def _node_refs(net: Network):
     return ref
 
 
-def _source_row(s: Source, files: str = "") -> dict:
+def _source_row(s: Source, files: str = "", pdf: str = "") -> dict:
     return {"citation": s.citation, "paper_id": s.paper_id, "doi": s.doi, "pmid": s.pmid, "url": s.url, "year": s.year,
             "journal": s.journal, "impact_factor": s.impact_factor, "citations": s.citations, "corrections": s.corrections,
             "correction_note": s.correction_note, "rank": s.rank, **{("custom", k): v for k, v in s.custom.items()},
             "study_type": s.study_type, "measure": s.measure, "value": s.value, "ci_low": s.ci_low, "ci_high": s.ci_high,
             "p_value": s.p_value, "adjustment": s.adjustment, "comparator": s.comparator, "population": s.population,
-            "n": s.n, "followup": s.followup, "setting": s.setting, "location": s.location, "quote": s.quote, "src_notes": s.notes,
-            "src_used": "yes" if s.used else "", "files": files, "row_id": s.row_id, "uid": s.uid}
+            "n": s.n, "followup": s.followup, "setting": s.setting, "location": s.location, "quote": s.quote, "long_quote": s.long_quote,
+            "src_notes": s.notes, "src_used": "yes" if s.used else "", "files": files, "pdf": pdf, "row_id": s.row_id, "uid": s.uid}
 
 
 def _sheet(name, cols, dict_rows, extra_headers=(), wrap_keys=(), lists=None):
@@ -472,9 +476,11 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
     for sub in net.submodels.values():
         take(sub, {"about_section": _section_path(net, sub.id)})
 
-    def files_for(holder, s: Source) -> str:
-        return "; ".join(file_of[a.uid] for a in holder.attachments
-                         if (a.source == s.uid or a.uid in s.figures) and a.uid in file_of)
+    def files_for(holder, s: Source) -> tuple[str, str]:
+        """What goes in the Files column and in the PDF column (a paper's PDF kept as a link)."""
+        mine = [a for a in holder.attachments if (a.source == s.uid or a.uid in s.figures) and a.uid in file_of]
+        return ("; ".join(file_of[a.uid] for a in mine if not (a.linked and a.is_pdf)),
+                "; ".join(file_of[a.uid] for a in mine if a.linked and a.is_pdf))
 
     # ---- nodes
     node_custom = sorted({k for n in net.nodes.values() for k in n.custom})
@@ -510,16 +516,16 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
     # ---- sources
     src_rows = []
     for s in net.sources:
-        src_rows.append({**_source_row(s, files_for(net, s))})
+        src_rows.append({**_source_row(s, *files_for(net, s))})
     for n in net.nodes.values():
         for s in n.sources:
-            src_rows.append({"node": nref(n), **_source_row(s, files_for(n, s))})
+            src_rows.append({"node": nref(n), **_source_row(s, *files_for(n, s))})
     for a in net.arcs.values():
         for s in a.sources:
-            src_rows.append({"from": nref(a.parent), "to": nref(a.child), **_source_row(s, files_for(a, s))})
+            src_rows.append({"from": nref(a.parent), "to": nref(a.child), **_source_row(s, *files_for(a, s))})
     for sub in net.submodels.values():
         for s in sub.sources:
-            src_rows.append({"about_section": _section_path(net, sub.id), **_source_row(s, files_for(sub, s))})
+            src_rows.append({"about_section": _section_path(net, sub.id), **_source_row(s, *files_for(sub, s))})
 
     src_custom = sorted({k[1] for d in src_rows for k in d if isinstance(k, tuple)})
 
@@ -635,7 +641,7 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
                {"used": ["yes", "no"], "relation": [r for r in RELATIONS if r], "status": [s for s in STATUSES if s],
                 "confounding": [w for w in CONFOUNDING_WORDS.values() if w],
                 "style": ["dash", "dot"]}),
-        _sheet("Sources", SOURCE_ABOUT + SOURCE_FIELDS, src_rows, src_custom, ("citation", "quote", "src_notes"),
+        _sheet("Sources", SOURCE_ABOUT + SOURCE_FIELDS, src_rows, src_custom, ("citation", "quote", "long_quote", "src_notes"),
                {"src_used": ["yes", "no"], "study_type": R.settings(net)["types"], "corrections": [c for c in R.CORRECTIONS if c]}),
         _sheet("Probabilities", PROB_COLS, prob_rows),
         _sheet("Model numbers", MODEL_COLS, model_rows, (),
@@ -675,7 +681,7 @@ def workbook_kind(path: str) -> str:
     (Condition A, Condition B, measure, value), the layout the Evidence Library reads. "table": anything else,
     for example one row per case. "" when the file cannot be read."""
     try:
-        sheets = _read_all(path)
+        sheets = _read_all(path, keep=True)
     except Exception:       # noqa: BLE001
         return ""
     found, _rest = _find_sheets(sheets)
@@ -694,7 +700,21 @@ def looks_like_network(path: str) -> bool:
         return False
 
 
-def _read_all(path: str) -> dict:
+_last_read: dict = {}       # what workbook_kind just read, so that opening the workbook does not read it a second time
+
+
+def _read_all(path: str, keep: bool = False) -> dict:
+    st = os.stat(path)
+    key = (os.path.abspath(path), st.st_mtime_ns, st.st_size)
+    kept = _last_read.pop(key, None)
+    _last_read.clear()
+    out = kept if kept is not None else _read_sheets(path)
+    if keep:
+        _last_read[key] = out
+    return out
+
+
+def _read_sheets(path: str) -> dict:
     out = {}
     if os.path.splitext(path)[1].lower() in (".xlsx", ".xlsm"):
         for name in TB.xlsx_sheets(path):
@@ -737,7 +757,7 @@ def load(path: str) -> Network:
     if not found.get("nodes") and not found.get("connections"):
         raise ModelError("This workbook has no sheet the program can turn into a network. It looks for a sheet named "
                          "Nodes (with a Node column) or Connections (with From and To columns). "
-                         "Help > Save the Excel example shows the layout.")
+                         "File > Excel example workbook shows the layout.")
     net = Network(os.path.splitext(os.path.basename(path))[0])
     later_pending: dict[str, str] = {}      # node id -> name of the node it is the next-step copy of
     by_name: dict[str, str] = {}
@@ -1043,19 +1063,17 @@ def load(path: str) -> Network:
             holder.sources.append(s)
             by_uid[s.uid] = (holder, s)
             rep.add("sources")
-            for f in _items(t.get(row, "files")):
-                pending_files.append((holder, s, f, "", "", ""))
+            pending_files += _named_files(t, row, holder, s, rep)
     if "connections" in found:
         t = _Table(*found["connections"], CONN_COLS + QUICK_COLS + SOURCE_FIELDS)
-        if t.has("files"):
+        if t.has("files") or t.has("pdf"):
             for row in t.rows:
                 p, c = find_node(t.get(row, "from"), False), find_node(t.get(row, "to"), False)
                 arc = net.arcs.get((p.id, c.id)) if p is not None and c is not None else None
-                if arc is None or not t.get(row, "files"):
+                if arc is None or not (t.get(row, "files") or t.get(row, "pdf")):
                     continue
                 src = next((s for s in arc.sources if s.uid == t.get(row, "uid")), arc.sources[-1] if arc.sources else None)
-                for f in _items(t.get(row, "files")):
-                    pending_files.append((arc, src, f, "", "", ""))
+                pending_files += _named_files(t, row, arc, src, rep)
 
     # ---- files
     if "files" in found:
@@ -1176,7 +1194,7 @@ def _source_from(t: _Table, row, need_content: bool = True) -> Source | None:
         elif key == "src_used":
             s.used = bool(_yes(v, False))
             continue
-        elif key in ("files",):
+        elif key in ("files", "pdf"):
             continue
         elif key == "uid":
             s.uid = v
@@ -1185,7 +1203,7 @@ def _source_from(t: _Table, row, need_content: bool = True) -> Source | None:
             setattr(s, key, v)
         if key != "row_id":
             any_ = True
-    if not any_ and (need_content or not t.get(row, "files")):
+    if not any_ and (need_content or not (t.get(row, "files") or t.get(row, "pdf"))):
         return None
     s.corrections = R.correction_state(s.corrections) or s.corrections
     return s
@@ -1461,18 +1479,92 @@ def _read_probabilities(net, t: _Table, find_node, rep: Report):
         net.touch_params(n)
 
 
+def _file_names(text) -> list[str]:
+    """The files a cell names. A comma or a semicolon can be part of a file's name, so a cell is only split
+    there when every piece ends like a file name does."""
+    out = []
+    for line in str(text or "").splitlines():
+        line = line.strip()
+        for sep in (";", ","):
+            parts = [p.strip() for p in line.split(sep) if p.strip()]
+            if len(parts) > 1 and all(re.search(r"\.[A-Za-z0-9]{1,5}\"?$", p) for p in parts):
+                out += parts
+                break
+        else:
+            line = line.strip(";").strip()
+            if line:
+                out.append(line)
+    return out
+
+
+def _named_files(t: _Table, row, holder, src, rep: Report) -> list[tuple]:
+    """What the Files and PDF cells of one study name, as rows for _attach_files."""
+    out = [(holder, src, f, "", "", "") for f in _file_names(t.get(row, "files"))]
+    for f in _file_names(t.get(row, "pdf")):
+        if re.match(r"^https?://", f, re.I):
+            if src is not None and not src.url:
+                src.url = f
+            elif src is not None and src.url != f:
+                src.custom.setdefault("PDF", f)
+            continue
+        out.append((holder, src, f, "", "", "pdf"))
+    return out
+
+
+def _local_name(text: str) -> str:
+    """A file name as typed, without quotation marks; file:///C:/x%20y.pdf becomes C:/x y.pdf."""
+    name = text.strip().strip('"').strip()
+    if name.lower().startswith("file:"):
+        name = unquote(re.sub(r"^file:/{0,3}", "", name, flags=re.I))
+        if not re.match(r"^[A-Za-z]:", name):
+            name = "/" + name
+    return name
+
+
 def _attach_files(net, workbook_path, pending, rep: Report):
     """Bring in the pictures and files the workbook names. A plain file name is looked for in the folder
-    "<workbook name> files", then beside the workbook; a full path is used as it is."""
+    "<workbook name> files", then beside the workbook; a full path is used as it is. The paper's own PDF
+    (the PDF column) is never copied: the network keeps where it is. Pictures are copied, unless together
+    they would make the network file very large."""
     folder = os.path.dirname(os.path.abspath(workbook_path))
     stem = os.path.splitext(os.path.basename(workbook_path))[0]
-    done: dict[tuple, Attachment | None] = {}
+    where: dict[tuple, str | None] = {}
+    lost = set()            # each missing PDF is told once, however many studies name it
+
+    def look(name: str, pdf: bool) -> str | None:
+        """The file on disk, or None."""
+        if (name, pdf) not in where:
+            if os.path.isabs(name) or re.match(r"^[A-Za-z]:[\\/]|^\\\\", name):
+                tries = [name]
+            else:
+                rel = name if os.sep == "\\" else name.replace("\\", "/")
+                places = [stem + " files", "", "files", *(PDF_FOLDERS if pdf else ())]
+                tries = [os.path.normpath(os.path.join(folder, d, rel)) for d in places]
+            if pdf and not name.lower().endswith(".pdf"):
+                tries += [t + ".pdf" for t in tries]
+            where[(name, pdf)] = next((t for t in tries if os.path.isfile(t)), None)
+        return where[(name, pdf)]
+
+    rows = []
     for holder, src, text, caption, shown, embed in pending:
-        name = text.strip().strip('"')
-        if not name:
-            continue
+        name = _local_name(text)
+        if name:
+            pdf = embed == "pdf"
+            rows.append((holder, src, name, look(name, pdf), caption, shown, embed))
+    papers = {f for *_x, f, _c, _s, e in rows if f and e == "pdf"}      # also when the Files column names them again
+    rows = [(*r[:6], "pdf") if r[3] in papers and _yes(r[6]) is not True else r for r in rows]
+    small = {f: os.path.getsize(f) for *_x, f, _c, _s, e in rows if f and e != "pdf" and _yes(e) is None}
+    total = sum(v for v in small.values() if v <= EMBED_LIMIT)
+    too_much = total > EMBED_TOTAL
+    if too_much:
+        rep.note(f"The pictures and files add up to {total / 1024 ** 2:,.0f} MB, so the network keeps links to them and no "
+                 f"copies. Keep the folder “{stem} files” where it is.")
+    done: dict[tuple, Attachment | None] = {}
+    blobs: dict[str, str] = {}
+    for holder, src, name, full, caption, shown, embed in rows:
         leaf = re.split(r"[\\/]", name)[-1]
-        key = (id(holder), src.uid if src is not None else "", leaf.lower())
+        pdf = embed == "pdf"
+        key = (id(holder), src.uid if src is not None else "", os.path.normcase(full) if full else leaf.lower())
         if key in done:                       # named on a Sources row and again on the Files sheet
             a = done[key]
             if a is not None:
@@ -1481,31 +1573,40 @@ def _attach_files(net, workbook_path, pending, rep: Report):
                     a.name = shown
             continue
         absolute = os.path.isabs(name) or bool(re.match(r"^[A-Za-z]:[\\/]|^\\\\", name))
-        tries = [name] if absolute else [os.path.join(folder, stem + " files", name), os.path.join(folder, name),
-                                         os.path.join(folder, "files", name)]
-        full = next((p for p in tries if os.path.isfile(p)), None)
-        mime = file_type(leaf)
-        link = _yes(embed) is False
-        if full is None and not absolute:
+        mime = "application/pdf" if pdf else file_type(leaf)
+        link = pdf or _yes(embed) is False
+        if full is None and not absolute and not link:
             rep.note(f"The file “{name}” was not found next to the workbook, so it was not attached.", "file-missing")
             done[key] = None
             continue
-        if full is None or link:
-            a = Attachment(name=shown or leaf, mime=mime, path=full or name, caption=caption)
-            if full is None and not link:
+        if full is None:
+            a = Attachment(name=shown or leaf, mime=mime, path=name if absolute else os.path.join(folder, name), caption=caption)
+            if pdf and name not in lost:
+                lost.add(name)
+                rep.note(f"The PDF “{name}” was not found. Its name is kept, and the study opens it once it is there.", "pdf-missing")
+            elif not pdf:
                 rep.note(f"The file “{name}” was not found, so the network keeps a link to it and no copy.", "file-link")
+        elif link or (too_much and _yes(embed) is None):
+            a = Attachment(name=shown or os.path.basename(full), mime=mime, path=full, caption=caption)
         elif os.path.getsize(full) > EMBED_LIMIT:
             a = Attachment(name=shown or leaf, mime=mime, path=full, caption=caption)
             rep.note(f"The file “{leaf}” is large, so the network keeps a link to it and no copy.", "file-large")
         else:
-            with open(full, "rb") as f:
-                a = Attachment(name=shown or leaf, mime=mime, blob=net.add_blob(f.read()), caption=caption)
+            if full not in blobs:
+                try:
+                    with open(full, "rb") as f:
+                        blobs[full] = net.add_blob(f.read())
+                except OSError as e:
+                    rep.note(f"The file “{name}” could not be read ({e.strerror or e}), so it was not attached.", "file-unreadable")
+                    done[key] = None
+                    continue
+            a = Attachment(name=shown or leaf, mime=mime, blob=blobs[full], caption=caption)
         if src is not None:
             a.source = src.uid
             src.figures.append(a.uid)
         holder.attachments.append(a)
         done[key] = a
-        rep.add("files")
+        rep.add("PDFs" if a.linked and a.is_pdf else "files")
 
 
 def _apply_program_data(net, sheet, rep: Report):

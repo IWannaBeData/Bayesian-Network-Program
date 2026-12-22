@@ -10,9 +10,10 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import zipfile
 
-from ..core.model import Network
+from ..core.model import FORMAT_VERSION, Network
 
 README = """This is a network saved by OSBayN (Open Source Bayesian Network).
 
@@ -29,7 +30,23 @@ states last.
 
 
 def dumps(net: Network) -> str:
-    return json.dumps(net.to_dict(), ensure_ascii=False, indent=1)
+    from .. import __version__
+    d = net.to_dict()
+    return json.dumps({"format": d.pop("format", "dwm"), "version": d.pop("version", 1), "saved_by": __version__, **d},
+                      ensure_ascii=False, indent=1)
+
+
+def _newer(d: dict) -> str:
+    """The version of the program that wrote the file when that is a later one than this, else ""."""
+    from .. import __version__
+
+    def parts(v):
+        return tuple(int(x) for x in re.findall(r"\d+", str(v))[:3])
+    by = str(d.get("saved_by") or "")
+    if by and parts(by)[:2] > parts(__version__)[:2]:
+        return by
+    v = d.get("version")
+    return "a later version" if isinstance(v, int) and v > FORMAT_VERSION else ""
 
 
 def save(net: Network, path: str):
@@ -73,6 +90,7 @@ def load(path: str) -> Network:
     with zipfile.ZipFile(path) as z:
         d = json.loads(z.read("model.json").decode("utf-8"))
         net = Network.from_dict(d)
+        net.newer = _newer(d)
         names = z.namelist()
         for name in names:
             if name.startswith("blobs/") and len(name) > 6:
@@ -92,7 +110,10 @@ def save_json(net: Network, path: str):
 
 def load_json(path: str) -> Network:
     with open(path, encoding="utf-8") as f:
-        return Network.from_dict(json.load(f))
+        d = json.load(f)
+    net = Network.from_dict(d)
+    net.newer = _newer(d)
+    return net
 
 
 def to_bytes(net: Network) -> bytes:

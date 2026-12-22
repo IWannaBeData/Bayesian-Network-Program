@@ -7,6 +7,8 @@ piece of information comes after those that have it. "My rank" on a study (1 = f
 Ranking only sorts. It never changes a number in the model."""
 from __future__ import annotations
 
+from functools import lru_cache
+
 import re
 
 from .measures import parse_number
@@ -55,6 +57,7 @@ def number(text):
     return v if v is not None and v == v else None
 
 
+@lru_cache(maxsize=4096)
 def _words(text) -> list[str]:
     t = str(text or "").lower().replace("randomis", "randomiz").replace("metaanal", "meta anal")
     t = re.sub(r"\b(rct|randomized controlled trial|randomized clinical trial)\b", "randomized trial", t)
@@ -63,6 +66,11 @@ def _words(text) -> list[str]:
 
 def type_place(text, types) -> int | None:
     """Where a study's article type stands in the list: the first entry whose words all occur in it."""
+    return _type_place(str(text or ""), tuple(types))
+
+
+@lru_cache(maxsize=4096)            # a big library asks this of tens of thousands of studies, with few different answers
+def _type_place(text: str, types: tuple) -> int | None:
     have = _words(text)
     if not have:
         return None
