@@ -295,7 +295,9 @@ def test_dragging_a_point_and_its_bar(gui):
     w.table.setCurrentCell(0, 0)
     w._pasted("20\t10\t5\t15\n60\t40\t30\t50\n100\t70\t60\t80")
     steps = len(doc._undo)
+    w.chart.over = 59.0                     # the guide line of the mouse before the drag
     drag(w, spot(w, 60, 40), spot(w, 60, 60))
+    assert w.chart.over is None
     p = w.data["points"][1]
     assert p["y"] == pytest.approx(60, abs=1) and p["hi"] - p["lo"] == pytest.approx(20) and p["x"] == pytest.approx(60, abs=1)
     assert len(doc._undo) == steps + 1 and float(w.table.item(1, 1).text()) == pytest.approx(p["y"])

@@ -298,6 +298,7 @@ class DataChart(ChartWidget):
             if not self._went and (ev.position() - self._from).manhattanLength() < 4:
                 return
             self._went = True
+            self.over = None                # the guide line comes back with the next move of the mouse
             i, part = self.hold
             q = self.plot()
             pos = QPointF(min(max(ev.position().x(), q.left()), q.right()), min(max(ev.position().y(), q.top()), q.bottom()))
