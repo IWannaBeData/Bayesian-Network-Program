@@ -32,8 +32,18 @@ Studies
   range, Reference state (Nodes); Number status and the like (Connections); Impact factor (estimate), Compare group,
   Why this one (Sources). An equation may name its parents by name as well as by ID.
 
+Large and real files
+
+- Nodes and arrows with hundreds of studies or pictures open at once: long lists open in parts, and a picture is read when
+  it comes into view. The study in use is always in sight.
+- Sections and nodes that a workbook gives no place are laid out instead of lying on top of each other.
+- The window after opening a workbook says in one line how many pictures or PDFs were not found; the rest is under
+  Show Details. Pictures adding up to more than 50 MB are linked instead of copied, so the workbook opens quickly.
+- The value of a yes/no node in an equation is picked by name. Empty inputs of a calculator are not listed as gaps.
+
 Fixed
 
+- Long tables of risk factors and long equations pushed the right-hand panel wider than the window.
 - The number on a closed study card could be cut off at the right edge.
 - Files saved by 1.3 and earlier did not tell missing numbers from even ones. Nodes that hold only even numbers open as
   not known, with a notice; "50/50 is right" sets that straight.

@@ -1003,7 +1003,7 @@ TOPICS = [
      "the paper is (a full path, or a name that is looked for next to the workbook)</td></tr>"
      "<tr><td><b>Probabilities</b></td><td>the table numbers, one row per number, with intervals</td></tr>"
      "<tr><td><b>Model numbers</b></td><td>baselines, odds ratios and “chance alone” numbers of nodes not defined by a table</td></tr>"
-     "<tr><td><b>Files</b></td><td>pictures and files, kept in a folder next to the workbook. When they add up to more than 200 MB "
+     "<tr><td><b>Files</b></td><td>pictures and files, kept in a folder next to the workbook. When they add up to more than 50 MB "
      "the network links to them instead of copying them</td></tr></table>"
      "<p><b>Starting from nothing.</b> One sheet with two columns, <i>From</i> and <i>To</i>, is already a network: each name becomes "
      "a yes/no node and each row an arrow. Add the columns Citation, Measure, Value, 95% low and 95% high and each row is also a "

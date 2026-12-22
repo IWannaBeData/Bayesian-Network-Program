@@ -36,7 +36,7 @@ from ..core.model import (CHANCE, DECISION, DEF_EFFECTS, DEF_EXPR, DEF_NOISY, DE
 from . import tabular as TB
 
 EMBED_LIMIT = 25 * 1024 * 1024      # a bigger file is linked, not copied into the network
-EMBED_TOTAL = 200 * 1024 * 1024     # when the pictures of a workbook add up to more, all of them are linked
+EMBED_TOTAL = 50 * 1024 * 1024     # when the pictures of a workbook add up to more, all of them are linked
 FORMAT_MARK = "dwm-excel 1"
 
 # (key, header written, width, other headers understood)

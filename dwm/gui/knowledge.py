@@ -436,6 +436,8 @@ class BasisRow(QWidget):
         self.pick.setCurrentIndex(max(0, self.pick.findData(n.basis)))
         if not self.note.hasFocus():
             self.note.setText(n.basis_note)
+            self.note.setCursorPosition(0)
+            self.note.setToolTip(n.basis_note)
         self.note.setVisible(bool(n.basis_note) or n.basis in (G.GUESS, G.WORKED_OUT))
         self.origin.setText(f"From: {study_name(n, self.doc.net)}" if n.basis_from else "")
         self.origin.setVisible(bool(n.basis_from))
