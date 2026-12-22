@@ -256,7 +256,7 @@ def test_every_evidence_type_has_its_own_sign_and_the_key_lists_those_in_use(win
 
 
 def test_a_missing_number_is_one_small_sign_on_an_ordinary_box(win, monkeypatch):
-    """Isaac: "make it normal, but just remove the 50/50, or put a really tiny red exclamation mark on the box"."""
+    """An ordinary box, without 50/50, and a tiny red exclamation mark in its corner."""
     from dwm.gui import theme as T
     from dwm.gui.canvas import BoxItem
     drawn = []
