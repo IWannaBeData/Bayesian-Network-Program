@@ -237,7 +237,7 @@ class BoxItem(QGraphicsItem):
         color = T.ACCENT if c is None else T.UP if c.up else T.DOWN
         k = min(4.0, 1.0 / max(lod, 0.05)) if lod < 1 else 1.0
         p.setBrush(Qt.BrushStyle.NoBrush)
-        for w, a in ((9.0, 0.16), (5.5, 0.22), (2.2, 0.75)):
+        for w, a in ((5.0, 0.12), (2.0, 0.55)) if T.plain() else ((9.0, 0.16), (5.5, 0.22), (2.2, 0.75)):
             p.setPen(QPen(T.qc(color, int(255 * a * g)), w * k))
             p.drawRoundedRect(self.box().adjusted(-1.5, -1.5, 1.5, 1.5), radius + 1.5, radius + 1.5)
 
