@@ -839,6 +839,20 @@ TOPICS = [
           "Type “export” to see every export command.")
      + here("Enter jumps to the first result, wherever it lives, and opens its section if needed.")),
 
+    ("isolate", "Seeing what is going on", "One node by itself",
+     "See one node and only what it is connected to, and go through its connections one by one.",
+     "<p>Turn on <b>Isolate</b> and click a node. Everything else goes away: on the left is what leads to it, on the right what it leads to, "
+     "with the number of each connection on its line. The strongest come first.</p>"
+     "<ul><li>Click a neighbor to move on to it, and <b>‹ Back</b> to return.</li>"
+     "<li>Click a number to see the paper it comes from. <b>Makes sense</b>, <b>Not sure</b> and <b>Wrong</b> keep your judgment with the "
+     "connection, and <b>Next ›</b> takes you to the next one.</li>"
+     "<li>Purple is a number that was corrected (3.57 → 5.12: the paper's, then the one used) or that changes with another node. Click it to see why.</li>"
+     "<li><b>Copy picture</b> and <b>Save picture…</b> give a clean picture to show other people.</li></ul>"
+     "<p>Two percentages, such as 11.6% vs 5.1%, are the share with the first thing and the share without it.</p>"
+     + ex("Click <i>Late delivery</i>: heavy traffic and a storm stand on the left, a complaint on the right, and nothing else is on the screen.")
+     + here("The <b>Isolate</b> button above the canvas, or Ctrl+I. It is on from the start in a network of more than 60 nodes. Esc or "
+            "<b>Show everything</b> brings the whole network back.")),
+
     ("focus", "Seeing what is going on", "Focus on a neighborhood",
      "Dim everything except a node and what it touches.",
      "<p>In a large web it helps to look at one node with only its direct surroundings: its parents, its children, and the other parents "
@@ -1029,9 +1043,16 @@ TOPICS = [
 
     ("test", "Working with data", "Test accuracy",
      "Compare the network with one or more tables of real people.",
-     "<p>Add the data sets, choose the outcome and click <b>Run the test</b>. The app puts people in groups by what is known about them "
-     "(the same age group, smoking, blood pressure and so on), counts how many in each group really have the outcome, and asks the "
-     "network the same question.</p>"
+     "<p>Add the data sets and click <b>Run the test</b>. There are three tests.</p>"
+     "<p><b>Person by person.</b> Everything the file says about somebody is set, the outcome is left unknown, and the network's chance is "
+     "compared with what is real. Columns that give the answer away, such as the treatment of the outcome, are left out by themselves.</p>"
+     "<ul><li><b>Calibration</b>: of all people given about 80%, do about 80% have it? Then the dot lies on the diagonal.</li>"
+     "<li><b>Regression</b>: the same as one line. Slope 1 is perfect; below 1 the network is too sure of itself.</li>"
+     "<li><b>Telling people apart</b>: the chances of the people who have it and of those who do not. The less they overlap the better.</li></ul>"
+     "<p><b>Groups of similar people.</b> People are put in groups by a few things known about them, and the real share of each group is "
+     "compared with the network's answer.</p>"
+     "<p><b>What goes together.</b> How often every two things are found in the same person, really and in the network. The largest differences "
+     "come first. Two causes that nearly always come together, while the network treats them as separate, are counted twice.</p>"
      "<p><b>The data.</b> A .csv or .xlsx file with one row per person (or case) and one column per node, named like the node. The cells "
      "hold the node's states, such as yes and no; empty means not known. A yes/no column can also be named like one state of a node with several. "
      "If a column has another name, select the data set and click <b>Columns…</b> A column named “Survey weight” is used as the "
@@ -1040,11 +1061,12 @@ TOPICS = [
      "how far off you would be by giving everybody the average.</li>"
      "<li><b>Ranking</b>: of one person who has it and one who does not, how often the network gives the first the higher chance. 50% is a coin "
      "toss, 100% is perfect. It is also called AUC.</li>"
+     "<li><b>Slope</b>: see Regression above.</li>"
      "<li><b>Groups in range</b>: in how many groups the network's answer lies inside the 95% range of the real share.</li></ul>"
      + ex("In a made-up file, 200 smokers over 60 include 24 with the outcome: really 12%, and with 200 people the 95% range is 8% to 17%. If the "
           "network says 15% it is off by 3 points and inside the range.")
      + here("<b>Data → Test accuracy…</b> Every data set gets a row of its own; click one to see its groups. <b>Known about each person</b> "
-            "lists what the network is told. <b>Among</b> narrows the test to some of the people, for a network that is only about them. The app takes up to four things that come before the outcome in the network and tell the most about it, "
+            "lists what the network is told. <b>Among</b> narrows the test to some of the people, for a network that is only about them. With groups, the app takes up to four things that come before the outcome in the network and tell the most about it, "
             "and leaves out a column that is part of how the outcome is defined.")
      + note("Test with people the network's numbers do not come from. A network does well on the data it was made from, and that says little "
             "about other people. Groups of fewer than 60 people are not compared, because their real share is too uncertain.")),
@@ -1169,6 +1191,7 @@ TOPICS = [
      "<tr><td><b>Ctrl+K</b></td><td>Search nodes and commands</td></tr>"
      "<tr><td><b>N</b>, <b>A</b>, <b>V</b></td><td>Node tool, arrow tool, back to select</td></tr>"
      "<tr><td><b>T</b>, <b>W</b></td><td>Toggle target, toggle watch</td></tr>"
+     "<tr><td><b>Ctrl+I</b></td><td>Isolate: show one node and what it is connected to</td></tr>"
      "<tr><td><b>Ctrl+G</b></td><td>Group into section</td></tr>"
      "<tr><td><b>Ctrl+Z</b>, <b>Ctrl+Y</b></td><td>Undo, redo</td></tr>"
      "<tr><td><b>Ctrl+C</b>, <b>Ctrl+V</b></td><td>Copy and paste nodes; paste a picture onto the selected node or study</td></tr>"

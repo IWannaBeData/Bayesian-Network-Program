@@ -12,11 +12,13 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
 from ..core import accuracy as A
 from ..core import medical as MD
 from ..core import patients as P
+from ..core import together as G
 from ..core.model import CHANCE
 from . import theme as T
 from .charts import ChartWidget, _elide, pct, tick_pct
 from .document import settings
 from .panels import cell, make_table
+from .pairchart import PairChart
 from .personchart import PersonChart
 from .widgets import HelpButton, button, hint, info, link, natural_key, reading, row, run_dialog
 
@@ -234,7 +236,7 @@ class KnownDialog(QDialog):
         self.auto = QCheckBox("Everything, except what gives the answer away" if single else
                               f"Let the program choose (up to {MOST} that tell the most)")
         lay.addWidget(self.auto)
-        self.no = QCheckBox("An empty cell counts as no for a diagnosis")
+        self.no = QCheckBox(f"An empty cell counts as no, for nodes of the type {MD.DIAGNOSES}")
         self.no.setToolTip("Not for the outcome, and not for signs and laboratory tests: those stay unknown when nobody measured them")
         self.no.setChecked(no)
         self.no.setVisible(single)
@@ -303,6 +305,13 @@ SLOPE = ("The slope of the regression of what is real on what the network says. 
          "above 1 it is not sure enough.")
 
 
+PAIR_COLUMNS = [("Data set", ""), ("People", ""), ("Pairs", "Every two columns with enough people"),
+                ("Fit", f"The odds ratios of the people and of the network are within a factor of {G.CLOSE:g}, or the difference moves hardly anybody"),
+                ("Too weak", "They really go together, or avoid each other, more than in the network"),
+                ("Too strong", "The network ties them together more than they really are"),
+                ("Other way round", "They really go together and the network says they avoid each other, or the reverse")]
+
+
 class AccuracyDialog(QDialog):
     COLUMNS = ["Data set", "People", "Really have it", "Network says", "Off by", "Ranking", "Groups in range"]
     TIPS = ["", "People with all the values the test needs", "The share that really has the outcome", "The average chance the network gives them",
@@ -319,6 +328,7 @@ class AccuracyDialog(QDialog):
         if kept is None:
             kept = self.home._accuracy_kept = {"tables": [], "off": set(), "names": {}}
         kept.setdefault("single", True)
+        kept.setdefault("pairs", False)         # what goes together; then "single" does not matter
         kept.setdefault("no", False)
         self.kept = kept                # the files stay open until the window of the network closes
         self.sets, self.results, self.factors, self.job, self.asked = {}, {}, None, None, None
@@ -344,9 +354,11 @@ class AccuracyDialog(QDialog):
         self.mode = QComboBox()
         self.mode.addItem("Person by person", True)
         self.mode.addItem("Groups of similar people", False)
-        self.mode.setCurrentIndex(0 if kept["single"] else 1)
+        self.mode.addItem("What goes together", "pairs")
+        self.mode.setCurrentIndex(2 if kept["pairs"] else 0 if kept["single"] else 1)
         self.mode.setToolTip("Person by person: everything known about somebody is set, the outcome is left unknown, and the network's "
-                             "chance is compared with what is real.\nGroups: people who share up to a few things are compared together.")
+                             "chance is compared with what is real.\nGroups: people who share up to a few things are compared together.\n"
+                             "What goes together: how often every two things are found in the same person, really and in the network.")
         self.mode.activated.connect(self._mode_picked)
         self.many = QComboBox()
         for text, k in ((f"{SOME:,} people each", SOME), ("10,000 people each", 10000), ("everybody", None)):
@@ -363,8 +375,17 @@ class AccuracyDialog(QDialog):
         self.who.setMaxVisibleItems(24)
         self.who.setToolTip("Test with everybody, or only with the people who have one value in one column")
         self.who.activated.connect(lambda _i: self._match())
-        lay.addWidget(row(QLabel("Outcome"), self.outcome, QLabel("among"), self.who, None, self.b_run))
-        lay.addWidget(row(QLabel("Test"), self.mode, self.many, self.l_known, None))
+        self.l_outcome = QLabel("Outcome")
+        self.about = QComboBox()
+        self.about.setMinimumWidth(260)
+        self.about.setMaxVisibleItems(24)
+        self.about.setToolTip("Show every pair, or only the pairs with one node")
+        self.about.activated.connect(lambda _i: self._show())
+        self.wrong = QCheckBox("Only what does not fit")
+        self.wrong.setChecked(True)
+        self.wrong.toggled.connect(lambda _on: self._show())
+        lay.addWidget(row(self.l_outcome, self.outcome, QLabel("among"), self.who, None, self.b_run))
+        lay.addWidget(row(QLabel("Test"), self.mode, self.many, self.l_known, self.about, self.wrong, None))
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
         self.bar.setFixedHeight(8)
@@ -381,9 +402,15 @@ class AccuracyDialog(QDialog):
         self.scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         self.scroll.setWidget(self.chart)
         lay.addWidget(self.scroll, 4)
+        self.pairs = PairChart()
+        self.pair_scroll = QScrollArea()
+        self.pair_scroll.setWidgetResizable(True)
+        self.pair_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.pair_scroll.setWidget(self.pairs)
+        lay.addWidget(self.pair_scroll, 5)
         self.persons = PersonChart()
         lay.addWidget(self.persons, 5)
-        self.l_copy = link("Copy the picture", lambda: (self.persons if self.kept["single"] else self.chart).copy_image())
+        self.l_copy = link("Copy the picture", lambda: self._picture().copy_image())
         self.b_save = button("Save the results…", self.save)
         lay.addWidget(row(self.l_copy, None, self.b_save, button("Close", self.reject)))
         self._match()
@@ -526,9 +553,14 @@ class AccuracyDialog(QDialog):
             self._fill()
 
     # ---- the test
+    def _picture(self):
+        return self.pairs if self.kept["pairs"] else self.persons if self.kept["single"] else self.chart
+
     def _mode_picked(self, _i=0):
-        if self.mode.currentData() != self.kept["single"]:
-            self.kept["single"] = self.mode.currentData()
+        mode = self.mode.currentData()
+        now = (mode == "pairs", self.kept["single"] if mode == "pairs" else mode)
+        if now != (self.kept["pairs"], self.kept["single"]):
+            self.kept["pairs"], self.kept["single"] = now
             self.results, self.asked, self.factors = {}, None, None
             self._fill()
 
@@ -554,7 +586,42 @@ class AccuracyDialog(QDialog):
             self.factors = dlg.choice()
             self._buttons()
 
+    def _run_pairs(self):
+        sets = [p for p in self.active() if p.n]
+        if not sets or self.job is not None:
+            return
+        net = self.doc.net.copy()
+        self.results, self.asked = {}, None
+        self._fill()
+
+        def work(tell, stopped):
+            tell(("at", 0, 1, "Drawing people from the network"))
+            drawn = G.Drawn(net, {i for p in sets for i in p.data})
+
+            def progress(done, of):
+                tell(("at", done / of, 1, f"Drawing people from the network: {done:,} of {of:,}"))
+                return not stopped()
+            drawn.counts(progress=progress)
+            for k, p in enumerate(sets):
+                tell(("at", k, len(sets), p.name))
+                if stopped():
+                    raise InterruptedError
+                tell(("test", p.path, G.compare(net, p, drawn)))
+
+        def ended(text):
+            self.said.setText(text)
+            together = G.pooled(list(self.results.values()))
+            if together is not None:
+                self.results[ALL] = together
+            self._fill()
+            if together is not None:
+                self.table.setCurrentCell(0, 0)
+        self._start(work, ended)
+
     def run(self):
+        if self.kept["pairs"]:
+            self._run_pairs()
+            return
         nid = self.outcome.currentData()
         sets = [p for p in self.active() if nid in p.data and p.n]
         if nid is None or not sets or self.job is not None:
@@ -654,7 +721,12 @@ class AccuracyDialog(QDialog):
     # ---- showing it
     def _buttons(self):
         busy = self.job is not None
-        ready = self.outcome.currentData() is not None
+        pairs = self.kept["pairs"]
+        ready = self.outcome.currentData() is not None if not pairs else any(p.n for p in self.active())
+        for w in (self.l_outcome, self.outcome, self.l_known):
+            w.setVisible(not pairs)
+        for w in (self.about, self.wrong):
+            w.setVisible(pairs and bool(self.results))
         for w in (self.b_files, self.b_folder, self.outcome, self.who, self.mode, self.many):
             w.setEnabled(not busy)
         self.table.setEnabled(True)
@@ -667,8 +739,8 @@ class AccuracyDialog(QDialog):
         shown = bool(self.results)
         self.b_save.setEnabled(shown and not busy)
         single = self.kept["single"]
-        self.many.setVisible(single)
-        self.l_copy.setEnabled(self.persons.test is not None if single else bool(self.chart.sections))
+        self.many.setVisible(single and not pairs)
+        self.l_copy.setEnabled(bool(self.pairs.rows) if pairs else self.persons.test is not None if single else bool(self.chart.sections))
         names = [self.doc.net.nodes[i].name for i in self.factors or () if i in self.doc.net.nodes]
         self.l_known.setText("Known about each person: " + (", ".join(names) if 0 < len(names) <= 3 else f"{len(names)} things you chose" if names
                                                             else "everything in the file" if single else "the program chooses"))
@@ -678,10 +750,16 @@ class AccuracyDialog(QDialog):
         at = self._selected()
         t.blockSignals(True)
         t.setRowCount(0)
-        single = self.kept["single"]
-        t.horizontalHeaderItem(6).setText("Slope" if single else self.COLUMNS[6])
-        t.horizontalHeaderItem(6).setToolTip(SLOPE if single else self.TIPS[6])
-        t.horizontalHeaderItem(4).setToolTip(OFF if single else self.TIPS[4])
+        single, pairs = self.kept["single"], self.kept["pairs"]
+        for c, (words, tip) in enumerate(zip(self.COLUMNS, self.TIPS)):
+            if c == 6 and single:
+                words, tip = "Slope", SLOPE
+            elif c == 4 and single:
+                tip = OFF
+            if pairs:
+                words, tip = PAIR_COLUMNS[c]
+            t.horizontalHeaderItem(c).setText(words)
+            t.horizontalHeaderItem(c).setToolTip(tip)
         points = lambda x: "–" if x != x else f"{100 * x:.1f}"        # noqa: E731
         for k, tab in enumerate(self.kept["tables"]):
             p = self.sets.get(tab.path)
@@ -695,6 +773,8 @@ class AccuracyDialog(QDialog):
             t.setItem(k, 0, it)
             if res is None:
                 cells = [f"{p.n:,}", "nobody of this kind" if not p.n else f"{len(p.matched)} columns match" if p.matched else "no column matches", "", "", "", ""]
+            elif pairs:
+                cells = self._pair_cells(res)
             elif res.problem:
                 cells = [f"{res.people:,}" if res.people else "", res.problem, "", "", "", ""]
             else:
@@ -714,7 +794,7 @@ class AccuracyDialog(QDialog):
         together = self.results.get(ALL)
         if together is not None:
             t.insertRow(0)
-            cells = [together.name, f"{together.people:,}", pct(together.real), pct(together.network), points(together.miss) + " points",
+            cells = [together.name, *self._pair_cells(together)] if pairs else [together.name, f"{together.people:,}", pct(together.real), pct(together.network), points(together.miss) + " points",
                      "–" if together.ranking != together.ranking else f"{100 * together.ranking:.0f}%",
                      "–" if together.line is None else f"{together.line.slope:.2f}"]
             for c, text in enumerate(cells):
@@ -729,6 +809,49 @@ class AccuracyDialog(QDialog):
         t.blockSignals(False)
         self._show()
 
+    @staticmethod
+    def _pair_cells(res) -> list:
+        if res.problem:
+            return [f"{res.people:,}", res.problem, "", "", "", ""]
+        return [f"{res.people:,}", f"{len(res.pairs):,}", *(f"{res.count(v):,}" for v in (G.FITS, G.WEAK, G.STRONG, G.OPPOSITE))]
+
+    def _abouts(self, net, res):
+        """The nodes one can look at, the ones with the largest differences first."""
+        at, far = self.about.currentData(), {}
+        for x in res.pairs if res is not None else ():
+            for i in (x.a, x.b):
+                far[i] = far.get(i, 0.0) + (abs(x.gap) if x.verdict not in (G.FITS, G.UNSURE) else 0.0)
+        self.about.clear()
+        self.about.addItem("Every pair", None)
+        for i in sorted(far, key=lambda i: (-far[i], net.nodes[i].name.lower())):
+            self.about.addItem("Pairs with " + net.nodes[i].name, i)
+        self.about.setCurrentIndex(max(0, self.about.findData(at)))
+
+    def _show_pairs(self, net, res):
+        good = res is not None and not res.problem and all(i in net.nodes for x in res.pairs for i in (x.a, x.b))
+        self._abouts(net, res if good else None)
+        shown, one = [], self.about.currentData()
+        if good:
+            shown = [x for x in res.pairs if (one is None or one in (x.a, x.b))
+                     and (not self.wrong.isChecked() or x.verdict not in (G.FITS, G.UNSURE))]
+        title = f"What goes together{' with ' + net.nodes[one].name if one else ''}, {res.name}" if good else ""
+        self.pairs.set_pairs(net, title, shown)
+        self.pair_scroll.setVisible(bool(shown))
+        if good:
+            fit, of = res.count(G.FITS), len(res.pairs)
+            out = [f"<b>{fit:,} of {of:,} pairs go together in the network as they do in real people.</b>",
+                   "The largest differences come first." if shown else "Nothing to show here."]
+            loose = sum(x.verdict == G.WEAK and not x.linked and 1 / 1.1 < x.net_ratio < 1.1 for x in res.pairs)
+            if loose:
+                out.append(f"{loose:,} go together really while the network treats them as having nothing to do with each other: "
+                           "then their effects can be counted twice.")
+            small = [f"{words}: {', '.join(net.nodes[i].name for i in left if i in net.nodes)}." for words, left in (
+                ("Left out, no frequency in the network", res.skipped), ("Left out, only asked of some people", res.partial)) if left]
+            if res.same:
+                small.append("Everybody here, also in the network: " + A.group_words(net, tuple(res.same.items())) + ".")
+            self.reading.setText(" ".join(out) + (f" <span style='color:{T.TEXT_2}'>{' '.join(small)}</span>" if small else ""))
+        return good
+
     def _show(self):
         net = self.doc.net
         tab = self._selected()
@@ -736,12 +859,20 @@ class AccuracyDialog(QDialog):
         first = self.table.item(self.table.currentRow(), 0) if self.table.currentRow() >= 0 else None
         together = first is not None and first.data(Qt.ItemDataRole.UserRole) == ALL
         res = self.results.get(ALL if together else tab.path if tab is not None else None)
-        good = res is not None and not res.problem and all(i in net.nodes for i in [res.nid, *(res.used if single else res.factors)])
-        self.chart.set_test(net, res if good and not single else None)
+        if self.kept["pairs"]:
+            good, single = self._show_pairs(net, res), False
+        else:
+            self.pairs.set_pairs(net, "", [])
+            self.pair_scroll.setVisible(False)
+            good = res is not None and not res.problem and all(i in net.nodes for i in [res.nid, *(res.used if single else res.factors)])
+        plain = good and not self.kept["pairs"]
+        self.chart.set_test(net, res if plain and not single else None)
         self.scroll.setVisible(bool(self.chart.sections))
-        self.persons.set_test(net, res if good and single else None)
+        self.persons.set_test(net, res if plain and single else None)
         self.persons.setVisible(self.persons.test is not None)
-        if good:
+        if good and not plain:
+            pass
+        elif good:
             self.reading.setText(self._person_words(res) if single else self._words(res))
         elif res is not None:
             self.reading.setText(res.problem)
@@ -808,15 +939,20 @@ class AccuracyDialog(QDialog):
 
     def save(self):
         tests = [self.results[k] for k in [ALL, *(t.path for t in self.kept["tables"])] if k in self.results]
-        if not tests or self.asked not in self.doc.net.nodes:
+        pairs = self.kept["pairs"]
+        if not tests or not pairs and self.asked not in self.doc.net.nodes:
             return
         st = settings()
-        name = f"Accuracy - {self.doc.net.nodes[self.asked].name}.xlsx".replace("/", "-").replace(":", "-")
+        name = f"Accuracy - {'what goes together' if pairs else self.doc.net.nodes[self.asked].name}.xlsx".replace("/", "-").replace(":", "-")
         path, _ = QFileDialog.getSaveFileName(self, "Save the results", os.path.join(st.value("export_dir", "") or "", name), "Excel (*.xlsx)")
         if not path:
             return
         from ..io.tabular import write_xlsx
-        if self.kept["single"]:
+        if pairs:
+            one, two = G.rows(self.doc.net, tests)
+            sheets = [{"name": "Data sets", "rows": one, "widths": [44] + [14] * 7 + [70]},
+                      {"name": "Pairs", "rows": two, "widths": [44, 34, 34, 12, 22] + [14] * 8 + [26] + [14] * 4}]
+        elif self.kept["single"]:
             one, two, three = P.person_rows(self.doc.net, tests)
             sheets = [{"name": "Data sets", "rows": one, "widths": [44, 28] + [14] * 15 + [40]},
                       {"name": "Calibration", "rows": two, "widths": [44, 28] + [14] * 9},
