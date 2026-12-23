@@ -1044,7 +1044,7 @@ TOPICS = [
      + ex("In a made-up file, 200 smokers over 60 include 24 with the outcome: really 12%, and with 200 people the 95% range is 8% to 17%. If the "
           "network says 15% it is off by 3 points and inside the range.")
      + here("<b>Data → Test accuracy…</b> Every data set gets a row of its own; click one to see its groups. <b>Known about each person</b> "
-            "lists what the network is told. The app takes up to four things that come before the outcome in the network and tell the most about it, "
+            "lists what the network is told. <b>Among</b> narrows the test to some of the people, for a network that is only about them. The app takes up to four things that come before the outcome in the network and tell the most about it, "
             "and leaves out a column that is part of how the outcome is defined.")
      + note("Test with people the network's numbers do not come from. A network does well on the data it was made from, and that says little "
             "about other people. Groups of fewer than 60 people are not compared, because their real share is too uncertain.")),

@@ -229,6 +229,48 @@ def people(net: Network, t: Table, mapping: dict | None = None) -> People:
     return p
 
 
+def choices(tables) -> list[tuple]:
+    """[(column, value)] that can narrow the tables to some of their people: columns with 2 to 6 different values."""
+    seen = {}
+    for t in tables:
+        for h, (_codes, values) in zip(t.header, t.columns):
+            have = [str(v).strip() for v in values if _plain(v) not in MISSING]
+            if h and 0 < len(have) <= 6 and _plain(h) not in CLUSTERED:
+                name, got = seen.setdefault(_plain(h), (h, {}))
+                got.update({_plain(v): v for v in have if _plain(v) not in got})
+    return [(h, v) for _k, (h, got) in sorted(seen.items()) for _p, v in sorted(got.items(), reverse=True) if len(got) > 1]
+
+
+def meant_for(title: str, tables) -> tuple | None:
+    """A network called "People who have diabetes: ..." is about these people only: the column and value that pick them, if the tables
+    have one. With several (type 1 and type 2 diabetes), the one with the most people."""
+    m = re.match(r"people (?:who have|with) ([^:,(]+)", _plain(title))
+    if not m:
+        return None
+    found = {}
+    for t in tables:
+        for h, (codes, values) in zip(t.header, t.columns):
+            if _plain(h) == m[1].strip() or _plain(h).endswith(" " + m[1].strip()):
+                yes = [i for i, v in enumerate(values) if _yes_no(v) == 1]
+                if yes:
+                    k = _plain(h)
+                    found[k] = (found.get(k, (0,))[0] + int(np.isin(codes, yes).sum()), h, values[yes[0]])
+    return max(found.values(), key=lambda x: x[0])[1:] if found else None
+
+
+def only(p: People, t: Table, column: str, value: str) -> People:
+    """The people of a table with this value in this column."""
+    c = next((k for k, h in enumerate(t.header) if _plain(h) == _plain(column)), None)
+    keep = np.zeros(t.n, dtype=bool)
+    if c is not None:
+        codes, values = t.columns[c]
+        same = _yes_no(value)
+        keep = np.isin(codes, [i for i, v in enumerate(values) if _plain(v) == _plain(value) or (same >= 0 and _yes_no(v) == same)])
+    cut = lambda a: None if a is None else a[keep]              # noqa: E731
+    return People(p.name, p.path, int(keep.sum()), {i: a[keep] for i, a in p.data.items()}, cut(p.weight), cut(p.fasting), p.clustered,
+                  p.matched, p.unread, p.needs_fasting)
+
+
 def _yes_no(v) -> int:
     from .learn import FALSE_WORDS, TRUE_WORDS
     s = _plain(v)

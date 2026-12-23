@@ -280,3 +280,31 @@ def test_a_column_can_be_matched_by_hand(win, tmp_path):
     d.b_run.click()
     d.wait()
     assert d.results[t.path].people == 400
+
+
+def test_only_some_of_the_people(win, tmp_path):
+    app, w, d = win
+    head, rows = cases(w.doc.net, 1200)
+    head = head + ["Type 1 diabetes", "Type 2 diabetes"]
+    rows = [r + ["yes" if k % 10 == 0 else "no", "yes" if k % 3 == 0 else "no"] for k, r in enumerate(rows)]
+    a = write(tmp_path / "with.csv", head, rows)
+    b = write(tmp_path / "without.csv", head[:6], [r[:6] for r in rows])
+    t = A.read(a)
+    assert A.meant_for("People who have diabetes: Stroke", [t]) == ("Type 2 diabetes", "yes") and A.meant_for("Stroke", [t]) is None
+    assert A.meant_for("People with asthma: Stroke", [t]) is None
+    assert ("Older age", "no") in A.choices([t]) and not any(h == "Person" for h, _v in A.choices([t]))
+    w.doc.net.name = "People who have diabetes: Ill"
+    d.load([a, b])
+    d.wait()
+    assert d.who.currentText() == "Type 2 diabetes: yes"
+    d.outcome.setCurrentIndex(d.outcome.findData("ill"))
+    d.b_run.click()
+    d.wait()
+    assert list(d.results) == [a] and d.results[a].people == 400
+    assert d.results[a].cases == sum(r[4] == "yes" for r in rows if r[7] == "yes")
+    assert "nobody" in d.table.item(1, 2).text()
+    d.who.setCurrentIndex(0)
+    d.who.activated.emit(0)
+    d.b_run.click()
+    d.wait()
+    assert [r.people for r in d.results.values()] == [1200, 1200]

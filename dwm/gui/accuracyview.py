@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
                                QListWidget, QListWidgetItem, QProgressBar, QScrollArea, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..core import accuracy as A
+from ..core import medical as MD
 from ..core.model import CHANCE
 from . import theme as T
 from .charts import ChartWidget, _elide, pct, tick_pct
@@ -322,7 +323,13 @@ class AccuracyDialog(QDialog):
         self.outcome.activated.connect(self._outcome_picked)
         self.l_known = link("Known about each person: the program chooses", self.known, "Choose what the network is told about each person")
         self.b_run = button("Run the test", self.run, primary=True)
-        lay.addWidget(row(QLabel("Outcome"), self.outcome, self.l_known, None, self.b_run))
+        self.who = QComboBox()
+        self.who.setMinimumWidth(200)
+        self.who.setMaxVisibleItems(24)
+        self.who.setToolTip("Test with everybody, or only with the people who have one value in one column")
+        self.who.activated.connect(lambda _i: self._match())
+        lay.addWidget(row(QLabel("Outcome"), self.outcome, QLabel("among"), self.who, None, self.b_run))
+        lay.addWidget(row(self.l_known, None))
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
         self.bar.setFixedHeight(8)
@@ -404,11 +411,28 @@ class AccuracyDialog(QDialog):
 
     def _match(self):
         """The tables against the network's nodes; the results so far no longer hold."""
-        net = self.doc.net
-        self.sets = {t.path: A.people(net, t, self._mapping(t)) for t in self.kept["tables"]}
+        self._who()
+        self.sets = {t.path: self._people(t) for t in self.kept["tables"]}
         self.results, self.asked = {}, None
         self._outcomes()
         self._fill()
+
+    def _people(self, t):
+        p = A.people(self.doc.net, t, self._mapping(t))
+        some = self.who.currentData()
+        return A.only(p, t, *some) if some else p
+
+    def _who(self):
+        """Everybody, or some of the people. A network that says in its title whom it is about starts with these."""
+        tables = self.kept["tables"]
+        now = self.who.currentData() if self.who.count() > 1 else A.meant_for(self.doc.net.name, tables)
+        self.who.clear()
+        self.who.addItem("everybody", None)
+        for h, v in A.choices(tables):
+            self.who.addItem(f"{h}: {v}", (h, v))
+        if now:
+            k = next((k for k in range(1, self.who.count()) if A._plain(self.who.itemText(k)) == A._plain(f"{now[0]}: {now[1]}")), 0)
+            self.who.setCurrentIndex(k)
 
     def _outcomes(self):
         net = self.doc.net
@@ -423,7 +447,7 @@ class AccuracyDialog(QDialog):
             picked = self.parent().scene.selected()[0]
         except (AttributeError, IndexError):
             pass
-        ends = [i for i in ids if (net.nodes[i].diagnostic_type or "") in ("Diagnoses", "Complications", "Outcomes")]
+        ends = [i for i in ids if (net.nodes[i].diagnostic_type or "") in (MD.DIAGNOSES, MD.COMPLICATIONS, MD.OUTCOMES)]
         first = next((i for i in [now, *picked, *[i for i in ids if net.nodes[i].target], *ends, *ids] if i in ids), None)
         self.outcome.setCurrentIndex(max(0, self.outcome.findData(first)) if ids else -1)
         if now is not None and self.outcome.currentData() != now:
@@ -480,7 +504,7 @@ class AccuracyDialog(QDialog):
 
     def run(self):
         nid = self.outcome.currentData()
-        sets = [p for p in self.active() if nid in p.data]
+        sets = [p for p in self.active() if nid in p.data and p.n]
         if nid is None or not sets or self.job is not None:
             return
         net = self.doc.net.copy()                   # the test goes on with this network, whatever is changed meanwhile
@@ -550,7 +574,7 @@ class AccuracyDialog(QDialog):
     def _buttons(self):
         busy = self.job is not None
         ready = self.outcome.currentData() is not None
-        for w in (self.b_files, self.b_folder, self.outcome):
+        for w in (self.b_files, self.b_folder, self.outcome, self.who):
             w.setEnabled(not busy)
         self.table.setEnabled(True)
         self.b_run.setEnabled(not busy and ready)
@@ -575,7 +599,7 @@ class AccuracyDialog(QDialog):
         for k, tab in enumerate(self.kept["tables"]):
             p = self.sets.get(tab.path)
             if p is None:
-                p = self.sets[tab.path] = A.people(self.doc.net, tab, self._mapping(tab))
+                p = self.sets[tab.path] = self._people(tab)
             res = self.results.get(tab.path)
             t.insertRow(k)
             it = cell(tab.name, data=tab.path, tip=tab.path)
@@ -583,7 +607,7 @@ class AccuracyDialog(QDialog):
             it.setCheckState(Qt.CheckState.Unchecked if tab.path in self.kept["off"] else Qt.CheckState.Checked)
             t.setItem(k, 0, it)
             if res is None:
-                cells = [f"{p.n:,}", f"{len(p.matched)} columns match" if p.matched else "no column matches", "", "", "", ""]
+                cells = [f"{p.n:,}", "nobody of this kind" if not p.n else f"{len(p.matched)} columns match" if p.matched else "no column matches", "", "", "", ""]
             elif res.problem:
                 cells = [f"{res.people:,}" if res.people else "", res.problem, "", "", "", ""]
             else:
@@ -628,11 +652,12 @@ class AccuracyDialog(QDialog):
         net = self.doc.net
         out = []
         if t.miss == t.miss:
-            out.append(f"<b>In a group of similar people the network is off by {100 * t.miss:.1f} points on average.</b> "
-                       f"Giving everybody the average of this data set would be off by {100 * t.miss_same:.1f}.")
+            start = "In a group of similar people the network" if t.factors else "The network"
+            out.append(f"<b>{start} is off by {100 * t.miss:.1f} points on average.</b>"
+                       + (f" Giving everybody the average of this data set would be off by {100 * t.miss_same:.1f}." if t.factors else ""))
         else:
             out.append(f"<b>There are too few people to compare groups</b> (that takes {A.MIN_GROUP} people in a group).")
-        if t.ranking == t.ranking:
+        if t.ranking == t.ranking and t.factors:
             out.append(f"Of one person who has it and one who does not, it gives the first the higher chance {100 * t.ranking:.0f} times in 100 "
                        "(50 is a coin toss).")
         names = [net.nodes[i].name for i in t.factors]
