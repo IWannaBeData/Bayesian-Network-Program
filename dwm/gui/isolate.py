@@ -13,6 +13,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QFontMetricsF, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QMenu, QScrollArea, QVBoxLayout, QWidget
 
+from ..core import definitions as D
 from ..core import linknumbers as K
 from ..core import medical as MD
 from ..core import onepaper as OP
@@ -85,6 +86,71 @@ def _first_number(text: str) -> float | None:
     return float(m[1]) if m else None
 
 
+def _printed(net: Network, a, effects, papers, words, own) -> str:
+    """What the papers say, when the calculation uses another number; else ""."""
+    used = [e["v"] for e in effects if e["v"]]
+    said = papers or ([own] if own else [])
+    if not used or not said or min(used + said) <= 0:
+        return ""
+    # "Number: female: OR 0.68" on an arrow whose ratio is that of the men: the same comparison, seen from the other side
+    p = net.nodes[a.parent]
+    if p.n == 2 and len(said) == 1:
+        other = next((x.name for x in p.states if x.name != effects[0]["level"]), "")
+        if re.search(rf"\bNumber: {re.escape(other)}:", a.description or ""):
+            said = [1 / said[0]]
+    far = lambda v, x: min(abs(math.log(v / x)), abs(math.log(v * x))) > SAME          # noqa: E731
+    if len(said) == len(used):              # a number for each state
+        other_number = any(far(v, x) for v, x in zip(sorted(used), sorted(said)))
+    else:                                   # some states may have the numbers of other papers: that is no correction
+        other_number = all(far(v, x) for v in used for x in said)
+    if not other_number:
+        return ""
+    mine = "OR" if effects[0]["kind"] == "odds" else "RR"
+    word = words[0] if papers and len(set(words)) == 1 else mine
+    text = num(min(said)) if len(said) == 1 else f"{num(min(said))} to {num(max(said))}"
+    return text if word == mine else f"{word} {text}"
+
+
+def situation(net: Network, n: Number) -> tuple[list, list, list]:
+    """(rules that hold with the findings as they are, rules that may still hold, the names of the boxes these wait for).
+    The arrow is looked at for somebody who has what it starts from, whichever state that is."""
+    rules = (net.nodes[n.key[1]].effects or {}).get("rules") or []
+    known = {i: e.get("state") for i, e in net.evidence.items() if e.get("kind", "hard") in ("hard", "do") and e.get("state")}
+    on, may, names = [], [], []
+    for i in n.rules:
+        when = {q: states for q, states in (rules[i].get("when") or {}).items() if q != n.key[0]}
+        fits = [known[q] in states if q in known else None for q, states in when.items()]
+        either = rules[i].get("any")
+        if (any(f is True for f in fits) if either else all(f is True for f in fits)):
+            on.append(i)
+        elif either and any(f is None for f in fits) or not either and False not in fits:
+            may.append(i)
+            names += [net.nodes[q].name for q, f in zip(when, fits) if f is None and q in net.nodes]
+    return on, may, list(dict.fromkeys(names))
+
+
+def in_force(net: Network, n: Number) -> str:
+    """The number the findings lead to, "" when it is the arrow's own or still depends on something."""
+    on, may, _names = situation(net, n)
+    if may or not on:
+        return ""
+    p, child = net.nodes[n.key[0]], net.nodes[n.key[1]]
+    rules = child.effects["rules"]
+    on = sorted(on, key=lambda i: (-D.rule_rank(rules[i]), i))
+    if any(rules[i].get("times") or rules[i].get("any") for i in on):
+        return ", ".join(dict.fromkeys(RU.value_text(net, child, rules[i]) for i in on))
+    best = {}                               # {state: the closest rule}
+    for i in on:
+        for s in (rules[i].get("when") or {}).get(p.id) or [""]:
+            best.setdefault(s, i)
+    found = list(dict.fromkeys(best.values()))
+    values = [x[0] for i in found for x in RU.ratios(net, child, rules[i])]
+    if len(found) == 1 or child.n > 2:
+        return " / ".join(RU.value_text(net, child, rules[i]) for i in found)
+    word = RU.value_text(net, child, rules[found[0]]).split(" ")[0]
+    return f"{word} {num(min(values))} to {num(max(values))}"
+
+
 def _number(net: Network, key, group: str) -> Number:
     a = net.arcs[key]
     p, c = key
@@ -93,22 +159,18 @@ def _number(net: Network, key, group: str) -> Number:
     child = net.nodes[c]
     effects = OP.effect_of(net, p, c) if a.used else []
     ratio, printed = None, ""
-    papers = []
+    papers, words = [], []
     for s in a.sources:
         if s.used and (K.kind_of(s.measure) in ("odds", "risk") or re.search(r"\b[AR]?[ORH]R\b", s.measure or "")):
             try:
                 papers.append(float(s.value))
+                words.append("RR" if K.kind_of(s.measure) == "risk" else "OR")
             except ValueError:
                 pass
     own = _first_number(a.label)
     if effects:
         ratio = max((e["v"] for e in effects if e["v"]), key=lambda v: abs(math.log(v)), default=None)
-        # of a box with several states one may be the paper's number and the others come from other papers: that is no correction
-        far = [e["v"] for e in effects if e["v"] and papers + ([own] if own else [])
-               and min(min(abs(math.log(e["v"] / x)), abs(math.log(e["v"] * x))) for x in papers + ([own] if own else []) if x > 0) > SAME] \
-            if all(x > 0 for x in papers) else []
-        if far and len(far) == len([e for e in effects if e["v"]]):
-            printed = num(own or papers[0])
+        printed = _printed(net, a, effects, papers, words, own)
     elif a.used and not missing and child.kind == CHANCE and text.startswith("in its table"):
         ratio = own or (papers[0] if papers else None)
         said = a.label.split(" · ")[0].strip() if a.label else ""
@@ -166,13 +228,8 @@ def lines_of(net: Network, link: Link) -> list[tuple]:
 
 
 def changed_by(net: Network, link: Link) -> list[str]:
-    """The names of the boxes that change the number of this link."""
-    out = []
-    for n in link.numbers:
-        rules = (net.nodes[n.key[1]].effects or {}).get("rules") or []
-        for i in n.rules:
-            out += [net.nodes[q].name for q in rules[i].get("when") or {} if q in net.nodes and q != n.key[0]]
-    return list(dict.fromkeys(out))
+    """The names of the boxes that can still change the number of this link, with the findings as they are."""
+    return list(dict.fromkeys(name for n in link.numbers for name in situation(net, n)[2]))
 
 
 def changes(net: Network, link: Link) -> list[str]:
@@ -238,7 +295,8 @@ class Board(ChartWidget):
         return self.sides[side][:self.shown[side]]
 
     def row_height(self, x: Link) -> float:
-        k = len(lines_of(self.doc.net, x)) + bool(changed_by(self.doc.net, x)) + bool(changes(self.doc.net, x))
+        net = self.doc.net
+        k = len(lines_of(net, x)) + bool(changed_by(net, x)) + any(in_force(net, n) for n in x.numbers) + bool(changes(net, x))
         return max(self.BOX, 8 + 16 * k)
 
     def side_height(self, side) -> float:
@@ -345,25 +403,21 @@ class Board(ChartWidget):
             if both:
                 parts.append((f"{both[1]}% vs {both[2]}%", fb if x.used else f, T.qc(T.TEXT if x.used else T.TEXT_2)))
             elif printed:
-                unit, _, value = text.rpartition(" ")
-                parts += [(f"{unit} {printed} → ".lstrip(), small, fix), (value, fb, fix)]
+                unit, _, value = text.partition(" ")            # "OR 3.57 → 5.12", or "RR 4 → OR 6.13" in another measure
+                parts += [(f"{printed} → ", small, fix), (text, fb, fix)] if " " in printed.replace(" to ", "") else \
+                    [(f"{unit} {printed} → ", small, fix), (value, fb, fix)]
             else:
                 parts.append((text, f if missing or not x.used else fb, T.qc(T.MISSING if missing else T.TEXT_2 if not x.used else T.TEXT)))
             rows.append(parts)
         by = changed_by(net, x)
         few = lambda verb, names: [(f"{verb} {', '.join(names)}", small, fix), (f"{verb} {len(names)} other{'s' * (len(names) > 1)}", small, fix)]   # noqa: E731
         either = {}                     # a row of names that does not fit says how many there are
+        now = list(dict.fromkeys(v for v in (in_force(net, n) for n in x.numbers) if v))
+        if now:
+            rows.append([("now " + ", ".join(now), fb, fix)])
         if by:
-            now = []
-            for n in x.numbers:
-                for i in self.doc.at_work(*n.key)[1] if n.rules else []:
-                    c = net.nodes[n.key[1]]
-                    now.append(RU.value_text(net, c, c.effects["rules"][i]))
-            if now:
-                rows.append([("now " + ", ".join(dict.fromkeys(now)), fb, fix)])
-            else:
-                either[len(rows)] = few("changes with", by)
-                rows.append([either[len(rows)][0]])
+            either[len(rows)] = few("changes with", by)
+            rows.append([either[len(rows)][0]])
         also = changes(net, x)
         if also:
             either[len(rows)] = few("changes", also)
@@ -375,7 +429,9 @@ class Board(ChartWidget):
         for i, parts in enumerate(rows):        # with little room "OR 5.82 → 2.95" is "5.82 → 2.95"
             if len(parts) > 1 and long(parts) + 14 > space and " → " in parts[-2][0]:
                 t, ff, c = parts[-2]
-                rows[i] = [*parts[:-2], (" ".join(t.split(" ")[-3:]), ff, c), parts[-1]]
+                rows[i] = [*parts[:-2], (t.removeprefix("OR ").removeprefix("RR "), ff, c), parts[-1]]
+            if len(rows[i]) > 1 and long(rows[i]) + 14 > space and " → " in rows[i][-2][0]:
+                rows[i] = [(t.replace(" to ", "–"), ff, c) for t, ff, c in rows[i]]
         h = 16 * len(rows) + 3
         wide = max(map(long, rows)) + 14
         wide = min(max(40.0, space), wide)
@@ -665,7 +721,8 @@ class LinkPage(QFrame):
             if n.printed:
                 why = arc.description or "Other arrows into this box already carry a part of it."
                 self._text(f"<span style='color:{purple}'><b>Corrected.</b></span> {_e(why)}", purple)
-            for i in n.rules + n.decides:
+            on, may, _names = situation(net, n)         # what holds now comes first, what cannot hold now last
+            for i in on + may + [i for i in n.rules if i not in on + may] + n.decides:
                 r = child.effects["rules"][i]
                 s = RU.source_of(net, child.id, r)
                 words = RU.words(net, child, r, n.key[0] if i in n.rules else "")
@@ -752,6 +809,8 @@ class IsolateView(QWidget):
         self.board.show_node(nid, self.reference)
         self._bar()
         if new:
+            if self.isVisible():
+                self.board.repaint()        # the picture first: the Inspector takes longer
             self.moved.emit(nid)
 
     def refresh(self):

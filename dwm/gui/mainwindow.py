@@ -2367,8 +2367,8 @@ class MainWindow(QMainWindow):
         if nid not in self.doc.net.nodes:
             return
         self._commit_rename()
-        self.isolate.show_node(nid)
         self.stage.setCurrentWidget(self.isolate)
+        self.isolate.show_node(nid)
         self.isolate.setFocus()
         self._update_actions()
 

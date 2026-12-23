@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.10.1 (23 December 2026)
+
+- Isolate shows the number that holds with what is known: "now OR 11.5" once a place, for example, is chosen. Corrections of several numbers
+  at once are written as ranges, and a relative risk that is used as an odds ratio says so.
+- The picture appears at once in very large networks; the panels beside it follow.
+- A paper whose number is only in its sentence shows the sentence instead of "No number".
+
 ## 1.10.0 (23 December 2026)
 
 - Isolate (Ctrl+I): click a node and see only what leads to it and what it leads to, with the number of each connection on its line. A corrected

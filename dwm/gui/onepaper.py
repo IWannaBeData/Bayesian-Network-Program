@@ -291,7 +291,10 @@ class NodeNumber(QWidget):
         name = n.states[yes].label or n.states[yes].name
         of = ("of those without it" if without else "of the population") + ("" if name.lower() in ("yes", "present", "true", "positive", "1") else f": {name}")
         if s is not None and (s.equation or K.kind_of(s.measure) != "chance" or K.share(s)[0] is None):
-            self.body.addWidget(big(s.short() or "No number", ""))
+            if s.short() or not s.quote:
+                self.body.addWidget(big(s.short() or "No number", ""))
+            else:                           # the number stands in the sentence and nobody has filled it in
+                self.body.addWidget(hint(f"“{s.quote if len(s.quote) < 240 else s.quote[:240] + '…'}”"))
             if base is not None:
                 self.body.addWidget(hint(f"The network uses {pct(base)}" + (" without any of its causes." if tied else ".")))
             return

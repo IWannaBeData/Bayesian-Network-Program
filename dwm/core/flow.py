@@ -15,7 +15,17 @@ SAME = 1e-9
 
 def matters(net: Network, child: str, parent: str) -> bool | None:
     """Do the child's chances differ between any two states of this parent, with the other parents held still?
-    None when it cannot be worked out."""
+    None when it cannot be worked out. Kept until something in the network changes."""
+    key = (net.struct_rev, net.param_rev)
+    kept = net.__dict__.get("_matters")
+    if kept is None or kept[0] != key:
+        kept = net.__dict__["_matters"] = (key, {})
+    if (child, parent) not in kept[1]:
+        kept[1][(child, parent)] = _matters(net, child, parent)
+    return kept[1][(child, parent)]
+
+
+def _matters(net: Network, child: str, parent: str) -> bool | None:
     c = net.nodes[child]
     if c.kind != CHANCE or parent not in c.parents:
         return None

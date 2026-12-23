@@ -273,3 +273,55 @@ def test_it_does_not_switch_itself_on_while_building(win):
     w.doc.undo()
     w.doc.redo()
     assert len(w.doc.net.nodes) > MW.MANY_NODES and not w.a_isolate.isChecked()
+
+
+def test_the_number_in_force_with_what_is_known():
+    n = net()
+    s1 = n.nodes["s1"]
+    s1.effects["rules"] = [{"when": {"sex": ["yes"], "age": ["yes"]}, "of": ["age"], "v": [2.0]},
+                           {"when": {"sex": ["yes"], "sport": ["yes"], "age": ["yes"]}, "of": ["age"], "v": [1.5]}]
+    n.touch_params(s1)
+    age = next(x for x in I.around(n, "s")[0] if x.other == "age")
+    num1 = age.numbers[1]
+    assert I.in_force(n, num1) == "" and I.changed_by(n, age) == ["Male", "Sport"]
+    n.evidence["sex"] = {"kind": "hard", "state": "yes"}
+    assert I.situation(n, num1) == ([0], [1], ["Sport"]) and I.in_force(n, num1) == ""     # it still depends on Sport
+    n.evidence["sport"] = {"kind": "hard", "state": "yes"}
+    assert I.in_force(n, num1) == "OR 1.5" and I.changed_by(n, age) == []                   # the closest rule
+    n.evidence["sport"]["state"] = "no"
+    assert I.in_force(n, num1) == "OR 2"
+    n.evidence["sex"]["state"] = "no"
+    assert I.situation(n, num1) == ([], [], []) and I.in_force(n, num1) == "" and age.corrected
+
+
+def test_ranges_and_the_other_side():
+    n = Network("three")
+    n.add_node("w", "Weight", states=["high", "some", "none"])
+    n.set_table("w", [0.2, 0.3, 0.5])
+    n.add_node("m", "Sex", states=["male", "female"])
+    n.set_table("m", [0.5, 0.5])
+    n.add_node("d", "D", parents=["w", "m"])
+    d = n.nodes["d"]
+    d.def_type = "effects"
+    d.effects = {"scale": "odds", "baseline": [0.1, 0.9], "factors": {
+        "w": {"high": {"v": [2.15]}, "some": {"v": [1.23]}}, "m": {"male": {"v": [3.44]}}}}
+    n.touch_params(d)
+    n.arcs[("w", "d")].sources = [Source(citation="x", measure="RR", value=v, used=True) for v in ("1.8", "4.1")]
+    n.arcs[("m", "d")].sources = [Source(citation="y", measure="OR", value="0.68", used=True)]
+    n.arcs[("m", "d")].description = "Number: female: OR 0.68 (0.6 to 0.76)."
+    by = {x.other: x.numbers[0] for x in I.around(n, "d")[0]}
+    assert (by["w"].printed, by["w"].text) == ("RR 1.8 to 4.1", "OR 1.23 to 2.15")
+    assert by["m"].printed == "1.47"                    # men against women, like the number that is used
+    d.effects["factors"]["m"]["male"]["v"] = [1 / 0.68]
+    n.touch_params(d)
+    assert I.around(n, "d")[0][-1].numbers[0].printed == "" or not next(x for x in I.around(n, "d")[0] if x.other == "m").corrected
+
+
+def test_whether_an_arrow_matters_is_kept_until_something_changes():
+    from dwm.core import flow
+    n = net()
+    assert flow.matters(n, "s1", "age") is True and flow.matters(n, "s1", "sex") is True
+    n.nodes["s1"].effects["factors"]["age"]["yes"]["v"] = [1.0]
+    n.nodes["s1"].effects["rules"] = []
+    n.touch_params(n.nodes["s1"])
+    assert flow.matters(n, "s1", "age") is False and flow.matters(n.copy(), "s1", "sport") is True
