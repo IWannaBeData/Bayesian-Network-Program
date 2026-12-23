@@ -1848,6 +1848,7 @@ class CanvasView(QGraphicsView):
     key_action = Signal(str)
     resized = Signal()
     pressed = Signal(str)                # a mouse button went down; the key of the box under it, or ""
+    node_clicked = Signal(str)           # a plain click on a box that neither moved it nor set one of its states
 
     def __init__(self, scene: CanvasScene, parent=None):
         super().__init__(scene, parent)
@@ -1860,6 +1861,7 @@ class CanvasView(QGraphicsView):
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setAcceptDrops(True)
         self.setMouseTracking(True)
+        self._down = None
         self._pan = None
         self._pan_from = QPointF()
         self._pan_moved = False
@@ -1956,6 +1958,7 @@ class CanvasView(QGraphicsView):
 
     def mousePressEvent(self, ev):
         left = ev.button() == Qt.MouseButton.LeftButton
+        self._down = ev.position() if left else None
         def at_pointer():
             return next((i for i in self.items(ev.position().toPoint()) if isinstance(i, (BoxItem, ArcItem, NoteItem))), None)
         under = at_pointer()
@@ -2030,7 +2033,14 @@ class CanvasView(QGraphicsView):
                 self.scene().clearSelection()       # a plain click on the background still clears the selection
             ev.accept()
             return
+        it = self.itemAt(ev.position().toPoint()) if ev.button() == Qt.MouseButton.LeftButton else None
+        while it is not None and not isinstance(it, NodeItem):
+            it = it.parentItem()
+        plain = not ev.modifiers() and self.scene().tool == "select" and self._down is not None and \
+            (ev.position() - self._down).manhattanLength() < QApplication.startDragDistance()
         super().mouseReleaseEvent(ev)
+        if it is not None and plain and not it._did_click:
+            self.node_clicked.emit(it.nid)
 
     def keyPressEvent(self, ev):
         focus = self.scene().focusItem()

@@ -10,7 +10,7 @@ from PySide6.QtCore import QPoint, QPointF, QSize, QStandardPaths, Qt, QTimer, Q
 from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFontMetrics, QGuiApplication, QKeySequence, QPalette
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout,
                                QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressBar, QSizePolicy,
-                               QDoubleSpinBox, QSpinBox, QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget)
+                               QDoubleSpinBox, QSpinBox, QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget, QStackedWidget)
 
 from .. import APP_NAME, FULL_NAME, __version__
 from .. import io as IO
@@ -41,6 +41,7 @@ from .links import ManyParentsDialog, TwoWayDialog, wants_guard
 from .timeview import TimeDialog, add_later_copy, toggle_changes
 from ..core import timesteps as TS
 from .inspector import Inspector, soft_evidence_dialog
+from .isolate import IsolateView
 from .trace import note, watch_keys
 from .outline import CommandPalette, LibraryPanel, MiniMap, OutlinePanel
 from .knowledge import GapsPanel
@@ -63,6 +64,7 @@ ARRANGE = (
     ("hspace", "Space evenly across", "Keep the leftmost and rightmost boxes where they are and make the gaps between equal"),
     ("vspace", "Space evenly down", "Keep the top and bottom boxes where they are and make the gaps between equal"),
 )
+MANY_NODES = 60             # in a network larger than this a click on a node isolates it, unless that is switched off
 NETWORK_EXTS = (".dwm", ".json", ".xdsl", ".net", ".bif", ".xml", ".xmlbif", ".dne", ".dnet")
 TABLE_EXTS = (".xlsx", ".xlsm", ".csv", ".tsv")          # opened as a network when they hold one
 
@@ -371,11 +373,15 @@ class MainWindow(QMainWindow):
         self.fold_left = self._fold_button("list on the left", lambda: self.fold_panel("left"))
         self.fold_right = self._fold_button("panel on the right", lambda: self.fold_panel("right"))
         middle.addWidget(self.fold_left)
-        middle.addWidget(self.view, 1)
+        self.isolate = IsolateView(self.doc)
+        self.stage = QStackedWidget()           # the canvas, or one box with what it is connected to
+        self.stage.addWidget(self.view)
+        self.stage.addWidget(self.isolate)
+        middle.addWidget(self.stage, 1)
         middle.addWidget(self.fold_right)
         cl.addLayout(middle, 1)
         self.toast = Toast(central)
-        self.toast.lie_over(self.view)
+        self.toast.lie_over(self.stage)
         self.setCentralWidget(central)
         self.minimap = MiniMap(self.view)
         self.minimap.toggled.connect(lambda: self.a_minimap.trigger())
@@ -452,6 +458,10 @@ class MainWindow(QMainWindow):
         sc.sceneRectChanged.connect(lambda _r: self._place_rename())
         self.view.resized.connect(self._place_rename)
         self.view.pressed.connect(self._pressed_on_canvas)
+        self.view.node_clicked.connect(lambda nid: self.isolate_node(nid) if self.a_isolate.isChecked() else None)
+        self.isolate.left.connect(self.show_everything)
+        self.isolate.moved.connect(self._select_box)
+        self.isolate.arc_opened.connect(self._open_isolated_arc)
         sc.open_submodel.connect(self.enter_submodel)
         # queued: a right-click on something not yet selected selects it first, and the inspector that fills
         # in for the new selection would otherwise close the menu the moment it opens
@@ -672,6 +682,8 @@ class MainWindow(QMainWindow):
         self.a_zoom_out = A_("Zoom out", lambda: self.view.set_zoom(self.view.zoom() / 1.25), "Ctrl+-", "zoomout", menu_path="View")
         self.a_zoom_100 = A_("Actual size", lambda: self.view.set_zoom(1.0), "Ctrl+0", menu_path="View")
         self.a_up = A_("Up one level", self.go_up, "Alt+Up", "up", tip="Leave this section", menu_path="View")
+        self.a_isolate = A_("Isolate", self._isolate_switched, "Ctrl+I", "focus", checkable=True, menu_path="View",
+                            tip="Click a node and everything else goes away: only what leads to it and what it leads to is left")
         self.a_focus = A_("Focus on neighborhood", self.focus_neighborhood, None, "focus",
                           tip="Dim everything except the selected node, its parents, children and their other parents", menu_path="View")
         self.a_clear_hl = A_("Clear highlight", self.clear_highlight, None, menu_path="View")
@@ -844,7 +856,7 @@ class MainWindow(QMainWindow):
         cm.addActions(self.heats.actions())
         m.addActions([self.a_strength, self.a_labels, self.a_maybe, self.a_unsourced, self.a_bands])
         m.addSeparator()
-        m.addActions([self.a_focus, self.a_unverified, self.a_clear_hl])
+        m.addActions([self.a_isolate, self.a_focus, self.a_unverified, self.a_clear_hl])
         m.addSeparator()
         m.addActions([self.a_fit, self.a_zoom_in, self.a_zoom_out, self.a_zoom_100, self.a_up])
         m.addSeparator()
@@ -933,10 +945,14 @@ class MainWindow(QMainWindow):
         self.a_clear_ev.setIconText("Clear")
         self._worded.append(b)
         tb.addSeparator()
+        tb.addAction(self.a_isolate)
+        b = tb.widgetForAction(self.a_isolate)
+        b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self._worded.append(b)
         tb.addActions([self.a_layout, self.a_fit])
         # the bar has its own background color, so its icons do too; in menus these commands are words only
         for a_, name in ((self.a_new, "new"), (self.a_open, "open"), (self.a_save, "save"), (self.a_undo, "undo"),
-                         (self.a_redo, "redo"), (self.a_clear_ev, "clear"), (self.a_layout, "layout"), (self.a_fit, "fit"),
+                         (self.a_redo, "redo"), (self.a_clear_ev, "clear"), (self.a_layout, "layout"), (self.a_fit, "fit"), (self.a_isolate, "focus"),
                          (self.a_guide, "book"), (self.dock_bottom.toggleViewAction(), "chart"),
                          (self.tool_actions["select"], "pointer"), (self.tool_actions["chance"], "chance"),
                          (self.tool_actions["arrow"], "arrow")):
@@ -1023,6 +1039,8 @@ class MainWindow(QMainWindow):
         """A network was opened in this window: reset the view state and sync the toggles."""
         net = self.doc.net
         self.scene.ctx.submodel = ""
+        self.isolate.trail, self.isolate.board.nid = [], None
+        self.stage.setCurrentWidget(self.view)
         self.scene.changes.forget()
         self.scene.ctx.highlight_nodes = self.scene.ctx.highlight_arcs = None
         self.scene.ctx.highlight_plain = False
@@ -1047,7 +1065,8 @@ class MainWindow(QMainWindow):
         s = self.doc.net.settings
         medical = MD.is_on(self.doc.net)
         self.mode_label.setText("Medical mode" if medical else "General mode")
-        pairs = [(self.a_medical, medical), (self.a_by_type, bool(s.get("by_type", False))), (self.a_strength, bool(s.get("show_strength", False))), (self.a_labels, bool(s.get("show_labels", True))),
+        big = len(self.doc.net.nodes) > MANY_NODES
+        pairs = [(self.a_isolate, bool(s.get("isolate", big))), (self.a_medical, medical), (self.a_by_type, bool(s.get("by_type", False))), (self.a_strength, bool(s.get("show_strength", False))), (self.a_labels, bool(s.get("show_labels", True))),
                  (self.a_maybe, s.get("show_maybe", True) is not False),
                  (self.a_unsourced, bool(s.get("dash_unsourced", False))), (self.a_bands, bool(self.doc.show_bands)),
                  (self.a_grid, self.view.show_grid), (self.a_snap, self.scene.snap), (self.a_minimap, self.minimap.enabled)]
@@ -1073,6 +1092,8 @@ class MainWindow(QMainWindow):
             self.crumb.refresh()
         elif kind == "evidence":
             self.crumb.refresh()
+        if self.isolated() and kind != "evidence":
+            self.isolate.refresh()
         if self.scene.ctx.renaming:
             self._place_rename()        # the box may have moved or changed size (an undo, a new layout)
         self._update_actions()
@@ -1080,6 +1101,7 @@ class MainWindow(QMainWindow):
     def _results_changed(self):
         self.scene.changes.results()
         self.scene.refresh()
+        self.isolate.board.update()
         self._status()
         r = self.doc.results
         if r is not None and r.error:
@@ -1416,6 +1438,10 @@ class MainWindow(QMainWindow):
         n = net.nodes.get(nid)
         if n is None:
             return
+        if self.isolated():
+            self.isolate_node(nid)
+            self.dock_insp.raise_()
+            return
         if self.scene.ctx.submodel != n.submodel:
             self.enter_submodel(n.submodel)
         it = self.scene.node_item(nid)
@@ -1436,6 +1462,7 @@ class MainWindow(QMainWindow):
         a = net.arcs.get(key)
         if a is None:
             return
+        self.show_everything()
         child = net.nodes[a.child]
         parent = net.nodes[a.parent]
         target = child.submodel if child.submodel == parent.submodel else ""
@@ -2329,6 +2356,56 @@ class MainWindow(QMainWindow):
         self.scene.ctx.highlight_plain = False
         self.scene.refresh()
         self._update_actions()
+
+    # ---- one box and what it is connected to
+    def isolated(self) -> bool:
+        return self.stage.currentWidget() is self.isolate
+
+    def isolate_node(self, nid: str):
+        if nid not in self.doc.net.nodes:
+            return
+        self._commit_rename()
+        self.isolate.show_node(nid)
+        self.stage.setCurrentWidget(self.isolate)
+        self.isolate.setFocus()
+        self._update_actions()
+
+    def show_everything(self):
+        if not self.isolated():
+            return
+        nid = self.isolate.nid
+        self.stage.setCurrentWidget(self.view)
+        self.view.setFocus()
+        if nid in self.doc.net.nodes:
+            self._select_box(nid)
+        self._update_actions()
+
+    def _isolate_switched(self, on: bool):
+        self.doc.net.settings["isolate"] = bool(on)
+        nodes = self.scene.selected()[0]
+        if not on:
+            self.show_everything()
+        elif len(nodes) == 1:
+            self.isolate_node(nodes[0])
+        else:
+            self.say("Click a node to see only what it is connected to.")
+
+    def _select_box(self, nid: str):
+        """The box in the middle is the selected one, so that the Inspector and the outline follow."""
+        n = self.doc.net.nodes.get(nid)
+        if n is None:
+            return
+        if self.scene.ctx.submodel != n.submodel:
+            self.enter_submodel(n.submodel)
+        it = self.scene.node_item(nid)
+        if it is not None and self.scene.selected()[0] != [nid]:
+            self.scene.clearSelection()
+            it.setSelected(True)
+
+    def _open_isolated_arc(self, key):
+        self.dock_insp.show()
+        self.dock_insp.raise_()
+        self.inspector.show_arc(tuple(key))
 
     def focus_neighborhood(self):
         nodes, *_ = self.scene.selected()
