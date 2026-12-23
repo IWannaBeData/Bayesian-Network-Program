@@ -450,6 +450,7 @@ class MainWindow(QMainWindow):
         d.titleChanged.connect(self._title)
         d.loaded.connect(self._loaded)
         sc = self.scene
+        self._between = False
         sc.selectionChanged.connect(self._selection_changed)
         sc.request_rename.connect(self.rename_inline)
         sc.renaming_moved.connect(self._place_rename)
@@ -1295,7 +1296,7 @@ class MainWindow(QMainWindow):
             self.pe_label.setText("")
 
     def _selection_changed(self):
-        if self._closing:
+        if self._closing or self._between:
             return
         nodes, arcs, subs, notes = self.scene.selected()
         if self._rename_edit is not None:
@@ -2399,7 +2400,11 @@ class MainWindow(QMainWindow):
             self.enter_submodel(n.submodel)
         it = self.scene.node_item(nid)
         if it is not None and self.scene.selected()[0] != [nid]:
-            self.scene.clearSelection()
+            self._between = True                # "nothing is selected" is not worth showing on the way from one box to the next
+            try:
+                self.scene.clearSelection()
+            finally:
+                self._between = False
             it.setSelected(True)
 
     def _open_isolated_arc(self, key):

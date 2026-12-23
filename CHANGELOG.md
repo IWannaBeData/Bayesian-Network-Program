@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.10.0 (23 December 2026)
+
+- Isolate (Ctrl+I): click a node and see only what leads to it and what it leads to, with the number of each connection on its line. A corrected
+  number is purple; click it for the paper and the reason. Mark each connection as Makes sense, Not sure or Wrong, and step to the next one. The
+  picture can be copied or saved. On from the start in networks of more than 60 nodes.
+- Test accuracy, person by person: everything known about somebody is set, the outcome is left unknown, and the chance is compared with what is
+  real: calibration curve, regression line, and how well people are told apart. Columns that give the answer away are left out by themselves.
+- Test accuracy, what goes together: how often every two things are found in the same person, really and in the network.
+
 ## 1.9.0 (22 December 2026)
 
 - Data > Test accuracy replaces "Test against cases": add one or more tables of real people (or a whole folder), choose the outcome, and see for each

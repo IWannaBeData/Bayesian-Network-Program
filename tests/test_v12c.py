@@ -4,7 +4,7 @@ import sys
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QPoint, QSettings
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog
 
@@ -220,7 +220,7 @@ def test_the_message_banner_lies_over_the_canvas_and_does_not_move_it(gui):
     before = (w.view.geometry(), w.view.mapToScene(40, 40))
     w.say("A message that comes and goes.")
     pump(app, 10, 30)
-    assert w.toast.isVisible() and w.toast.geometry().top() == w.view.geometry().top()
+    assert w.toast.isVisible() and w.toast.mapTo(w, QPoint(0, 0)).y() == w.view.mapTo(w, QPoint(0, 0)).y()
     assert (w.view.geometry(), w.view.mapToScene(40, 40)) == before
     w.toast.hide()
     pump(app, 10, 30)

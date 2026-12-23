@@ -236,7 +236,7 @@ class KnownDialog(QDialog):
         self.auto = QCheckBox("Everything, except what gives the answer away" if single else
                               f"Let the program choose (up to {MOST} that tell the most)")
         lay.addWidget(self.auto)
-        self.no = QCheckBox(f"An empty cell counts as no, for nodes of the type {MD.DIAGNOSES}")
+        self.no = QCheckBox("An empty cell counts as no, for nodes of the type " + MD.DIAGNOSES)
         self.no.setToolTip("Not for the outcome, and not for signs and laboratory tests: those stay unknown when nobody measured them")
         self.no.setChecked(no)
         self.no.setVisible(single)
