@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.10.2 (23 December 2026)
+
+- Test accuracy: a column of exact numbers ("Age") is put into the ranges of a node ("Age group": 18 to 24, 25 to 34, ...), also when the file has
+  coarser groups of its own.
+- Fixed: a group without a single case, such as the youngest, no longer makes the test leave out the whole column.
+- A share given in percent reads "15.8%".
+
 ## 1.10.1 (23 December 2026)
 
 - Isolate shows the number that holds with what is known: "now OR 11.5" once a place, for example, is chosen. Corrections of several numbers

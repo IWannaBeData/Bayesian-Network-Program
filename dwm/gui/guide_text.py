@@ -1055,7 +1055,7 @@ TOPICS = [
      "come first. Two causes that nearly always come together, while the network treats them as separate, are counted twice.</p>"
      "<p><b>The data.</b> A .csv or .xlsx file with one row per person (or case) and one column per node, named like the node. The cells "
      "hold the node's states, such as yes and no; empty means not known. A yes/no column can also be named like one state of a node with several. "
-     "If a column has another name, select the data set and click <b>Columns…</b> A column named “Survey weight” is used as the "
+     "If a column has another name, select the data set and click <b>Columns…</b> A column of exact numbers named Age is put into the ranges of the node Age group. A column named “Survey weight” is used as the "
      "weight of each person; with columns “Stratum” or “Cluster” the ranges are made wider, as a rough allowance.</p>"
      "<ul><li><b>Off by</b>: how far the network is from the real share of a group, in percentage points, averaged over people. Compare it with "
      "how far off you would be by giving everybody the average.</li>"

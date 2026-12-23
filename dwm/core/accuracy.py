@@ -116,9 +116,40 @@ def _plain(text) -> str:
     return re.sub(r"[\s_]+", " ", str(text or "")).strip().lower()
 
 
+def spans(node) -> list | None:
+    """[(from, up to but not including), ...] for a node whose states are ranges of whole numbers, "18 to 24", "25-34", "75 or older"."""
+    out = []
+    for s in node.states:
+        text = _plain(s.name)
+        a = re.fullmatch(r"(\d+)\s*(?:to|-|–)\s*(\d+)", text)
+        b = re.fullmatch(r"(\d+)\s*(?:\+|(?:or|and) (?:older|over|above|more))", text)
+        c = re.fullmatch(r"(?:under|below|less than|younger than) (\d+)", text)
+        if a and int(a[1]) <= int(a[2]):
+            out.append((float(a[1]), float(a[2]) + 1))
+        elif b:
+            out.append((float(b[1]), float("inf")))
+        elif c:
+            out.append((float("-inf"), float(c[1])))
+        else:
+            return None
+    ordered = sorted(out)
+    return out if len(out) > 1 and all(x[1] <= y[0] for x, y in zip(ordered, ordered[1:])) else None
+
+
+def _place(ranges, text) -> int:
+    """The range a number lies in, or -1."""
+    try:
+        x = float(str(text).strip())
+    except ValueError:
+        return -1
+    return next((i for i, (lo, hi) in enumerate(ranges) if lo <= x < hi), -1)
+
+
 def match(net: Network, header) -> dict[int, tuple]:
     """{column: (node, None)} for a column named like a node, or (node, state) for a yes/no column named like one state of a node
-    with several ("Obesity" for the state "obesity" of Body weight, "Short sleep" for the state "short" of Sleep length)."""
+    with several ("Obesity" for the state "obesity" of Body weight, "Short sleep" for the state "short" of Sleep length). A column of
+    exact numbers, "Age", goes with the node of the same name and its ranges, "Age group", also beside a column of that name:
+    `people` takes the one that fits more people."""
     names, states = {}, {}
     for n in net.nodes.values():
         if n.kind != CHANCE:
@@ -147,6 +178,11 @@ def match(net: Network, header) -> dict[int, tuple]:
             nid, i = next(iter(at))
             if nid not in used:
                 out[c] = (nid, i)
+    exact = {re.sub(r" (group|groups|band|range)$", "", _plain(n.name)): n.id for n in net.nodes.values() if n.kind == CHANCE and spans(n)}
+    for c, h in enumerate(header):
+        nid = exact.pop(_plain(h), None) if c not in out else None
+        if nid:
+            out[c] = (nid, None)
     return out
 
 
@@ -188,7 +224,8 @@ def people(net: Network, t: Table, mapping: dict | None = None) -> People:
         codes, values = t.columns[c]
         head = t.header[c]
         if state is None:
-            enc = np.array([encode_value(node, v) for v in values], dtype=np.int16)
+            ranges = spans(node)
+            enc = np.array([e if (e := encode_value(node, v)) >= 0 or not ranges else _place(ranges, v) for v in values], dtype=np.int16)
             bad = [v for v, e in zip(values, enc) if e < 0 and _plain(v) not in MISSING]
         else:
             enc = np.array([_yes_no(v) for v in values], dtype=np.int16)
@@ -197,6 +234,13 @@ def people(net: Network, t: Table, mapping: dict | None = None) -> People:
             p.unread[head] = bad[:3]
         if not (enc >= 0).any():
             continue
+        if state is None and nid in p.data:         # two columns about one thing: the one that says more
+            if (enc[codes] >= 0).sum() <= (p.data[nid] >= 0).sum():
+                p.unread.pop(head, None)
+                continue
+            for old in [h for h, i in p.matched.items() if i == nid]:
+                p.matched.pop(old)
+                p.unread.pop(old, None)
         p.matched[head] = nid
         if _plain(head) in FASTING_COLUMNS:
             p.needs_fasting.add(nid)

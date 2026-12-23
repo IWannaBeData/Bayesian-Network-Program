@@ -275,3 +275,28 @@ def test_the_window_person_by_person(win, tmp_path, monkeypatch):
     d.b_run.click()
     d.close()
     assert d.job is None
+
+
+def test_a_percentage_reads_as_one():
+    from dwm.core.model import Source
+    assert Source(measure="%", value="15.8").short() == "15.8%" and Source(measure="%", value="15.8%").short() == "15.8%"
+    assert Source(measure="OR", value="2").short() == "OR 2" and Source(measure="%").short() == "%"
+
+
+def test_a_group_without_a_case_gives_nothing_away():
+    from dwm.core.accuracy import People
+    from dwm.core.model import Network
+    n = Network("few")
+    n.add_node("a", "Age group", states=["18 to 24", "25 to 64", "65 or older"])
+    n.set_table("a", [0.2, 0.4, 0.4])
+    for i in ("x", "ill"):
+        n.add_node(i, i)
+        n.set_table(i, [0.3, 0.7])
+    age = np.repeat([0, 1, 2], 1000).astype(np.int16)
+    ill = np.where((age > 0) & (np.arange(3000) % 4 == 0), 0, 1).astype(np.int16)
+    p = People("t", "", 3000, {"a": age, "x": np.where(age == 0, 0, 1).astype(np.int16), "ill": ill})
+    assert P.giveaways(n, p, "ill", 0) == {"x": "nobody with x: yes has the outcome"}
+    n.nodes["x"].diagnostic_type = "Demographics"
+    assert P.giveaways(n, p, "ill", 0) == {}
+    p.data["a"] = np.where(ill == 0, 2, 0).astype(np.int16)              # a state that is the outcome still does
+    assert list(P.giveaways(n, p, "ill", 0)) == ["a"]

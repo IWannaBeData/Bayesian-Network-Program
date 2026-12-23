@@ -311,3 +311,30 @@ def test_only_some_of_the_people(win, tmp_path):
     d.b_run.click()
     d.wait()
     assert [r.people for r in d.results.values()] == [1200, 1200]
+
+
+def test_exact_numbers_go_into_the_ranges_of_a_node():
+    from dwm.core import accuracy as A
+    from dwm.core.model import Network
+    n = Network("ages")
+    n.add_node("a", "Age group", states=["18 to 24", "25-34", "35 or older"])
+    n.set_table("a", [0.2, 0.3, 0.5])
+    n.add_node("s", "Smoking", states=["yes", "no"])
+    n.set_table("s", [0.2, 0.8])
+    assert A.spans(n.nodes["a"]) == [(18, 25), (25, 35), (35, float("inf"))] and A.spans(n.nodes["s"]) is None
+    codes = np.arange(6)
+
+    def table(header, columns):
+        return A.Table("/x", "x", header, 6, [(codes, list(v)) for v in columns])
+    ages, coarse = ["18", "24.9", "25", "34.0", "80", ""], ["18 to 34"] * 4 + ["35 or older", ""]
+    smokes = ["yes", "no"] * 3
+    p = A.people(n, table(["Age", "Smoking"], [ages, smokes]))
+    assert p.data["a"].tolist() == [0, 0, 1, 1, 2, -1] and p.matched["Age"] == "a"
+    for order in (("Age", "Age group"), ("Age group", "Age")):          # coarser groups than the network's give way
+        p = A.people(n, table([*order], [ages if h == "Age" else coarse for h in order]))
+        assert p.data["a"].tolist() == [0, 0, 1, 1, 2, -1] and p.matched == {"Age": "a"} and not p.unread
+    fine = ["18 to 24"] * 3 + ["35 or older"] * 3                         # and fitting ones stay
+    p = A.people(n, table(["Age", "Age group"], [ages, fine]))
+    assert p.data["a"].tolist() == [0, 0, 0, 2, 2, 2] and p.matched == {"Age group": "a"}
+    n.nodes["a"].states[1].name = "20 to 34"                              # ranges that overlap are no ranges
+    assert A.spans(n.nodes["a"]) is None

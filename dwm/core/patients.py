@@ -25,6 +25,7 @@ import numpy as np
 from . import definitions as D
 from .accuracy import CLUSTER_ALLOWANCE, MIN_ASKED, positive, ranking, share, shown_state
 from .gaps import assumed
+from .medical import DEMOGRAPHICS
 from .model import CHANCE, ModelError, Network
 
 DRAWS = 256             # per person to begin with
@@ -441,6 +442,9 @@ def giveaways(net: Network, p, nid: str, state: int, named=()) -> dict:
         if min(with_it, without) < 0.05 * max(with_it, without) and max(with_it, without) > 0.02:
             out[i] = f"only filled in for people {'with' if with_it > without else 'without'} the outcome"
             continue
+        # the youngest of seven age groups may have no case without being part of what the outcome is; nor does being a woman, for prostate cancer
+        node = net.nodes[i]
+        graded = node.n > 2 or node.diagnostic_type == DEMOGRAPHICS
         for s in np.unique(v[v >= 0]):
             here = y[v == s]
             m, k = len(here), int(here.sum())
@@ -449,7 +453,7 @@ def giveaways(net: Network, p, nid: str, state: int, named=()) -> dict:
             name = f"{net.nodes[i].name}: {shown_state(net.nodes[i], int(s))}"
             if k > 0.98 * m and share < 0.9:
                 out[i] = f"everybody with {name} has the outcome"
-            elif m * share >= 10 and k < 0.02 * m * share:
+            elif m * share >= 10 and k < 0.02 * m * share and not graded:
                 out[i] = f"nobody with {name} has the outcome"
             if i in out:
                 break

@@ -179,7 +179,7 @@ class Source:
         """e.g. 'RR 1.37 (1.14-1.63)'."""
         if not self.measure and not self.value:
             return ""
-        t = f"{self.measure} {self.value}".strip()
+        t = f"{self.measure} {self.value}".strip() if self.measure.strip() != "%" or not self.value else f"{self.value.strip().rstrip('%')}%"
         if self.ci_low or self.ci_high:
             t += f" ({self.ci_low}–{self.ci_high})"
         return t
