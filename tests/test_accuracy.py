@@ -187,6 +187,9 @@ def win(tmp_path, monkeypatch):
     from dwm.gui.accuracyview import AccuracyDialog
     w = MW.MainWindow(small())
     d = AccuracyDialog(w.doc, w)
+    assert d.mode.currentData() is True
+    d.mode.setCurrentIndex(1)           # these are about groups; person by person is in test_patients.py
+    d._mode_picked()
 
     def wait():
         end = time.time() + 60
