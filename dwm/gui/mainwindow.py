@@ -459,7 +459,7 @@ class MainWindow(QMainWindow):
         sc.sceneRectChanged.connect(lambda _r: self._place_rename())
         self.view.resized.connect(self._place_rename)
         self.view.pressed.connect(self._pressed_on_canvas)
-        self.view.node_clicked.connect(lambda nid: self.isolate_node(nid) if self.a_isolate.isChecked() else None)
+        self.view.node_clicked.connect(self._node_clicked)
         self.isolate.left.connect(self.show_everything)
         self.isolate.moved.connect(self._select_box)
         self.isolate.arc_opened.connect(self._open_isolated_arc)
@@ -1050,6 +1050,7 @@ class MainWindow(QMainWindow):
         self.view.show_grid = st.value("grid", True, type=bool)
         self.minimap.set_enabled(st.value("map_open", False, type=bool))
         net.engine().sample_count = int(net.settings.get("samples", 20000))
+        self._big = len(net.nodes) > MANY_NODES     # as it was opened: isolating does not switch itself on while one builds
         self._sync_toggles()
         self.scene.rebuild()
         self.outline.rebuild()
@@ -1066,8 +1067,7 @@ class MainWindow(QMainWindow):
         s = self.doc.net.settings
         medical = MD.is_on(self.doc.net)
         self.mode_label.setText("Medical mode" if medical else "General mode")
-        big = len(self.doc.net.nodes) > MANY_NODES
-        pairs = [(self.a_isolate, bool(s.get("isolate", big))), (self.a_medical, medical), (self.a_by_type, bool(s.get("by_type", False))), (self.a_strength, bool(s.get("show_strength", False))), (self.a_labels, bool(s.get("show_labels", True))),
+        pairs = [(self.a_isolate, bool(s.get("isolate", self._big))), (self.a_medical, medical), (self.a_by_type, bool(s.get("by_type", False))), (self.a_strength, bool(s.get("show_strength", False))), (self.a_labels, bool(s.get("show_labels", True))),
                  (self.a_maybe, s.get("show_maybe", True) is not False),
                  (self.a_unsourced, bool(s.get("dash_unsourced", False))), (self.a_bands, bool(self.doc.show_bands)),
                  (self.a_grid, self.view.show_grid), (self.a_snap, self.scene.snap), (self.a_minimap, self.minimap.enabled)]
@@ -1791,6 +1791,7 @@ class MainWindow(QMainWindow):
         self._offer_numbers((src, target))
 
     def rename_inline(self, key: str, fresh: bool = False):
+        self.show_everything()              # a name is typed on the canvas
         self._cancel_rename()
         it = self.scene.ctx.items.get(key)
         if it is None:
@@ -2370,6 +2371,11 @@ class MainWindow(QMainWindow):
         self.stage.setCurrentWidget(self.isolate)
         self.isolate.setFocus()
         self._update_actions()
+
+    def _node_clicked(self, nid: str):
+        if self.a_isolate.isChecked():
+            self.isolate_node(nid)
+            self.isolate.board.rest()       # the second click of a double click is not meant for what has just appeared there
 
     def show_everything(self):
         if not self.isolated():

@@ -6,11 +6,12 @@ from __future__ import annotations
 import html
 import math
 import re
+import time
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QFontMetricsF, QPainterPath, QPen, QPolygonF
-from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QLabel, QMenu, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QMenu, QScrollArea, QVBoxLayout, QWidget
 
 from ..core import linknumbers as K
 from ..core import medical as MD
@@ -218,6 +219,7 @@ class Board(ChartWidget):
         super().__init__(parent)
         self.doc, self.nid = doc, None
         self.sides, self.shown, self.chosen, self.by_kind = ([], []), [FIRST, FIRST], None, False
+        self._until = 0.0
         self.setMinimumHeight(300)
 
     def show_node(self, nid, reference=False):
@@ -370,6 +372,10 @@ class Board(ChartWidget):
         for i, (_full, short) in either.items():
             if long(rows[i]) + 14 > space:
                 rows[i] = [short]
+        for i, parts in enumerate(rows):        # with little room "OR 5.82 → 2.95" is "5.82 → 2.95"
+            if len(parts) > 1 and long(parts) + 14 > space and " → " in parts[-2][0]:
+                t, ff, c = parts[-2]
+                rows[i] = [*parts[:-2], (" ".join(t.split(" ")[-3:]), ff, c), parts[-1]]
         h = 16 * len(rows) + 3
         wide = max(map(long, rows)) + 14
         wide = min(max(40.0, space), wide)
@@ -549,8 +555,12 @@ class Board(ChartWidget):
         self.setCursor(Qt.CursorShape.PointingHandCursor if hit else Qt.CursorShape.ArrowCursor)
         self.setToolTip(hit[1] if hit else "")
 
+    def rest(self):
+        """Take no click for as long as the second click of a double click can take."""
+        self._until = time.monotonic() + QApplication.doubleClickInterval() / 1000
+
     def mousePressEvent(self, ev):
-        if ev.button() == Qt.MouseButton.LeftButton:
+        if ev.button() == Qt.MouseButton.LeftButton and time.monotonic() >= self._until:
             what = self._what(ev.position())
             if what is not None:
                 self.act.emit(what)

@@ -245,3 +245,31 @@ def test_many_boxes_and_the_picture(win, monkeypatch, tmp_path):
     w.doc.dirty = False
     w.doc.load(big)
     assert w.a_isolate.isChecked() and "isolate" not in big.settings
+
+
+def test_double_click_and_renaming(win):
+    app, w = win
+    w.a_isolate.setChecked(True)
+    w.show_everything()
+    QTest.mouseClick(w.view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, on_screen(w, "s"))
+    b = w.isolate.board
+    at = spot(b, "go", "age")
+    QTest.mouseClick(b, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at)
+    assert w.isolate.nid == "s"                         # the second half of a double click
+    b._until = 0
+    QTest.mouseClick(b, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at)
+    assert w.isolate.nid == "age"
+    w.rename_inline("age")
+    assert not w.isolated() and w._rename_edit is not None and w._rename_edit.isVisible()
+    w._cancel_rename()
+
+
+def test_it_does_not_switch_itself_on_while_building(win):
+    import dwm.gui.mainwindow as MW
+    app, w = win
+    for k in range(MW.MANY_NODES + 1):
+        w.doc.net.add_node(f"n{k}", f"N {k}")
+    w.doc.commit("many")
+    w.doc.undo()
+    w.doc.redo()
+    assert len(w.doc.net.nodes) > MW.MANY_NODES and not w.a_isolate.isChecked()
