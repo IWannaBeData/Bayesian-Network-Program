@@ -580,6 +580,10 @@ def test_every_command_in_every_situation(env, name, make):
                     env.errors.append(traceback.format_exc())
                 pump(app, 4, 30)
                 close_extra_windows(env, keep)
+                if w.playing():                    # the Playground hides the menus, so nobody chooses the next command from there
+                    assert w.playground.isVisible() and not w.menuBar().isVisible(), where
+                    w.playground.a_back.trigger()
+                    pump(app, 4)
                 check(env, w, where)
         w._cancel_rename()
         undo_redo_all(env, w, start, f"{name} / {sel_label}", reopened=bool(loads))

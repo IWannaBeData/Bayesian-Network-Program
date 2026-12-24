@@ -16,7 +16,7 @@ from ..core import together as G
 from ..core.model import CHANCE
 from . import theme as T
 from .charts import ChartWidget, _elide, pct, tick_pct
-from .document import settings
+from .document import settings, start_folder
 from .panels import cell, make_table
 from .pairchart import PairChart
 from .personchart import PersonChart
@@ -418,14 +418,14 @@ class AccuracyDialog(QDialog):
     # ---- the data sets
     def add_files(self):
         st = settings()
-        paths, _ = QFileDialog.getOpenFileNames(self, "Add data sets", st.value("accuracy_dir", "") or st.value("data_dir", "") or "", FILES)
+        paths, _ = QFileDialog.getOpenFileNames(self, "Add data sets", start_folder("accuracy_dir" if st.value("accuracy_dir", "") else "data_dir"), FILES)
         if paths:
             st.setValue("accuracy_dir", os.path.dirname(paths[0]))
             self.load(paths)
 
     def add_folder(self):
         st = settings()
-        folder = QFileDialog.getExistingDirectory(self, "Add every table in a folder", st.value("accuracy_dir", "") or "")
+        folder = QFileDialog.getExistingDirectory(self, "Add every table in a folder", start_folder("accuracy_dir"))
         if not folder:
             return
         st.setValue("accuracy_dir", folder)
@@ -944,7 +944,7 @@ class AccuracyDialog(QDialog):
             return
         st = settings()
         name = f"Accuracy - {'what goes together' if pairs else self.doc.net.nodes[self.asked].name}.xlsx".replace("/", "-").replace(":", "-")
-        path, _ = QFileDialog.getSaveFileName(self, "Save the results", os.path.join(st.value("export_dir", "") or "", name), "Excel (*.xlsx)")
+        path, _ = QFileDialog.getSaveFileName(self, "Save the results", os.path.join(start_folder("export_dir"), name), "Excel (*.xlsx)")
         if not path:
             return
         from ..io.tabular import write_xlsx

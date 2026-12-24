@@ -13,11 +13,12 @@ import time
 import zlib
 
 import numpy as np
-from PySide6.QtCore import QObject, QSettings, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QSettings, QStandardPaths, Qt, QTimer, Signal
 
 from ..core import analysis as A
 from ..core import gaps as G
 from ..core import medical as MD
+from ..core import places
 from ..core import rules
 from ..core.definitions import rename_names
 from ..core.model import (CHANCE, DECISION, UTILITY, Arc, ModelError, Network, Node, Submodel, unique_id)
@@ -65,6 +66,23 @@ def recent_files() -> list[str]:
     return [str(x) for x in v if x]
 
 
+def files_now(near: str = "") -> list[str]:
+    """The recent files that are there. One whose folder was moved is found again, `near` a file that is open or beside its old place."""
+    return list(dict.fromkeys(p for p in (places.find(p, near, wide=True) for p in recent_files()) if p))
+
+
+def start_folder(key: str) -> str:
+    """Where a file dialog opens: the folder last used for this kind of file (or where it is now), else the one last used for
+    another kind, else the Documents folder (never the program's own folder)."""
+    st = settings()
+    for k in dict.fromkeys((key, "last_dir", "export_dir")):
+        folder = places.find(str(st.value(k, "") or ""), wide=True, there=os.path.isdir)
+        if folder:
+            return folder
+    docs = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
+    return docs if docs and os.path.isdir(docs) else os.path.expanduser("~")
+
+
 def app_data_dir() -> str:
     base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".local", "share")
     d = os.path.join(base, SETTINGS_KEY)
@@ -91,9 +109,11 @@ class Document(QObject):
 
     def __init__(self, net: Network | None = None, path: str | None = None):
         super().__init__()
-        self.net = net or Network("Untitled")
+        self.net = net if net is not None else Network("Untitled")      # one without nodes may still have a page in it
         self.path = path
         self.dirty = False
+        self.play = getattr(self.net, "page", None)     # the page of the Playground that belongs to it (core/logic.py)
+        self.play_kept()
         self.results = None
         self._baseline = None
         self._baseline_key = None
@@ -118,6 +138,8 @@ class Document(QObject):
         self._band_timer.setSingleShot(True)
         self._band_timer.timeout.connect(self._band_slice)
         self._redraws = None            # the error bars being worked out, a little at a time (analysis.Redraws)
+        self._band_job = None           # or beside the window, where one redraw takes long (calcjob.BandJob)
+        self._bands_rest = False        # nobody sees them now
         self.hints = None               # callable -> (node ids, arrow keys) being edited right now (set by the window)
         self._verify_timer = QTimer(self)
         self._verify_timer.setInterval(120)
@@ -395,8 +417,37 @@ class Document(QObject):
         self.changed.emit("all", None)
         self.recompute()
 
+    # ---- the page of the Playground: it is saved with the network, and has its own undo
+    def play_kept(self):
+        """The page is as it stands in the file."""
+        self._play_at = self.play.edits if self.play is not None else 0
+        self._play_told = False
+
+    @property
+    def play_dirty(self) -> bool:
+        return self.play is not None and self.play.edits != self._play_at
+
+    def play_changed(self, sure: bool = False):
+        """Something was done on the page. `sure`: something it does not count itself, such as the paper that was picked."""
+        if sure and self.play is not None:
+            self.play.edits += 1
+        if self.play_dirty != self._play_told:
+            self._play_told = self.play_dirty
+            self.titleChanged.emit()
+
+    @property
+    def unsaved(self) -> bool:
+        """Closing now would lose something."""
+        return self.dirty and bool(self.net.nodes) or self.play_dirty and len(self.play) > 0
+
+    def whole(self) -> Network:
+        """The network with its page, as it goes into a file."""
+        self.net.page = self.play
+        return self.net
+
     def mark_saved(self):
         self.dirty = False
+        self.play_kept()
         self._saved_at = len(self._undo)
         self.titleChanged.emit()
 
@@ -591,6 +642,10 @@ class Document(QObject):
     def shutdown(self):
         """Stop background work before the window closes."""
         self._cancel_job()
+        self._band_timer.stop()
+        if self._band_job is not None:
+            j, self._band_job = self._band_job, None
+            j.end()
         self._verify_timer.stop()
         for j in self._old_jobs:
             j.wait(20000)
@@ -682,25 +737,39 @@ class Document(QObject):
         self.show_bands = on
         self.net.settings["show_bands"] = on
         if on:
-            self._run_bands()
+            self._bands_key = None
+            self._band_timer.start(0)
         else:
             self.bands = None
             self.resultsChanged.emit()
 
+    def rest_bands(self, on: bool):
+        """Behind the Playground nobody sees the error bars, and a redraw of a large network takes long. They wait."""
+        self._bands_rest = on
+        if on and self._band_job is not None:
+            self._band_job.stop()
+        if not on and self.show_bands:
+            self._band_timer.start(0)
+
     def _band_slice(self):
         """Work on the error bars for a moment, then let the window breathe."""
+        if self._bands_rest:
+            return
         net = self.net
         key = (net.struct_rev, net.param_rev, net.evid_rev)
         if not self.show_bands or self.results is None or self.results.error or self.heavy() \
                 or (self._bands_key == key and self.bands is not None):
             self._redraws = None
             return
+        if self.results.method != "exact":
+            self._start_bands(key)
+            return
         try:
             job = self._redraws
             if job is None or job.key != key:
                 job = self._redraws = A.Redraws(net)
                 job.key, job.seconds = key, 0.0
-                job.runs = min(int(net.settings.get("band_runs", 150)), 150 if self.results.method == "exact" else 30)
+                job.runs = min(int(net.settings.get("band_runs", 150)), 150)
             t0 = time.monotonic()
             while job.unc and job.done < job.runs and not (job.done >= 12 and job.seconds + time.monotonic() - t0 > 1.5):
                 job.step()
@@ -718,23 +787,39 @@ class Document(QObject):
             self._redraws = self.bands = None
             self.message.emit(f"Error bars could not be computed: {e}")
 
-    def _run_bands(self):
-        net = self.net
-        if not self.show_bands or self.results is None or self.results.error or self.heavy():
+    def _start_bands(self, key):
+        """Work on the error bars beside the window. A run for what the network was before ends by itself, and then this one starts."""
+        j = self._band_job
+        if j is not None:
+            if j.net is not self.net or j.key != key:
+                j.stop()
             return
-        key = (net.struct_rev, net.param_rev, net.evid_rev)
-        if self._bands_key == key and self.bands is not None:
+        from .calcjob import BandJob
+        j = self._band_job = BandJob(self.net, min(int(self.net.settings.get("band_runs", 150)), 30), 5.0)
+        j.done.connect(self._bands_done)
+        j.finished.connect(self._band_job_over)
+        j.begin()
+
+    def _bands_done(self, bands, words):
+        j = self.sender()
+        if j is None or j is not self._band_job or j.net is not self.net or j.over() or not self.show_bands:
             return
-        try:
-            runs = int(net.settings.get("band_runs", 150))
-            if self.results.method != "exact":
-                runs = min(runs, 30)
-            self.bands = A.uncertainty(net, runs=runs, budget=1.5)     # a large network gets fewer redraws, not a frozen window
-        except Exception as e:      # noqa: BLE001
-            self.bands = None
-            self.message.emit(f"Error bars could not be computed: {e}")
-        self._bands_key = key
-        self.resultsChanged.emit()
+        self._bands_key, self.bands = j.key, bands
+        if words:
+            self.message.emit(words)
+        if bands is not None:
+            self.resultsChanged.emit()
+
+    def _band_job_over(self):
+        j = self.sender()
+        if j is None or j is not self._band_job:
+            return
+        again = j.net is not self.net or j.over()   # something was changed meanwhile
+        self._band_job = None
+        j.end()
+        j.deleteLater()
+        if again:
+            self._band_timer.start(0)
 
     def band(self, nid: str):
         if not self.bands:
@@ -838,6 +923,8 @@ class Document(QObject):
         self.net = net
         self.path = path
         self.dirty = False
+        self.play = getattr(net, "page", None)
+        self.play_kept()
         self._baseline = self._infl = self.bands = None
         self._baseline_key = self._infl_key = self._bands_key = None
         self.show_bands = bool(net.settings.get("show_bands", True))
@@ -852,7 +939,7 @@ class Document(QObject):
         self._last_commit = ("", 0.0)
         self.loaded.emit()
         self.titleChanged.emit()
-        self.changed.emit("all", None)
+        self.changed.emit("all", "load")
         if not self._use_kept():
             self.recompute()
         self.tell_notices()
@@ -1102,4 +1189,4 @@ class Document(QObject):
     # ------------------------------------------------------------ files
     def title(self) -> str:
         name = os.path.basename(self.path) if self.path else (self.net.name or "Untitled")
-        return name + (" •" if self.dirty else "")
+        return name + (" •" if self.dirty or self.play_dirty else "")

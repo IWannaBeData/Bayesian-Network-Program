@@ -3,7 +3,8 @@
 Exact answers come from a junction tree (clique tree) built once per network structure and
 reused for every change of evidence. When a network is too densely connected for exact
 inference within the memory limit, the engine falls back to likelihood-weighted sampling
-and says so in the result.
+and says so in the result. A node with a great many causes is no reason to: when its chance comes
+from one number for each arrow it is taken apart (see waves.py), and the answers stay exact.
 """
 from __future__ import annotations
 
@@ -14,18 +15,24 @@ import math
 import numpy as np
 
 from . import definitions as D
+from . import waves as W
 from .gaps import assumed, evidence_waits, unknown_ids, waiting_words
-from .model import CHANCE, DECISION, DEF_EXPR, DEF_NOISY, UTILITY, ModelError, Network, Node
+from .model import CHANCE, DECISION, DEF_EFFECTS, DEF_EXPR, DEF_NOISY, UTILITY, ModelError, Network, Node
 from .sampling import TOO_FEW, InconsistentEvidence, SamplingRun, available_memory_bytes
 
 
 TOO_LARGE = "The network is too large to work this out exactly."
+TABLE = 30_000          # a table with more cells than this is worth avoiding (about 14 causes that are there or not)
+WAVE_CELLS = 6e6        # the most cells, all together, when nodes are taken apart; beyond that sampling is quicker
+UNSURE = 1e-10          # what is left after everything has cancelled out, as a part of it: below this the digits run out
 
 
 class TooComplex(Exception):
     pass
 
 
+class Unsure(Exception):
+    """The answer is so small a difference of large numbers that its digits cannot be relied on."""
 
 
 def system_memory_bytes() -> int:
@@ -127,9 +134,18 @@ class Result:
 
 # --------------------------------------------------------------------- compiled junction tree
 
+def _pays(table: int, small: int) -> bool:
+    """Is it better to take a node apart (so many cells in the small tables) than to write its table down?"""
+    return table > D.MAX_FULL_CPT or table > max(TABLE, 4 * small)
+
+
 class Compiled:
-    def __init__(self, net: Network, ids: list[str], max_total: float, decompose: bool = True):
+    def __init__(self, net: Network, ids: list[str], max_total: float, decompose: bool = True, waves: dict | None = None):
+        """`waves`: take nodes with many causes apart, {node: at least so many waves} (see waves.py)."""
         self.net = net
+        self.waves: dict[str, W.Shape] = {}
+        self.helpers = set()       # their helper variables
+        self.plain = None          # the same with whole tables, once it was asked for (False: too large)
         self.ids = list(ids)
         self.var_of: dict[str, int] = {}
         self.card: list[int] = []
@@ -170,6 +186,8 @@ class Compiled:
                     vars_ = ([p, acc] if prev is None else [prev, p, acc])
                     self.specs.append(("chain", i, vars_, k))
                     prev = acc
+            elif waves is not None and self._apart(n, pv, v, size, waves.get(i, 0)):
+                pass
             else:
                 if size > D.MAX_FULL_CPT:
                     raise TooComplex(f"{n.name}: its table alone has {size:,} entries")
@@ -182,6 +200,20 @@ class Compiled:
         self.param_rev = -1
 
     # ---- structure
+    def _apart(self, n: Node, pv: list, v: int, size: int, least: int) -> bool:
+        """A node with many causes as one small table for each of them, tied together by a helper variable."""
+        shape = W.shape_of(self.net, n, least)
+        if shape is None or not _pays(size, sum(shape.size * math.prod(self.card[pv[j]] for j in g) for g in shape.about)):
+            return False
+        k = len(self.card)
+        self.card.append(shape.size)
+        self.helpers.add(k)
+        for j, g in enumerate(shape.about):
+            self.specs.append(("cause", n.id, [pv[i] for i in g] + [k], j))
+        self.specs.append(("out", n.id, [k, v], None))
+        self.waves[n.id] = shape
+        return True
+
     def _build_tree(self):
         nv = self.nv
         card = self.card
@@ -199,6 +231,8 @@ class Compiled:
             w = logc[v] + sum(logc[u] for u in nb)
             if not use_fill:
                 return (w, len(nb))
+            if v in self.helpers and len(nb) > 40:
+                return (len(nb) ** 2 // 2, w)           # (not worth counting: its turn comes when fewer are left)
             fill = 0
             nbl = list(nb)
             for i in range(len(nbl)):
@@ -227,7 +261,7 @@ class Compiled:
             nb = adj[v]
             w = logc[v] + sum(logc[u] for u in nb)
             max_w = max(max_w, w)
-            total += math.exp(w)
+            total += math.exp(min(w, 700.0))
             if total > self.max_total:
                 raise TooComplex(f"exact inference would need tables with more than {self.max_total:,.0f} entries")
             alive[v] = False
@@ -320,6 +354,8 @@ class Compiled:
             self.parent_sum_axes[c] = tuple(i for i, v in enumerate(self.cliques[p]) if v not in sset)
             self.shape_in_parent[c] = tuple(card[v] if v in sset else 1 for v in self.cliques[p])
             self.shape_in_self[c] = tuple(card[v] if v in sset else 1 for v in cc)
+        self.signed = [bool(self.helpers & set(c)) for c in self.cliques]        # its table has waves in it
+        self.wavy = [bool(self.helpers & set(s)) for s in self.sep]              # so has what it passes on
 
     # ---- numbers
     def factor_array(self, fi: int, node: Node | None = None) -> np.ndarray:
@@ -333,6 +369,9 @@ class Compiled:
             raw = np.full(n.n, 1.0 / n.n)
         elif kind == "utility":
             raw = np.ones(D.parent_cards(self.net, n) + (1,))
+        elif kind in ("cause", "out"):
+            out, each = self._waves_of(n)
+            raw = out if kind == "out" else each[extra]
         else:
             raw = self._chain(n)[extra]
         return np.transpose(raw, self.factor_perm[fi])
@@ -344,6 +383,15 @@ class Compiled:
         ch = D.noisy_chain(self.net, n)
         n._chain_cache = (self.net.param_rev, ch, n.noisy)
         return ch
+
+    def _waves_of(self, n: Node):
+        cache = getattr(n, "_wave_cache", None)
+        shape = self.waves[n.id]
+        if cache is not None and cache[0] == self.net.param_rev and cache[2] is n.effects and cache[3] is shape:
+            return cache[1]
+        got = W.factors(self.net, n, shape)
+        n._wave_cache = (self.net.param_rev, got, n.effects, shape)
+        return got
 
     def load_params(self):
         if self.param_rev == self.net.param_rev:
@@ -384,13 +432,13 @@ class Compiled:
             like[v] = vec
             if kind == "do" and n.kind == CHANCE:
                 for fi, (fk, fid, vars_, extra) in enumerate(self.specs):
-                    if fid != nid or fk not in ("cpt", "chain"):
+                    if fid != nid or fk not in ("cpt", "chain", "out"):
                         continue
                     if vars_[-1] != v:        # earlier links of a noisy chain: leave as they are
                         continue
                     shp = [self.card[x] for x in vars_]
                     raw = np.zeros(shp)
-                    raw[..., si] = 1.0
+                    raw[(0,) if fk == "out" else ..., si] = 1.0         # (the first state of a helper: whatever the causes)
                     overrides[fi] = np.transpose(raw, self.factor_perm[fi])
         return like, overrides
 
@@ -398,7 +446,7 @@ class Compiled:
         """Factor overrides that replace the definitions of some nodes (uncertainty runs)."""
         out = {}
         for fi, (fk, fid, _, _) in enumerate(self.specs):
-            if fid in nodes and fk in ("cpt", "chain"):
+            if fid in nodes and fk in ("cpt", "chain", "cause", "out"):
                 if fk == "chain":
                     nodes[fid]._chain_cache = None
                 out[fi] = self.factor_array(fi, nodes[fid])
@@ -407,6 +455,9 @@ class Compiled:
     # ---- propagation
     def propagate(self, like: dict, overrides=None, mode: str = "sum"):
         self.load_params()
+        if self.waves:
+            assert mode == "sum"
+            return self._propagate_waves(like, overrides)
         nc = len(self.cliques)
         psi = [None] * nc
         touched = set()
@@ -458,11 +509,85 @@ class Compiled:
             psi[c] *= down.reshape(self.shape_in_self[c])
         return psi, logz
 
+    def _propagate_waves(self, like: dict, overrides=None):
+        """The same for tables with waves in them, which are complex numbers and cancel out in the end. Next to every message
+        goes the sum of what was added up for it, sign or no sign: how many digits were lost shows in how much larger that is."""
+        nc, parent = len(self.cliques), self.parent
+        by_clique, touched = {}, {self.factor_clique[fi] for fi in overrides or ()}
+        for v, vec in like.items():
+            by_clique.setdefault(self.var_clique[v], []).append(v)
+        own, kids = [None] * nc, [[] for _ in range(nc)]
+        for c in range(nc):
+            t = self._potential(c, overrides) if c in touched else self.base[c]
+            for v in by_clique.get(c, ()):
+                t = t * like[v].reshape(self.var_shape[v])
+            own[c] = t
+            if parent[c] >= 0:
+                kids[parent[c]].append(c)
+        psi = list(own)
+        much = [np.abs(t) if self.signed[c] else None for c, t in enumerate(own)]      # None: nothing below it has a sign
+        up, down, gone = [None] * nc, [None] * nc, [False] * nc
+        logz = 0.0
+        impossible = "The evidence is impossible under this network (its probability is zero)."
+        for c in range(nc - 1, -1, -1):
+            p, axes, a = parent[c], self.sum_axes[c], much[c]
+            if p < 0:
+                s = float(psi[c].sum().real)
+                all_ = s if a is None else float(a.sum())
+                if not all_ > 0:
+                    raise InconsistentEvidence(impossible)
+                if not s > UNSURE * all_:
+                    raise Unsure()
+                logz += math.log(s)
+                continue
+            m = psi[c].sum(axis=axes) if axes else psi[c]
+            if a is None:
+                s = float(m.sum())
+            else:
+                a = a.sum(axis=axes) if axes else a
+                s = float(a.max())
+                if not self.wavy[c]:                    # when all waves are added up a real number is left
+                    m = m.real
+                gone[c] = bool(((np.abs(m) <= 1e-60 * a) & (a > 0)).any())
+            if not s > 0:
+                raise InconsistentEvidence(impossible)
+            logz += math.log(s)
+            up[c] = (m / s).reshape(self.shape_in_parent[c])
+            if a is not None and much[p] is None:
+                much[p] = psi[p]
+            if much[p] is not None:
+                much[p] = much[p] * (up[c] if a is None else (a / s).reshape(self.shape_in_parent[c]))
+            psi[p] = psi[p] * up[c]
+        for c in range(nc):
+            p = parent[c]
+            if p < 0:
+                continue
+            axes = self.parent_sum_axes[c]
+            if gone[c]:                                 # it cancelled out there: what the others say cannot be had by dividing
+                d = own[p] if down[p] is None else own[p] * down[p]
+                for k in kids[p]:
+                    if k != c:
+                        d = d * up[k]
+                d = d.sum(axis=axes) if axes else d
+            else:
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    d = np.where(up[c] != 0, (psi[p].sum(axis=axes, keepdims=True) if axes else psi[p]) / up[c], 0.0)
+            if not self.wavy[c]:
+                d = d.real
+            s = float(np.abs(d).max())
+            down[c] = (d / s if s > 0 else d).reshape(self.shape_in_self[c])
+            psi[c] = psi[c] * down[c]
+        return psi, logz
+
+    def _plain(self, m: np.ndarray) -> np.ndarray:
+        """What is left when the waves have been added up: a real number that is not below 0."""
+        return np.maximum(m.real, 0.0) if self.waves else m
+
     def var_marginal(self, psi, v: int) -> np.ndarray:
         b = psi[self.var_clique[v]]
         ax = self.var_axis[v]
         axes = tuple(i for i in range(b.ndim) if i != ax)
-        m = b.sum(axis=axes) if axes else b.copy()
+        m = self._plain(b.sum(axis=axes) if axes else b.copy())
         s = m.sum()
         return m / s if s > 0 else np.full(len(m), 1.0 / len(m))
 
@@ -476,7 +601,7 @@ class Compiled:
         vs = set(vars_)
         b = psi[c]
         axes = tuple(i for i, v in enumerate(self.cliques[c]) if v not in vs)
-        m = b.sum(axis=axes) if axes else b
+        m = self._plain(b.sum(axis=axes) if axes else b)
         s = m.sum()
         if s > 0:
             m = m / s
@@ -490,7 +615,7 @@ class Compiled:
         for ci, c in enumerate(self.cliques):
             if ws.issubset(c):
                 axes = tuple(i for i, v in enumerate(c) if v not in ws)
-                m = psi[ci].sum(axis=axes) if axes else psi[ci]
+                m = self._plain(psi[ci].sum(axis=axes) if axes else psi[ci])
                 s = m.sum()
                 m = m / s if s > 0 else m
                 kept = [v for v in c if v in ws]
@@ -530,10 +655,11 @@ def _hide(net: Network, res: Result, ev):
 class Engine:
     def __init__(self, net: Network):
         self.net = net
-        self._comp = None
-        self._comp_key = None
+        self._whole = (None, None)              # (tree for the whole network or None, see `_tree`)
+        self._whole_key = None
         self._sub = {}
         self._sub_key = None
+        self._waves = {}                        # {node that is taken apart: at least so many waves}
         self._last = None
         self._last_key = None
         self.sample_count = 20000
@@ -545,18 +671,67 @@ class Engine:
         limit = float(self.net.settings.get("memory_limit_gb", 15.0)) * 1024 ** 3
         return max(1e6, min(system_memory_bytes() * frac, limit) / 32.0)     # ~4 arrays of 8-byte floats
 
+    def _tree(self, ids: list[str], had: tuple | None = None) -> tuple:
+        """(the junction tree for these nodes, or None when they are too densely connected for one; the state of the numbers it
+        was made with if other numbers can make a difference, else None). `had`: what this gave with other numbers"""
+        net = self.net
+        if had is not None and (had[0] is None or not had[0].waves):
+            plain = had[0]
+        else:
+            try:
+                plain = Compiled(net, ids, self.max_total)
+            except TooComplex:
+                plain = None
+        many = {i: D.cpt_size(net, net.nodes[i]) for i in ids if net.nodes[i].def_type == DEF_EFFECTS and len(net.nodes[i].parents) > 5}
+        many = {i: size for i, size in many.items() if size > TABLE}
+        if not many or plain is not None and plain.total_table <= TABLE:
+            return plain, None
+        apart = [i for i in many if W.shape_of(net, net.nodes[i]) is not None]
+        tried = net.param_rev if len(apart) < len(many) else None
+        if not apart:
+            return plain, tried
+        room = min(self.max_total, WAVE_CELLS)
+        try:
+            top = max(many, key=many.get)
+            above = net.ancestors({top}) | {top}
+            if plain is None and 2 * len(above) < len(ids):     # if this part is too much already, the rest need not be tried
+                Compiled(net, [i for i in ids if i in above], room, waves=self._waves)
+            tree = Compiled(net, ids, room, waves=self._waves)
+        except TooComplex:
+            return plain, tried
+        return (tree if tree.waves and (plain is None or plain.total_table > 4 * tree.total_table) else plain), tried
+
+    def _plain(self, tree: Compiled) -> Compiled | None:
+        """The same tree with whole tables, for what cannot be had from waves; None when they are too large."""
+        if tree.plain is None:
+            try:
+                tree.plain = Compiled(self.net, tree.ids, self.max_total)
+            except TooComplex:
+                tree.plain = False
+        return tree.plain or None
+
+    def _fitting(self, had: tuple, ids) -> tuple:
+        """What `_tree` gave, made anew where the numbers have changed so much that it no longer fits. `ids()`: its nodes"""
+        tree, tried = had
+        if tried not in (None, self.net.param_rev):
+            return self._tree(ids(), had)
+        if tree is not None and tree.waves and tree.param_rev != self.net.param_rev:
+            try:
+                tree.load_params()
+            except W.Unfit as e:
+                self._waves[e.nid] = e.need
+                return self._tree(ids())
+        return had
+
     def compiled(self):
         """The junction tree for the whole network, or None when it is too complex."""
         key = (self.net.struct_rev, round(self.max_total))
-        if self._comp_key != key:
-            self._comp_key = key
-            try:
-                self._comp = Compiled(self.net, self.net.topological_order(), self.max_total)
-                self.too_complex = ""
-            except TooComplex as e:
-                self._comp = None
-                self.too_complex = str(e)
-        return self._comp
+        if self._whole_key != key:
+            self._whole_key = key
+            self._whole = self._tree(self.net.topological_order())
+        else:
+            self._whole = self._fitting(self._whole, self.net.topological_order)
+        return self._whole[0]
 
     def compiled_for(self, keep: set[str]):
         """Junction tree for the part of the network that matters for `keep` (they and their ancestors)."""
@@ -566,15 +741,13 @@ class Engine:
             self._sub = {}
         ids = set(keep) | self.net.ancestors(keep)
         key = frozenset(ids)
-        if key not in self._sub:
-            order = [i for i in self.net.topological_order() if i in ids]
-            try:
-                self._sub[key] = Compiled(self.net, order, self.max_total)
-            except TooComplex:
-                self._sub[key] = None
-            if len(self._sub) > 8:
-                self._sub.pop(next(iter(self._sub)))
-        return self._sub[key]
+
+        def order():
+            return [i for i in self.net.topological_order() if i in ids]
+        got = self._sub[key] = self._fitting(self._sub[key], order) if key in self._sub else self._tree(order())
+        if len(self._sub) > 8:
+            self._sub.pop(next(iter(self._sub)))
+        return got[0]
 
     # ---- main entry
     def relevant(self, targets, ev=None) -> set[str]:
@@ -662,7 +835,8 @@ class Engine:
             return None
         res = Result()
         try:
-            self._exact(comp, ev, node_overrides, res)
+            if not self._exact(comp, ev, node_overrides, res):
+                return None
         except InconsistentEvidence:
             return None
         res.method = "exact"
@@ -681,7 +855,8 @@ class Engine:
             if comp is None:
                 raise ModelError(TOO_LARGE)
             try:
-                self._exact(comp, ev, node_overrides, res)
+                if not self._exact(comp, ev, node_overrides, res):
+                    raise ModelError(TOO_LARGE)
             except InconsistentEvidence as e:
                 res.error = str(e)
                 for i in targets:
@@ -698,8 +873,7 @@ class Engine:
                 if len(ids) < len(net.nodes):
                     sub = self.compiled_for(tg | {i for i in ev if i in net.nodes})
                     res.scope = "targets"
-                    if sub is not None:
-                        self._exact(sub, ev, node_overrides, res)
+                    if sub is not None and self._exact(sub, ev, node_overrides, res):
                         res.method = "exact"
                         res.exact_ids = set(res.marginals)
                     else:
@@ -708,8 +882,7 @@ class Engine:
                         res.method = "sampling"
                     return res
             comp = self.compiled()
-            if comp is not None:
-                self._exact(comp, ev, node_overrides, res)
+            if comp is not None and self._exact(comp, ev, node_overrides, res):
                 res.method = "exact"
                 res.exact_ids = set(net.nodes)
             else:
@@ -719,9 +892,8 @@ class Engine:
                 self._sample(ev, node_overrides, res, samples or self.sample_count,
                              tolerance=tolerance, targets=tg or None)
                 res.method = "sampling"
-                if sub is not None:
-                    r2 = Result()
-                    self._exact(sub, ev, node_overrides, r2)
+                r2 = Result()
+                if sub is not None and self._exact(sub, ev, node_overrides, r2):
                     res.marginals.update(r2.marginals)
                     for i in r2.marginals:
                         res.se.pop(i, None)
@@ -737,11 +909,29 @@ class Engine:
                     res.marginals[n.id] = np.full(n.n, np.nan)
         return res
 
-    def _exact(self, comp: Compiled, ev, node_overrides, res: Result):
-        like, overrides = comp.evidence_inputs(ev)
-        if node_overrides:
-            overrides = {**comp.node_overrides(node_overrides), **overrides}
-        psi, logz = comp.propagate(like, overrides)
+    def _exact(self, comp: Compiled, ev, node_overrides, res: Result) -> bool:
+        """Work out all nodes of a tree. False when the digits run out (only possible where a node was taken apart)."""
+        while True:
+            try:
+                like, overrides = comp.evidence_inputs(ev)
+                if node_overrides:
+                    overrides = {**comp.node_overrides(node_overrides), **overrides}
+                psi, logz = comp.propagate(like, overrides)
+                break
+            except Unsure:
+                comp = self._plain(comp)
+            except W.Unfit as e:                # an override with larger ratios than the node has, or of another kind
+                old = comp
+                if e.need:
+                    self._waves[e.nid] = e.need
+                    comp = self._tree(comp.ids)[0]
+                    if self._whole[0] is old:
+                        self._whole = comp, None
+                    self._sub = {k: (comp, None) if v[0] is old else v for k, v in self._sub.items()}
+                else:
+                    comp = self._plain(comp)
+            if comp is None:
+                return False
         for nid in comp.ids:
             n = self.net.nodes[nid]
             if n.kind == UTILITY:
@@ -750,6 +940,7 @@ class Engine:
         res.log_pe = logz - self._stood_in(comp, ev)
         res._comp, res._psi = comp, psi
         res.treewidth, res.total_table = comp.treewidth, comp.total_table
+        return True
 
     def _stood_in(self, comp: Compiled, ev) -> float:
         """A risk factor that only counts as absent is no finding: the even stand-in for its unknown chance must not make the
@@ -784,15 +975,22 @@ class Engine:
         run.run(m, tolerance=tolerance, targets=targets, max_samples=cap, seconds=secs)
         run.fill(res)
 
-    def sample_cases(self, m: int, rng=None) -> dict[str, np.ndarray]:
-        """Forward-sample complete cases (no evidence)."""
+    def sample_cases(self, m: int, rng=None, ids: set | None = None, fixed: dict | None = None) -> dict[str, np.ndarray]:
+        """Forward-sample complete cases (no evidence). `ids`: only these nodes, which must include everything above them;
+        `fixed`: {node without parents: its state}. `rng` can be a function that gives every node a generator of its own."""
         net = self.net
         rng = rng or self.rng
+        own = rng if callable(rng) else None
         S = {}
         for nid in net.topological_order():
             n = net.nodes[nid]
-            if n.kind == UTILITY:
+            if n.kind == UTILITY or ids is not None and nid not in ids:
                 continue
+            if fixed and nid in fixed:
+                S[nid] = np.full(m, n.state_index(fixed[nid]), dtype=np.int64)
+                continue
+            if own:
+                rng = own(nid)
             if n.kind == DECISION:
                 S[nid] = rng.integers(0, n.n, m)
                 continue
@@ -813,6 +1011,8 @@ class Engine:
             raise ModelError(waiting_words(net, "The most likely picture", gone))
         ev = {**ev, **assumed(net, ev)}
         comp = self.compiled()
+        if comp is not None and comp.waves:     # they add up to a chance; the largest of them means nothing
+            comp = self._plain(comp)
         if comp is None:
             raise ModelError("The most probable explanation needs exact inference, "
                              "and this network is too densely connected for it.")

@@ -145,20 +145,31 @@ class Changes(QObject):
 
     # ---- what changed
     def forget(self):
-        """A different network was opened."""
+        """A different network was opened. Its boxes are still to be made, so those on the canvas are left alone."""
         self._seen = self._anchor = None
         self._evidence = {}
-        self.clear()
+        self._drop()
 
     def clear(self):
+        if self._drop():
+            self.scene.refresh()
+
+    def _drop(self) -> bool:
         self._timer.stop()
         self._fade.stop()
         self._moving = []
         had = bool(self.by_node)
         self.by_node, self.sections = {}, {}
         if had:
-            self.scene.refresh()
             self.marked.emit()
+        return had
+
+    def rest(self):
+        """The canvas goes out of sight: nothing moves on, and marks that were about to go are gone."""
+        if self._fade.isActive():
+            self.clear()
+        self._timer.stop()
+        self._moving = []
 
     def results(self):
         """The document has (or awaits) new answers."""

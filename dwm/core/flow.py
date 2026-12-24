@@ -35,20 +35,24 @@ def _matters(net: Network, child: str, parent: str) -> bool | None:
         if c.def_type == DEF_TABLE:
             t = D.full_cpt(net, c)
             return bool(np.ptp(t, axis=j).max() > SAME)
+        if c.def_type == DEF_EFFECTS:
+            return D.effects_matter(net, c, parent)
         if int(np.prod([float(x) for x in cards])) <= 4096:
             cfg = D.all_configs(cards)
         else:
             rng = np.random.default_rng(1)
             cfg = np.stack([rng.integers(0, k, 1000) for k in cards], axis=1)
-        first = None
-        for i in range(cards[j]):
-            at = cfg.copy()
-            at[:, j] = i
-            p = np.asarray(D.cond_dist(net, c, at))
-            if first is None:
-                first = np.array(p)
-            elif np.abs(p - first).max() > SAME:
-                return True
+            cfg[0] = [D.absent_state(net.nodes[p]) for p in c.parents]     # (with a hundred causes at once it is next to 100% anyway)
+        for some in ((cfg[:16], cfg) if len(cfg) > 64 else (cfg,)):     # where it matters it mostly shows at once
+            first = None
+            for i in range(cards[j]):
+                at = some.copy()
+                at[:, j] = i
+                p = np.asarray(D.cond_dist(net, c, at))
+                if first is None:
+                    first = np.array(p)
+                elif np.abs(p - first).max() > SAME:
+                    return True
         return False
     except Exception:       # noqa: BLE001 - a definition that does not work says so elsewhere
         return None

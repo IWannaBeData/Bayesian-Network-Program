@@ -117,6 +117,7 @@ def _recover_autosaves(first):
                 w = first.open_network(net)
                 w.doc.path = None
                 w.doc.dirty = True
+                w.doc.play_changed(True)        # its page of the Playground is not in a file of theirs either
                 w._title()
                 if original:
                     w.say(f"Recovered the unsaved version of {os.path.basename(original)}. Use Save As to keep it.")

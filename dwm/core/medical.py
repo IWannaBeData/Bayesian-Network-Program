@@ -185,9 +185,10 @@ _SAME = [(re.compile(a, re.I), re.compile(b, re.I)) for a, b in (
     (r"insulin (treatment|use|therapy)|\bon insulin", r"insulin (use|treatment|therapy)|use of insulin|hypoglyc\w+ treatment"),
     (r"insulin resistance|high insulin", r"insulin resistance|homa\b|homa-ir|fasting insulin"),
     (r"waist|abdominal obesity|central obesity|hip ratio", r"waist|abdominal|central (obesity|adiposity)|\bwhr\b|\bwc\b"),
-    (r"body mass|\bbmi\b|obes|overweight|body weight|body fat", r"\bbmi\b|body[- ]mass|obes\w*|adipos\w*|overweight|(?<!birth )(body ?)?\bweight\b"),
+    (r"body mass( index)?|\bbmi\b|obes|overweight|body weight|body fat", r"\bbmi\b|body[- ]mass|obes\w*|adipos\w*|overweight|(?<!birth )(body ?)?\bweight\b"),
     (r"type 1 diabetes", r"type ?(1|i)\b( diabetes)?|\bt1dm?\b"),
     (r"prediabetes", r"pre-?diabetes|impaired (fasting )?glucose"),
+    (r"low blood sugar|hypoglyc", r"hypoglyc\w*|low blood (sugar|glucose)"),
     (r"hba1c|a1c|glucose|blood sugar|glyc[a]?emic", r"hba1c|\ba1c\b|gluc\w+|glyc\w+|h(a)?emoglobin a1c|blood sugar"),
     (r"retinopathy", r"retinopathy"),
     (r"neuropathy", r"neuropath\w+"),
@@ -222,13 +223,44 @@ _ELSE = re.compile(r"(family|parental|familial|maternal|paternal)( history)?( of
 _TYPE1, _TYPE2 = re.compile(r"\btype ?(1|i)\b|\bt1dm?\b", re.I), re.compile(r"\btype ?(2|ii)\b|\bt2dm?\b", re.I)
 
 
+# what holds a node's word and means another thing: (the name of the node, what does not count in the text)
+_OTHER = [(re.compile(a, re.I), re.compile(b, re.I)) for a, b in (
+    (r"\bage\b", r"\bage at (the )?(first|menarche|menopause|diagnosis|onset)\b( \w+)?|\b(gestational|maternal|paternal|parental|mothers?'?s?|fathers?'?s?|bone|biological) age\b"),
+    (r"smok|tobacco", r"\b(passive|second[- ]?hand|maternal|paternal|parental|environmental)( tobacco)? smok\w*|\bsmoking (in|during) pregnancy"),
+    (r"alcohol|drinking", r"\bnon-?alcohol\w*|\b(soft|sweetened|sugary|energy) drinks?\b|\bdrinking water\b"),
+    (r"\bsex\b|\bgender\b", r"\bsex[- ]hormones?\b|\bsex[- ]specific\b"),
+    (r"insomnia|sleep(?! apn)", r"\bsleep[- ]apn\w+|\bsleep[- ]disordered breathing"),
+    (r"\bfamil|\bparent", r"\b(family|household|parental|parents?'?) (income|educat\w*|size|structure|status|socio\w*|occupation|support|smoking)"),
+)]
+# words that do not make a name narrower: "Chronic kidney disease" is what papers call kidney disease, "Kidney cancer" is not
+_WIDE = set("""a about abnormal adult adults an and any at being blood by chronic cholesterol condition control current currently daily day diabetes diabetic
+    diagnosed disease diseases disorder doctor duration ever fasting for former function group groups healthy heavy high higher history hours in intake is lack
+    large least length less level levels little long low lower mild moderate more no not of older on or over overall per percentage peripheral poor problem
+    problems protein quality regular severe share short small status than the time to told too total type under unhealthy unknown use usual very with years
+    younger""".split())
+
+
+@lru_cache(4096)
 def words_for(name: str):
-    """The pattern for how papers write what this node is about; None when nothing is known about it."""
-    return next((text for node, text in _SAME if node.search(name)), None)
+    """The pattern for how papers write what this node is about. None when nothing is known about it, or when its name says
+    something narrower: "Age at first period" is not age. What stands in brackets only explains a name."""
+    bare = re.sub(r"\([^()]*\)", lambda m: " " * len(m[0]), name)
+    line = next((x for t in (bare, name) for x in _SAME if x[0].search(t)), None)
+    if line is None:
+        return None
+    found = [m.span() for p in line for m in p.finditer(bare)]
+    for w in re.finditer(r"\w+", bare):
+        if len(w[0]) > 1 and not w[0].isdigit() and w[0].lower() not in _WIDE and not any(a < w.end() and w.start() < b for a, b in found):
+            return None
+    return line[1]
 
 
 def without_lookalikes(name: str, text: str) -> str:
     """The text without phrases that hold a node's word and mean another thing: "diabetes duration" is not diabetes."""
+    if words_for(name) is not None:
+        for node, other in _OTHER:
+            if node.search(name):
+                text = other.sub(" ", text)
     if not re.search(r"\bdiabetes\b", name, re.I) or re.search(r"famil|parent|gestation|duration|type 1", name, re.I):
         return text
     if _TYPE1.search(text) and not _TYPE2.search(text):
@@ -236,6 +268,7 @@ def without_lookalikes(name: str, text: str) -> str:
     return _ELSE.sub(" ", text)
 
 
+@lru_cache(4096)
 def known_word(text: str) -> bool:
     """Does the text name anything that studies usually adjust for?"""
     return any(words.search(text) for _node, words in _SAME)

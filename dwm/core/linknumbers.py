@@ -37,18 +37,21 @@ _HOW = {"adjusted", "unadjusted", "crude", "pooled", "summary", "weighted", "ove
 
 
 def _plain(measure: str) -> str:
-    """A measure without the words that only say how it was worked out; as it stands when any other word is left."""
+    """A measure without the words that only say how it was worked out, or say it twice, as in "Odds ratio (OR)"; as it
+    stands when any other word is left."""
     m = " ".join(str(measure or "").lower().replace(".", "").split())
-    known = {w for words in _KINDS.values() for w in words}
+    known = {w: k for k, words in _KINDS.items() for w in words}
     if m in known:
         return m
-    inside = " ".join(re.findall(r"\(([^()]*)\)", m))
+    twice = [t.strip() for t in re.findall(r"\(([^()]*)\)", m) if t.strip() in known]
+    rest = " ".join(re.sub(r"\(([^()]*)\)", lambda t: " " if t[1].strip() in known else t[0], m).split())
+    inside = " ".join(re.findall(r"\(([^()]*)\)", rest))
     if any(w not in _HOW for w in re.split(r"[\s,;/%]+", inside) if w):
         return m
-    rest = " ".join(re.sub(r"\([^()]*\)|%", " ", m).split())
+    rest = " ".join(re.sub(r"\([^()]*\)|%", " ", rest).split())
     while rest not in known and rest.split(" ")[0] in _HOW and " " in rest:
         rest = rest.split(" ", 1)[1]
-    return rest if rest in known else m
+    return rest if rest in known and all(known[t] == known[rest] for t in twice) else m
 
 
 def kind_of(measure: str) -> str:
@@ -71,9 +74,9 @@ def share(source):
 
 
 def is_blank(net: Network, nid: str) -> bool:
-    """Has nobody given this node numbers yet? (a table with the same chance everywhere)"""
+    """Has nobody given this node numbers yet? (a table with the same chance everywhere, and nobody who says so)"""
     n = net.nodes[nid]
-    return n.def_type == DEF_TABLE and n.table is not None and not n.param_sources and \
+    return n.def_type == DEF_TABLE and n.basis in ("", "not known") and n.table is not None and not n.param_sources and \
         bool(np.all(np.abs(n.table - 1.0 / max(1, n.n)) < 1e-12))
 
 

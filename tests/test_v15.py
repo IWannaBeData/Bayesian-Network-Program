@@ -264,8 +264,28 @@ def test_how_a_number_was_worked_out_does_not_change_what_it_is():
                        ("Prevalence (comparative, world-standardised) (%)", "chance"), ("sensitivity (%)", "sensitivity"),
                        ("Pooled RR per 1-SD increase (random effects)", ""), ("OR (per 5 kg)", ""), ("Prevalence per 100,000 (pooled)", ""),
                        ("RRR (female-to-male ratio of relative risks)", ""), ("Prevalence (range across studies)", ""), ("incidence rate (%)", ""),
-                       ("Women-to-men ratio of RRs", ""), ("count", ""), ("", ""), ("pooled", ""), ("RR, high against low", "")):
+                       ("Women-to-men ratio of RRs", ""), ("count", ""), ("", ""), ("pooled", ""), ("RR, high against low", ""),
+                       ("Odds ratio (OR)", "odds"), ("Adjusted odds ratio (aOR)", "odds"), ("OR (odds ratio)", "odds"), ("Hazard ratio (HR)", "risk"),
+                       ("Pooled relative risk (RR) (random effects)", "risk"), ("Incidence rate ratio (IRR)", "risk"), ("Odds ratio (RR)", ""),
+                       ("Relative risk ratio (RRR)", ""), ("Odds ratio (OR), lowest to highest", ""), ("Hazard ratio (HR) per 5 kg", "")):
         assert K.kind_of(text) == kind, text
+    assert K.like_rr("Hazard ratio (HR)") and not K.like_rr("Relative risk (RR)")
+
+
+def test_a_measure_with_its_own_abbreviation_is_called_by_it():
+    """The words of the paper stay as they are; where there is little room they are shortened the way it does."""
+    for text, brief in (("Odds ratio (OR)", "OR"), ("Adjusted odds ratio (aOR)", "aOR"), ("Hazard ratio (HR)", "HR"), ("Relative risk ratio (RRR)", "RRR"),
+                        ("AUC (area under the curve)", "AUC"), ("Negative likelihood ratio (LR-)", "LR-"), ("OR", "OR"), ("Share with it (US)", "Share with it (US)"),
+                        ("Prevalence (%)", "Prevalence (%)"), ("Odds ratio (OR), lowest to highest", "Odds ratio (OR), lowest to highest"), ("", "")):
+        s = Source(measure=text, value="2.3", ci_low="1.5", ci_high="3.1")
+        assert s.called() == brief and s.measure == text and s.brief() == f"{brief} 2.3".strip() and s.short() == f"{brief} 2.3 (1.5–3.1)".strip(), text
+    assert Source(citation="Words only").short() == "" and Source(measure="%", value="15.8", ci_low="14", ci_high="17").short() == "15.8% (14–17)"
+    net = Network()
+    for name in ("Smoking", "Cancer"):
+        net.add_node(None, name)
+    arc = net.add_arc("smoking", "cancer")
+    arc.sources = [Source(citation="Example entry (not a real study)", measure="Odds ratio (OR)", value="2.3", ci_low="1.5", ci_high="3.1", used=True)]
+    assert arc.auto_label(net) == "OR 2.3"
 
 
 def test_a_share_in_percent_is_read_in_percent():

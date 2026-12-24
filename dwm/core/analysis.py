@@ -149,8 +149,12 @@ def _scores(node) -> np.ndarray:
 
 
 def influence(net: Network, parent: str, child: str, measure: str = "euclidean", agg: str = "average",
-              max_configs: int = 256, rng=None):
+              max_configs: int = 256, people: dict | None = None):
     """How strongly `parent` moves `child`, from the child's table alone.
+
+    Every combination of the other parents counts the same. When there are more than `max_configs` of them, those of `people`
+    drawn from the network stand for them (see `_drawn`): with half of a hundred causes everybody has the thing already, and
+    no arrow would seem to matter.
 
     Returns (strength 0..1, sign) where sign is +1 (raises), -1 (lowers), 0 (mixed or none)."""
     c = net.nodes[child]
@@ -160,12 +164,11 @@ def influence(net: Network, parent: str, child: str, measure: str = "euclidean",
     cards = D.parent_cards(net, c)
     others = [k for k in range(len(cards)) if k != pi]
     ocards = [cards[k] for k in others]
-    total = int(np.prod(ocards)) if ocards else 1
-    if total <= max_configs:
+    if math.prod(ocards) <= max_configs:
         oc = D.all_configs(tuple(ocards))
     else:
-        rng = rng or np.random.default_rng(1)
-        oc = np.stack([rng.integers(0, k, max_configs) for k in ocards], axis=1)
+        people = people or _drawn(net, [child], max_configs)
+        oc = np.stack([people[c.parents[k]] for k in others], axis=1)
     m = len(oc)
     kp = cards[pi]
     cfg = np.zeros((m * kp, len(cards)), dtype=np.int64)
@@ -204,8 +207,20 @@ def influence(net: Network, parent: str, child: str, measure: str = "euclidean",
     return min(1.0, strength), sign
 
 
-def all_influences(net: Network, measure="euclidean", agg="average") -> dict:
-    return {(a.parent, a.child): influence(net, a.parent, a.child, measure, agg)
+def _drawn(net: Network, children, m: int) -> dict:
+    """{node: its state in each of `m` people drawn from the network} for all the parents of these nodes."""
+    parents = {p for c in children for p in net.nodes[c].parents}
+    rng = np.random.default_rng(1)
+    try:
+        return net.engine().sample_cases(m, rng, parents | net.ancestors(parents))
+    except ModelError:                              # a definition further up does not work (yet)
+        return {p: rng.integers(0, net.nodes[p].n, m) for p in sorted(parents)}
+
+
+def all_influences(net: Network, measure="euclidean", agg="average", max_configs: int = 256) -> dict:
+    many = [n.id for n in net.nodes.values() if n.kind == CHANCE and D.cpt_size(net, n) > max_configs * n.n]
+    people = _drawn(net, many, max_configs) if many else None
+    return {(a.parent, a.child): influence(net, a.parent, a.child, measure, agg, max_configs, people)
             for a in net.arcs.values() if a.used}
 
 
@@ -593,12 +608,12 @@ def uncertainty(net: Network, runs: int = 200, evidence=None, seed: int = 1, pro
 class Redraws:
     """The work of uncertainty(), one redraw at a time, so that a window can do other things in between."""
 
-    def __init__(self, net: Network, evidence=None, seed: int = 1):
+    def __init__(self, net: Network, evidence=None, seed: int = 1, engine=None):
         self.net = net
         self.ev = dict(net.evidence if evidence is None else evidence)
         self.unc = [n for n in net.nodes.values() if n.kind == CHANCE and n.has_uncertainty()]
         self.rng = np.random.default_rng(seed)
-        self.eng = net.engine() if self.unc else None
+        self.eng = engine or net.engine()
         self.acc = {nid: [] for nid, n in net.nodes.items() if n.kind != UTILITY}
         self.done = 0
 
@@ -680,7 +695,7 @@ def reverse_arc(net: Network, parent: str, child: str):
     pa_c = [x for x in c.parents if x != parent]
     union = list(dict.fromkeys(pa_p + pa_c))
     cards = {x: net.nodes[x].n for x in union}
-    size = p.n * c.n * int(np.prod([cards[x] for x in union])) if union else p.n * c.n
+    size = p.n * c.n * math.prod(cards.values())
     if size > 2_000_000:
         raise ModelError("The reversed tables would be too large")
     tp = D.full_cpt(net, p)      # (pa_p..., p)
@@ -753,8 +768,7 @@ def response(net: Network, child: str, parent: str, weights: dict | None = None,
         if len(w) != cards[k] or not np.isfinite(w).all() or w.sum() <= 0:
             w = np.ones(cards[k])
         w_list.append(w / w.sum())
-    total = int(np.prod([cards[k] for k in others])) if others else 1
-    if total <= max_configs:
+    if math.prod(cards[k] for k in others) <= max_configs:
         oc = D.all_configs(tuple(cards[k] for k in others)) if others else np.zeros((1, 0), dtype=np.int64)
         ow = np.ones(len(oc))
         for j, w in enumerate(w_list):

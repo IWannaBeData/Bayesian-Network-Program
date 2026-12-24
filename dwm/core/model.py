@@ -22,6 +22,8 @@ from typing import Iterable
 
 import numpy as np
 
+from . import places
+
 FORMAT_VERSION = 1
 ID_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -175,14 +177,28 @@ class Source:
                 setattr(s, k, copy.deepcopy(d[k]) if isinstance(d[k], (list, dict)) else d[k])
         return s
 
+    def called(self) -> str:
+        """The measure by its own abbreviation where the text gives one: OR for "Odds ratio (OR)"."""
+        m = self.measure.strip()
+        both = re.fullmatch(r"([^()]+?) *\(([^()]+)\)", m)
+        for brief, words in ((both[2], both[1]), (both[1], both[2])) if both else ():
+            t = re.fullmatch(r"([a-z]?)([A-Z]{2,5})[+\-−]?", brief.strip())
+            if t:
+                letters = iter(w[0].upper() for w in re.split(r"[\s-]+", words) if w)
+                if all(c in letters for c in t[2]):         # its letters are the first ones of the words, in this order
+                    return brief.strip()
+        return m
+
+    def brief(self) -> str:
+        """The number alone, e.g. 'RR 1.37'."""
+        if self.measure.strip() == "%" and self.value:
+            return f"{self.value.strip().rstrip('%')}%"
+        return f"{self.called()} {self.value}".strip()
+
     def short(self) -> str:
-        """e.g. 'RR 1.37 (1.14-1.63)'."""
-        if not self.measure and not self.value:
-            return ""
-        t = f"{self.measure} {self.value}".strip() if self.measure.strip() != "%" or not self.value else f"{self.value.strip().rstrip('%')}%"
-        if self.ci_low or self.ci_high:
-            t += f" ({self.ci_low}–{self.ci_high})"
-        return t
+        """e.g. 'RR 1.37 (1.14–1.63)'."""
+        t = self.brief()
+        return f"{t} ({self.ci_low}–{self.ci_high})" if (self.measure or self.value) and (self.ci_low or self.ci_high) else t
 
     def label(self) -> str:
         c = self.citation.strip()
@@ -280,8 +296,8 @@ class Attachment:
         return bool(self.path) and not self.blob
 
     def find(self, network_path: str = "") -> str:
-        """Where a linked file is now, or "". When it is not where it was (the folder was moved, or this is
-        another computer) it is looked for beside the network file and in the usual folders there."""
+        """Where a linked file is now, or "". When it is not where it was (the folder was moved, or this is another
+        computer) it is looked for beside the network file, in the usual folders there, and next to the folders above."""
         if not self.path:
             return ""
         if os.path.isabs(self.path) and os.path.isfile(self.path):
@@ -290,12 +306,12 @@ class Attachment:
             return ""
         base = os.path.dirname(os.path.abspath(network_path))
         stem = os.path.splitext(os.path.basename(network_path))[0]
-        parts = [p for p in re.split(r"[\\/]+", self.path) if p and p not in (".", "..") and not p.endswith(":")]
+        parts = places.parts(self.path)
         if not parts:
             return ""
         tries = [os.path.join(base, *parts[-k:]) for k in range(min(4, len(parts)), 0, -1)]
         tries += [os.path.join(base, d, parts[-1]) for d in (stem + " files", "files", *PDF_FOLDERS)]
-        return next((p for p in tries if os.path.isfile(p)), "")
+        return next((p for p in tries if os.path.isfile(p)), "") or places.find(self.path, network_path)
 
 
 class Info:
@@ -627,7 +643,7 @@ class Arc(Info):
                 from .ranking import ranked
                 with_number = ranked(with_number, net)
             first = with_number[0]
-        text = first.short().split(" (")[0]
+        text = first.brief()
         used = self.overlap.get("used") if first.used and "share" not in self.overlap else None
         if used and len(used) == 1 and net is not None and self.parent in net.nodes:     # what is left after a double count was taken out
             from .overlap import in_force, left_for

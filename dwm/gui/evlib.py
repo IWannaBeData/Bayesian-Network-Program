@@ -15,10 +15,11 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QFileDialo
                                QTableView, QTextBrowser, QVBoxLayout)
 
 from ..core import layout as LY
+from ..core import places
 from ..core.model import Attachment, ModelError, Source, file_type, unique_id
 from ..io import tabular
 from . import theme as T
-from .document import settings
+from .document import settings, start_folder
 from .infotabs import SOURCE_MIME, file_sources
 from .widgets import HelpButton, button, hint, info, reading, row, run_dialog
 
@@ -490,15 +491,15 @@ class EvidenceLibraryWindow(QDialog):
                           button("Link PDF folder…", self.pdfs, tip="Link each source to its PDF by Paper ID"),
                           None, button("Close", self.close)))
         st = settings()
-        last = st.value("evlib_path", "")
+        last = places.find(str(st.value("evlib_path", "") or ""), wide=True)
         if lib is not None:
             self.use(lib)
-        elif last and os.path.exists(last):
+        elif last:
             self.load(last)
 
     def open(self):
         st = settings()
-        path, _ = QFileDialog.getOpenFileName(self, "Open the literature spreadsheet", st.value("evlib_dir", ""),
+        path, _ = QFileDialog.getOpenFileName(self, "Open the literature spreadsheet", start_folder("evlib_dir"),
                                               "Spreadsheets (*.xlsx *.csv *.tsv);;All files (*)")
         if path:
             st.setValue("evlib_dir", os.path.dirname(path))
@@ -626,7 +627,7 @@ class EvidenceLibraryWindow(QDialog):
 
     def pdfs(self):
         st = settings()
-        folder = QFileDialog.getExistingDirectory(self, "Folder with the PDFs (named “<Paper ID> - title.pdf”)", st.value("pdf_dir", ""))
+        folder = QFileDialog.getExistingDirectory(self, "Folder with the PDFs (named “<Paper ID> - title.pdf”)", start_folder("pdf_dir"))
         if not folder:
             return
         st.setValue("pdf_dir", folder)

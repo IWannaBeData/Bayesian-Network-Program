@@ -372,7 +372,8 @@ class RelationTab(QWidget):
         lab = StrengthMeter(st, sign)
         lab.setToolTip(f"Strength {fmt(st, 2)} on a scale from 0 to 1. {direction_text(p, c, sign)}\n"
                        "Strength is the average distance between the rows of the child's table for different states of this parent,\n"
-                       "with every combination of the other parents counted equally. 0 means the parent changes nothing,\n"
+                       "with every combination of the other parents counted equally (with a great many parents: those of 256 people\n"
+                       "drawn from the network). 0 means the parent changes nothing,\n"
                        "1 means it decides the child completely. It is what Arrow strength draws as thickness.")
         self.model_lay.addWidget(lab)
         if len(net.nodes) > self.AUTO_LIMIT and not self._asked:

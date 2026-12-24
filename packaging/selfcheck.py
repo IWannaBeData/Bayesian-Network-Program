@@ -82,6 +82,24 @@ def main(argv):
         assert abs(do - 0.5) < 1e-12, do
         return f"dwm {dwm.__version__}, {res.method}"
 
+    @check("A node with forty causes is calculated exactly")
+    def _():
+        import math
+        from dwm.core.model import Network
+        net, k, ratio = Network("self-check"), 40, 1.2
+        causes = [net.add_node(f"c{i}", cpt=[0.5, 0.5]).id for i in range(k)]
+        y = net.add_node("y", parents=causes[:1])
+        net.set_def_type("y", "effects")
+        for c in causes[1:]:
+            net.add_arc(c, "y")
+        y.effects = {"scale": "odds", "baseline": [0.01, 0.99], "ref": {}, "factors": {c: {"yes": {"v": [ratio]}} for c in causes}}
+        net.touch_params(y)
+        res = net.engine().infer({})
+        odds = [ratio ** i / 99 for i in range(k + 1)]          # so many of them are there: a coin tossed forty times
+        want = sum(math.comb(k, i) / 2 ** k * o / (1 + o) for i, o in enumerate(odds))
+        assert res.method == "exact" and abs(float(res["y"][0]) - want) < 1e-12, (res.method, float(res["y"][0]), want)
+        return f"{want:.6%}"
+
     @check("Saving and reopening: own format, Excel workbook, GeNIe and Hugin")
     def _():
         import numpy as np
@@ -179,6 +197,44 @@ def main(argv):
             assert w.doc.results is not None and not w.doc.results.error, "no results after a finding"
             assert len(colors) > 40, "the window picture is nearly blank"
             return info + pin + (f", saved to {shot}" if shot else "")
+
+        @check("The Playground opens and draws")
+        def _():
+            from PySide6.QtWidgets import QApplication
+            from dwm.core.logic import BOX_H
+            from dwm.gui.mainwindow import MainWindow
+            app, errors, old = QApplication.instance(), [], sys.excepthook
+            sys.excepthook = lambda k, v, tb: errors.append("".join(traceback.format_exception(k, v, tb)))
+            w = MainWindow()
+            w.resize(1480, 920)
+            w.show()
+            w.a_play.trigger()
+            v = w.playground
+            v.field.do(v.page.write, "Rain, Roadworks, Rush hour > Late delivery > Complaint")
+            v.tidy()
+            end = time.perf_counter() + 1.0
+            while time.perf_counter() < end:
+                app.processEvents()
+                time.sleep(0.01)
+            f, s = v.field, v.field.scene()
+            img = f.grab().toImage()
+            r = img.devicePixelRatio()
+            seen = {}
+            for i in v.page.live().tolist():                    # the frame of every box is where it should be, on an empty page
+                at = f.screen(float(s.x[i]), float(s.y[i]) + BOX_H / 2)
+                x, y = round(at.x() * r), round(at.y() * r)
+                seen[v.page.names[i]] = any(img.pixel(x + d, y) != img.pixel(3, 3) for d in range(-2, 3))
+            if shot:
+                name, ext = os.path.splitext(shot)
+                w.grab().save(f"{name}-playground{ext}")
+            w.doc.dirty = False
+            w.doc.play_kept()
+            w.close()
+            app.processEvents()
+            sys.excepthook = old
+            assert not errors, errors[0]
+            assert len(seen) == 5 and all(seen.values()), f"boxes that are not there: {[k for k, there in seen.items() if not there]}"
+            return f"{len(seen)} boxes, {len(v.page.links())} arrows"
 
     print()
     if FAILED:

@@ -46,10 +46,15 @@ def cpt_size(net, n: Node) -> int:
     return size
 
 
-def all_configs(cards) -> np.ndarray:
-    """All parent configurations, last parent varying fastest, shape (prod, k)."""
+def all_configs(cards, most: int | None = None) -> np.ndarray:
+    """All parent configurations, last parent varying fastest, shape (prod, k); of more than `most` only the first."""
     if not cards:
         return np.zeros((1, 0), dtype=np.int64)
+    if most is not None and math.prod(cards) > most:
+        left, out = np.arange(most), np.empty((most, len(cards)), dtype=np.int64)
+        for j in range(len(cards) - 1, -1, -1):
+            left, out[:, j] = np.divmod(left, cards[j])
+        return out
     grids = np.indices(cards).reshape(len(cards), -1).T
     return np.ascontiguousarray(grids)
 
@@ -103,12 +108,14 @@ def full_cpt(net, n: Node) -> np.ndarray:
         raise ModelError(f"{n.id} is not a chance node")
     if n.def_type == DEF_TABLE:
         return _table(net, n)
-    key = net.param_rev
-    if n._cpt_cache is not None and n._cpt_cache[0] == key and len(n._cpt_cache) == 2:
-        return n._cpt_cache[1]
+    key, c = net.param_rev, n._cpt_cache
+    if c is not None and c[0] == key and len(c) == 2:
+        return c[1]
     cards = parent_cards(net, n)
-    if cpt_size(net, n) > MAX_FULL_CPT:
-        raise ModelError(f"{n.id}: the full table would have {cpt_size(net, n):,} entries")
+    size = cpt_size(net, n)
+    if size > MAX_FULL_CPT:
+        raise ModelError(f"{n.id}: with {len(n.parents)} parents the full table would have "
+                         + (f"{size:,} entries" if size < 1e12 else "more entries than any computer can hold"))
     t = cond_dist(net, n, all_configs(cards)).reshape(cards + (n.n,))
     n._cpt_cache = (key, t)
     return t
@@ -340,29 +347,31 @@ def effects_ref_index(net, n: Node, pid: str) -> int:
     return p.n - 1
 
 
-def _effects_mats(net, n: Node, d: dict):
-    mats = []
-    for pid in n.parents:
-        p = net.nodes[pid]
-        ref = effects_ref_index(net, n, pid)
-        m = np.ones((p.n, n.n - 1))
-        fs = d.get("factors", {}).get(pid, {}) or {}
-        for si, st in enumerate(p.states):
-            if si == ref:
-                continue
-            f = fs.get(st.name)
-            if f is None:
-                continue
-            v = f.get("v") if isinstance(f, dict) else f
-            if v is None:
-                continue
-            v = np.atleast_1d(np.array(v, dtype=float))
-            if len(v) == 1 and n.n - 1 > 1:
-                v = np.repeat(v, n.n - 1)
-            if len(v) == n.n - 1:
-                m[si] = np.where(np.isnan(v), 1.0, v)
-        mats.append(m)
-    return mats
+def _effects_mats(net, n: Node, d: dict) -> list[np.ndarray]:
+    return [_effects_mat(net, n, d, pid) for pid in n.parents]
+
+
+def _effects_mat(net, n: Node, d: dict, pid: str) -> np.ndarray:
+    """The ratios of one parent: (its states x states of the node but the last), 1 where it changes nothing."""
+    p = net.nodes[pid]
+    ref = effects_ref_index(net, n, pid)
+    m = np.ones((p.n, n.n - 1))
+    fs = d.get("factors", {}).get(pid, {}) or {}
+    for si, st in enumerate(p.states):
+        if si == ref:
+            continue
+        f = fs.get(st.name)
+        if f is None:
+            continue
+        v = f.get("v") if isinstance(f, dict) else f
+        if v is None:
+            continue
+        v = np.atleast_1d(np.array(v, dtype=float))
+        if len(v) == 1 and n.n - 1 > 1:
+            v = np.repeat(v, n.n - 1)
+        if len(v) == n.n - 1:
+            m[si] = np.where(np.isnan(v), 1.0, v)
+    return m
 
 
 def rule_clashes(net, n: Node) -> list[str]:
@@ -530,6 +539,31 @@ def _own_dist(net, n: Node, d, base, cfg):
     return out
 
 
+def effects_matter(net, n: Node, pid: str) -> bool:
+    """Does it ever make a difference which state this parent of a node with risk factors is in? Told by the ratios and not by
+    the chances: with a hundred causes at once a chance is next to 100% anyway, and with none of them it can be next to 0."""
+    d, base = n.effects or default_effects(net, n), _effects_base(net, n)
+    j, cards = n.parents.index(pid), parent_cards(net, n)
+    if not rules_of(n):
+        mult = list(_effects_mat(net, n, d, pid)[:, None])
+    else:
+        if math.prod(cards) <= 4096:
+            cfg = all_configs(cards)
+        else:
+            rng = np.random.default_rng(1)
+            cfg = np.stack([rng.integers(0, k, 1000) for k in cards], axis=1)
+            cfg[0] = [effects_ref_index(net, n, p) for p in n.parents]
+        mult = []
+        for i in range(cards[j]):
+            cfg[:, j] = i
+            mult.append(np.prod(_effect_parts(net, n, d, cfg), axis=0))
+    if np.count_nonzero(base) > 1 and (base[-1] > 0 or d.get("scale", "odds") == "odds"):
+        top = np.max(mult, axis=0)              # each next to the largest of them, on an even starting chance
+        base, mult = (base > 0) / np.count_nonzero(base), [m / np.where(top > 0, top, 1.0) for m in mult]
+    chances = [_effects_changed(d, base, m) for m in mult]
+    return any(np.abs(c - chances[0]).max() > 1e-9 for c in chances[1:])
+
+
 def _effects_dist(net, n: Node, cfg):
     d = n.effects or default_effects(net, n)
     base = _effects_base(net, n)
@@ -538,7 +572,12 @@ def _effects_dist(net, n: Node, cfg):
     mult = np.ones((len(cfg), n.n - 1))
     for part in _effect_parts(net, n, d, cfg):
         mult *= part
-    out = np.empty((len(cfg), n.n))
+    return _effects_changed(d, base, mult)
+
+
+def _effects_changed(d: dict, base: np.ndarray, mult: np.ndarray) -> np.ndarray:
+    """The starting chance after it was changed by these ratios, one row for each row of them."""
+    out = np.empty((len(mult), len(base)))
     if d.get("scale", "odds") == "risk":
         p = base[:-1] * mult
         s = p.sum(axis=1, keepdims=True)
@@ -546,7 +585,7 @@ def _effects_dist(net, n: Node, cfg):
         out[:, :-1] = p
         out[:, -1] = np.where(s[:, 0] >= 1, 0.0, leftover(s[:, 0]))
     else:                                       # (a starting chance of 0 stays 0, whatever the ratios)
-        w = np.concatenate([base[:-1] * mult, np.full((len(cfg), 1), base[-1])], axis=1)
+        w = np.concatenate([base[:-1] * mult, np.full((len(mult), 1), base[-1])], axis=1)
         s = w.sum(axis=1, keepdims=True)
         out[:] = np.divide(w, s, out=np.zeros_like(w), where=s > 0)
         out[s[:, 0] <= 0, -1] = 1.0

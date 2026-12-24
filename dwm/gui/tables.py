@@ -155,7 +155,7 @@ class CptModel(QAbstractTableModel):
                 self.error = str(e)
             except Exception as e:       # noqa: BLE001
                 self.error = str(e)
-        self.nrows = int(np.prod(self.cards)) if self.cards else 1
+        self.nrows = math.prod(self.cards)
         if self._table is None:
             self.nrows = 0
         self.endResetModel()

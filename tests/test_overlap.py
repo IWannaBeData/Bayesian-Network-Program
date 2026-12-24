@@ -78,6 +78,16 @@ def get(net, x, c):
     ("pooled, mixed adjustment across studies", "High blood pressure", O.UNSURE),
     ("age, sex, smoking, but not adjusted for BMI", "Obesity", O.NO), ("age, sex, smoking, but not adjusted for BMI", "Current smoking", O.YES),
     ("traffic, distance, driver", "Heavy traffic", O.YES), ("traffic, distance, driver", "Night shift", O.NO),
+    # a name that holds the same word can mean something narrower, or something else altogether
+    ("age, sex, BMI", "Age", O.YES), ("age, sex, BMI", "Age at first period", O.NO), ("BMI, smoking, age at menarche", "Age", O.NO),
+    ("BMI, smoking, age at menarche", "Age at menarche", O.YES), ("age, sex, BMI", "Mother's age at birth", O.NO), ("age, sex, smoking", "Second-hand smoke", O.NO),
+    ("age, sex, second-hand smoke", "Second-hand smoke", O.YES), ("age, sex, passive smoking", "Smoking", O.NO), ("age, sex, smoking", "Smoking (ever or amount)", O.YES),
+    ("age, sex, blood pressure", "High blood pressure in pregnancy", O.NO), ("age, sex, kidney function", "Kidney cancer", O.NO),
+    ("age, sex, kidney function", "Kidney disease or kidney function", O.YES), ("age, sex, body mass index", "High body weight (BMI)", O.YES),
+    ("age, sex, BMI", "Overweight in childhood", O.NO), ("age, sex, non-alcoholic fatty liver disease", "Alcohol", O.NO), ("age, sex, sugary drinks", "Alcohol", O.NO),
+    ("sex, BMI, family income", "Family history of diabetes", O.NO), ("age, sex, sleep apnea", "Sleep length (short or long)", O.NO),
+    ("age, sex, sleep apnea", "Sleep apnea", O.YES), ("age, sex, diabetes", "Gum disease (if diabetes)", O.NO), ("age, sex, HbA1c", "Low blood sugar", O.NO),
+    ("age, race, sex hormones", "Sex", O.NO), ("age, sex, HDL cholesterol", "Triglyceride to HDL ratio", O.NO), ("age, sex, lipids", "HDL cholesterol", O.YES),
 ])
 def test_adjusted_for(text, name, want):
     net = Network()

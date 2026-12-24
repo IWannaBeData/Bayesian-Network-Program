@@ -6,7 +6,7 @@ import math
 import os
 import time
 
-from PySide6.QtCore import QPoint, QPointF, QSize, QStandardPaths, Qt, QTimer, QUrl
+from PySide6.QtCore import QPoint, QPointF, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFontMetrics, QGuiApplication, QKeySequence, QPalette
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout,
                                QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressBar, QSizePolicy,
@@ -20,6 +20,7 @@ from ..core import gaps as G
 from ..core import layout as LY
 from ..core import linknumbers as K
 from ..core import medical as MD
+from ..core import places
 from ..core import ranking as RK
 from ..core.model import CHANCE, DECISION, UTILITY, ModelError, Network, TextBox
 from ..io import code as CODE
@@ -30,7 +31,7 @@ from .arrownumbers import asks_when_drawn, open_arrow_numbers, usable
 from .canvas import ArcItem, BoxItem, CanvasScene, CanvasView, NoteItem
 from .accuracyview import AccuracyDialog
 from .datatools import BatchDialog, GenerateDialog, MpeDialog, UpdateDialog
-from .document import CLIP_MIME, Document, app_data_dir, recent_files, settings
+from .document import CLIP_MIME, Document, app_data_dir, files_now, recent_files, settings, start_folder
 from .evlib import EvidenceLibraryWindow, Library
 from .extras import ReportDialog, add_test_dialog
 from ..core.merge import extract_network, merge_network
@@ -75,7 +76,8 @@ def current_main():
     seen = 0
     while w is not None and seen < 12:
         if w in WINDOWS:
-                w = w.parentWidget().window() if w.parentWidget() is not None else None
+            return w
+        w = w.parentWidget().window() if w.parentWidget() is not None else None
         seen += 1
     return WINDOWS[0] if WINDOWS else None
 
@@ -136,7 +138,8 @@ class Toast(QWidget):
 
     def _tint(self):
         self.sign.setPixmap(T.icon("info", T.ACCENT_DARK, 16).pixmap(16, 16))
-        self.setStyleSheet(f"#toast {{ background: {T.ACCENT_SOFT}; border-bottom: 1px solid {T.mix(T.ACCENT_SOFT, T.ACCENT, 0.25).name()}; }}"
+        edge = "top" if getattr(self, "_low", False) else "bottom"
+        self.setStyleSheet(f"#toast {{ background: {T.ACCENT_SOFT}; border-{edge}: 1px solid {T.mix(T.ACCENT_SOFT, T.ACCENT, 0.25).name()}; }}"
                            f"#toast QLabel {{ color: {T.TEXT}; background: transparent; }}")
 
     def text(self) -> str:
@@ -163,10 +166,12 @@ class Toast(QWidget):
         self.raise_()
         self._timer.start(ms or min(30000, 5000 + 70 * len(text)))
 
-    def lie_over(self, widget):
-        """The message lies over the top edge of `widget` instead of pushing it down: a canvas that moved when
-        the message came or went made the next click land beside its target."""
-        self._over = widget
+    def lie_over(self, widget, low: bool = False):
+        """The message lies over the top edge of `widget` (the lower one with `low`) instead of pushing it down: a canvas
+        that moved when the message came or went made the next click land beside its target."""
+        if getattr(self, "_over", None) is not None:
+            self._over.removeEventFilter(self)
+        self._over, self._low = widget, low
         widget.installEventFilter(self)
 
     def place(self):
@@ -177,24 +182,13 @@ class Toast(QWidget):
         self.setFixedWidth(w)
         self.layout().activate()
         h = self.layout().heightForWidth(w) if self.layout().hasHeightForWidth() else self.sizeHint().height()
-        self.setGeometry(over.x(), over.y(), w, h)
+        at = over.mapTo(self.parentWidget(), QPoint(0, over.height() - h if self._low else 0))
+        self.setGeometry(at.x(), at.y(), w, h)
 
     def eventFilter(self, obj, ev):
         if obj is getattr(self, "_over", None) and ev.type() in (ev.Type.Resize, ev.Type.Move) and self.isVisible():
             self.place()
         return False
-
-
-def start_folder(key: str) -> str:
-    """Where a file dialog opens: the folder last used for this kind of file, else the folder last used for
-    the other kind, else the Documents folder (never the program's own folder)."""
-    st = settings()
-    for k in (key, "last_dir" if key == "export_dir" else "export_dir"):
-        folder = st.value(k, "")
-        if folder and os.path.isdir(folder):
-            return folder
-    docs = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
-    return docs if docs and os.path.isdir(docs) else os.path.expanduser("~")
 
 
 def release_clipboard():
@@ -343,12 +337,15 @@ class MainWindow(QMainWindow):
         super().__init__()
         WINDOWS.append(self)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-        self.doc = Document(net or Network("Untitled"), path)
+        self.doc = Document(net, path)
         self._commands: list = []
         self._rename_edit = None
         watch_keys(QApplication.instance())
         self._evlib = None
         self._closing = False
+        self._play = None               # the Playground, made when it is first asked for
+        self._aside = None              # how menus and panels stood, while the Playground has the window to itself
+        self._behind = False            # the network changed meanwhile, so the canvas has to be drawn again
         self._offer_after_name = None   # (from, to) of an arrow drawn to a new node, whose name is being typed
         self._form = None
         self.resize(1480, 920)
@@ -377,6 +374,7 @@ class MainWindow(QMainWindow):
         self.stage = QStackedWidget()           # the canvas, or one box with what it is connected to
         self.stage.addWidget(self.view)
         self.stage.addWidget(self.isolate)
+        self.stage.currentChanged.connect(self._stage_changed)
         middle.addWidget(self.stage, 1)
         middle.addWidget(self.fold_right)
         cl.addLayout(middle, 1)
@@ -528,7 +526,7 @@ class MainWindow(QMainWindow):
         st = settings()
         st.setValue("layout_version", self.LAYOUT_VERSION)
         st.setValue("geometry", self.saveGeometry())
-        st.setValue("state", self.saveState(self.LAYOUT_VERSION))
+        st.setValue("state", self._aside if self._aside is not None else self.saveState(self.LAYOUT_VERSION))
 
     def has_saved_layout(self) -> bool:
         st = settings()
@@ -685,6 +683,9 @@ class MainWindow(QMainWindow):
         self.a_up = A_("Up one level", self.go_up, "Alt+Up", "up", tip="Leave this section", menu_path="View")
         self.a_isolate = A_("Isolate", self._isolate_switched, "Ctrl+I", "focus", checkable=True, menu_path="View",
                             tip="Click a node and everything else goes away: only what leads to it and what it leads to is left")
+        self.a_play = A_("Playground", self.play, "Ctrl+P", "logic", menu_path="View",
+                         tip="Think the network through without any numbers: only what leads to what, quick at any size.\n"
+                             "Lock it when it is right, and bring in the real numbers")
         self.a_focus = A_("Focus on neighborhood", self.focus_neighborhood, None, "focus",
                           tip="Dim everything except the selected node, its parents, children and their other parents", menu_path="View")
         self.a_clear_hl = A_("Clear highlight", self.clear_highlight, None, menu_path="View")
@@ -857,7 +858,7 @@ class MainWindow(QMainWindow):
         cm.addActions(self.heats.actions())
         m.addActions([self.a_strength, self.a_labels, self.a_maybe, self.a_unsourced, self.a_bands])
         m.addSeparator()
-        m.addActions([self.a_isolate, self.a_focus, self.a_unverified, self.a_clear_hl])
+        m.addActions([self.a_play, self.a_isolate, self.a_focus, self.a_unverified, self.a_clear_hl])
         m.addSeparator()
         m.addActions([self.a_fit, self.a_zoom_in, self.a_zoom_out, self.a_zoom_100, self.a_up])
         m.addSeparator()
@@ -913,7 +914,7 @@ class MainWindow(QMainWindow):
             menu.setToolTipsVisible(True)
 
     def _build_toolbar(self):
-        tb = QToolBar("Main")
+        tb = self.main_bar = QToolBar("Main")
         tb.setObjectName("Main")
         tb.setMovable(False)
         tb.setIconSize(QSize(18, 18))
@@ -950,10 +951,14 @@ class MainWindow(QMainWindow):
         b = tb.widgetForAction(self.a_isolate)
         b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self._worded.append(b)
+        tb.addAction(self.a_play)
+        b = tb.widgetForAction(self.a_play)
+        b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self._worded.append(b)
         tb.addActions([self.a_layout, self.a_fit])
         # the bar has its own background color, so its icons do too; in menus these commands are words only
         for a_, name in ((self.a_new, "new"), (self.a_open, "open"), (self.a_save, "save"), (self.a_undo, "undo"),
-                         (self.a_redo, "redo"), (self.a_clear_ev, "clear"), (self.a_layout, "layout"), (self.a_fit, "fit"), (self.a_isolate, "focus"),
+                         (self.a_redo, "redo"), (self.a_clear_ev, "clear"), (self.a_layout, "layout"), (self.a_fit, "fit"), (self.a_isolate, "focus"), (self.a_play, "logic"),
                          (self.a_guide, "book"), (self.dock_bottom.toggleViewAction(), "chart"),
                          (self.tool_actions["select"], "pointer"), (self.tool_actions["chance"], "chance"),
                          (self.tool_actions["arrow"], "arrow")):
@@ -1041,8 +1046,9 @@ class MainWindow(QMainWindow):
         net = self.doc.net
         self.scene.ctx.submodel = ""
         self.isolate.trail, self.isolate.board.nid = [], None
-        self.stage.setCurrentWidget(self.view)
         self.scene.changes.forget()
+        self._behind = self.scene.missed = False    # everything is drawn anew below
+        self.stage.setCurrentWidget(self.view)
         self.scene.ctx.highlight_nodes = self.scene.ctx.highlight_arcs = None
         self.scene.ctx.highlight_plain = False
         st = settings()
@@ -1057,6 +1063,9 @@ class MainWindow(QMainWindow):
         self.crumb.refresh()
         self.inspector.show_selection((), (), (), force=True)
         QTimer.singleShot(0, self._first_fit)
+        page = self.doc.play
+        if page is not None and len(page) and (not net.nodes or page.extra.get("open")):
+            self.play()                 # it was saved from there, or there is nothing else in the file
 
     def _first_fit(self):
         self.view.fit()
@@ -1081,10 +1090,16 @@ class MainWindow(QMainWindow):
     def _doc_changed(self, kind, origin):
         if origin == "canvas-move":
             return
+        if self._play is not None:
+            self._play.network_changed()
+        if self.playing():
+            self._behind = True
+            return
         if self._rename_target_gone():
             self._cancel_rename()
         if kind in ("structure", "all"):
-            self.scene.rebuild()
+            if origin != "load":            # (`_loaded` has just drawn it)
+                self.scene.rebuild()
             self.crumb.refresh()
             if kind == "all":
                 self._sync_toggles()
@@ -1100,6 +1115,12 @@ class MainWindow(QMainWindow):
         self._update_actions()
 
     def _results_changed(self):
+        if self.playing():
+            self._behind = True
+            self._play.numbers_changed()
+            if self.doc.results is not None and self.doc.results.error:
+                self.say(self.doc.results.error)
+            return
         self.scene.changes.results()
         self.scene.refresh()
         self.isolate.board.update()
@@ -1237,6 +1258,9 @@ class MainWindow(QMainWindow):
         doc.run_precise(tol.value() / 100, cap.value())
 
     def _status(self):
+        if self.playing():
+            self.play_status(self._play.count())
+            return
         net = self.doc.net
         key = (id(net), net.struct_rev, len(net.arcs))
         if getattr(self, "_used_key", None) != key:
@@ -1353,6 +1377,9 @@ class MainWindow(QMainWindow):
             return
         why = F.after_finding(self.doc.net, nid)
         if why is None:
+            return
+        if self.playing():
+            self.say(why["text"])
             return
         key = why["arrow"]
         self.say(why["text"], (self._fix_words(key), lambda: self.fix_arrow(key)) if key is not None else None)
@@ -2290,7 +2317,7 @@ class MainWindow(QMainWindow):
             return
         QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            other = self._load_any(path)
+            other = self.load_any(path)
             if isinstance(other, Library):
                 raise ModelError("It is a library of reported associations. Use Data > Evidence Library to choose the rows you want.")
             if other is None:
@@ -2358,6 +2385,58 @@ class MainWindow(QMainWindow):
         self.scene.ctx.highlight_plain = False
         self.scene.refresh()
         self._update_actions()
+
+    # ---- the Playground: the network as pure logic
+    @property
+    def playground(self):
+        if self._play is None:
+            from .playground import PlayView
+            self._play = PlayView(self)
+            self.stage.addWidget(self._play)
+        return self._play
+
+    def playing(self) -> bool:
+        return self._play is not None and self.stage.currentWidget() is self._play
+
+    def play(self):
+        self._commit_rename()
+        self.playground.enter()
+
+    def play_status(self, text: str):
+        if self.playing():
+            self.count_label.setText(text)
+
+    def _stage_changed(self, _index=0):
+        """The Playground has a slim bar of its own, so the menus and panels of the window step aside while it is open."""
+        on = self.playing()
+        if on == (self._aside is not None):
+            return
+        docks = (self.dock_left, self.dock_insp, self.dock_guide, self.dock_bottom)
+        self.toast.hide()
+        if on:
+            self._aside = self.saveState(self.LAYOUT_VERSION)
+            for d in docks:
+                d.hide()
+            self.toast.lie_over(self._play.field, low=True)
+        self.menuBar().setVisible(not on)
+        self.main_bar.setVisible(not on)
+        for w in (self.crumb, self.fold_left, self.fold_right, self.mode_label, self.pe_label, self.method_label, self.method_btn, self.zoom_label):
+            w.setVisible(not on)
+        self.scene.sleep(on)
+        self.inspector.sleep(on)
+        self.doc.rest_bands(on)
+        if not on:
+            state, self._aside = self._aside, None
+            self.restoreState(state, self.LAYOUT_VERSION)
+            self.toast.lie_over(self.stage)
+            if self._behind:
+                self._behind = False
+                self._doc_changed("all", None)
+                self._results_changed()
+                self.view.fit()
+            elif self.scene.missed:
+                self.scene.refresh(relayout=True)
+        self._status()
 
     # ---- one box and what it is connected to
     def isolated(self) -> bool:
@@ -2752,7 +2831,8 @@ class MainWindow(QMainWindow):
 
     def _reuse(self) -> bool:
         """True when this window holds nothing worth keeping, so a file can open in it."""
-        return not self.doc.dirty and self.doc.path is None and not self.doc.net.nodes
+        page = self.doc.play
+        return not self.doc.dirty and self.doc.path is None and not self.doc.net.nodes and (page is None or not len(page))
 
     def open_network(self, net: Network, path: str | None = None):
         LY.make_room(net)
@@ -2771,10 +2851,9 @@ class MainWindow(QMainWindow):
                 f"{APP_NAME} files (*.dwm);;Excel workbook or CSV table (*.xlsx *.xlsm *.csv *.tsv);;"
                 "GeNIe (*.xdsl);;Hugin (*.net);;BIF (*.bif);;XMLBIF (*.xml *.xmlbif);;Netica (*.dne);;All files (*)")
         path, _ = QFileDialog.getOpenFileName(self, title, start_folder("last_dir"), filt)
-        if path:
-            self.open_path(path, ask)
+        return self.open_path(path, ask) if path else None
 
-    def _load_any(self, path: str):
+    def load_any(self, path: str):
         """A network from any file the program reads. None when the file is a table with no network in it."""
         if not path.lower().endswith(TABLE_EXTS):
             return IO.load(path)
@@ -2798,7 +2877,7 @@ class MainWindow(QMainWindow):
         name = os.path.basename(path)
         QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            net = self._load_any(path)
+            net = self.load_any(path)
         except Exception as e:      # noqa: BLE001
             QGuiApplication.restoreOverrideCursor()
             info(self, "Could not open the file", f"{name} could not be opened.", str(e))
@@ -2824,6 +2903,7 @@ class MainWindow(QMainWindow):
             net.settings["medical"] = medical
             st.setValue("medical", "1" if medical else "0")
         if not native:
+            net.came_from = path
             group_when_new(net)
         w = self.open_network(net, path if native else None)
         if native:
@@ -2876,13 +2956,13 @@ class MainWindow(QMainWindow):
 
     def _add_recent(self, path):
         st = settings()
-        rec = [p for p in recent_files() if p != path]
+        rec = [p for p in recent_files() if p != path and (os.path.isfile(p) or places.find(p, path) != path)]
         rec.insert(0, path)
         st.setValue("recent", rec[:12])
 
     def _fill_recent(self):
         self.recent_menu.clear()
-        rec = [p for p in recent_files() if os.path.exists(p)]
+        rec = files_now(self.doc.path)
         if not rec:
             a = self.recent_menu.addAction("No recent files")
             a.setEnabled(False)
@@ -2905,10 +2985,16 @@ class MainWindow(QMainWindow):
             path += ".dwm"
         return self._write(path)
 
+    def _whole(self) -> Network:
+        """The network with its page, as it goes into a file. The one that is in front now will be so when it is opened."""
+        if self.doc.play is not None:
+            self.doc.play.extra["open"] = self.playing()
+        return self.doc.whole()
+
     def _write(self, path) -> bool:
         try:
             self.doc.prepare_save()
-            IO.save(self.doc.net, path)
+            IO.save(self._whole(), path)
         except Exception as e:      # noqa: BLE001
             info(self, "Could not save", f"The file could not be saved to {path}.", str(e))
             return False
@@ -2929,7 +3015,7 @@ class MainWindow(QMainWindow):
         base, ext = os.path.splitext(self.doc.path)
         path = f"{base} {time.strftime('%Y-%m-%d %H%M')}{ext}"
         try:
-            IO.save(self.doc.net, path)
+            IO.save(self._whole(), path)
         except Exception as e:      # noqa: BLE001
             info(self, "Could not save", "The dated copy could not be saved.", str(e))
             return
@@ -3021,10 +3107,10 @@ class MainWindow(QMainWindow):
         return os.path.join(d, f"p{os.getpid()}-{id(self):x}.dwm")
 
     def autosave(self):
-        if not self.doc.dirty or not self.doc.net.nodes:
+        if not self.doc.unsaved:
             return
         try:
-            IO.save(self.doc.net, self._autosave_path())
+            IO.save(self._whole(), self._autosave_path())
             with open(self._autosave_path() + ".txt", "w", encoding="utf-8") as f:
                 f.write(self.doc.path or "")
         except Exception:       # noqa: BLE001
@@ -3038,7 +3124,7 @@ class MainWindow(QMainWindow):
                 pass
 
     def closeEvent(self, ev):
-        if self.doc.dirty and self.doc.net.nodes:
+        if self.doc.unsaved:
             box = QMessageBox(self)
             box.setWindowTitle("Unsaved changes")
             box.setText(f"Save the changes to “{self.doc.title().rstrip(' •')}” before closing?")

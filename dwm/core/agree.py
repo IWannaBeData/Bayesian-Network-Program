@@ -56,7 +56,10 @@ def _interval(s):
 def clash(a, b) -> bool | None:
     """Do two studies contradict each other? Their 95% intervals do not overlap, or one's number lies outside
     the other's interval when only one gives an interval. None when that cannot be told."""
-    x, y = _interval(a), _interval(b)
+    return _apart(_interval(a), _interval(b))
+
+
+def _apart(x, y) -> bool | None:
     if x is None or y is None:
         return None
     has_x, has_y = x[0] is not None and x[2] is not None, y[0] is not None and y[2] is not None
@@ -89,11 +92,12 @@ def summary(holder, net) -> dict:
             same.setdefault(_group(s), []).append(s)
         told = False
         for members in same.values():
-            for i, a in enumerate(members[:80]):
-                for b in members[i + 1:80]:
-                    if paper[id(a)] == paper[id(b)]:
+            members = [(s, paper[id(s)], _interval(s)) for s in members[:80]]
+            for i, (a, pa, x) in enumerate(members):
+                for b, pb, y in members[i + 1:]:
+                    if pa == pb:
                         continue
-                    c = clash(a, b)
+                    c = _apart(x, y)
                     told = told or c is not None
                     if c and len(out["clashes"]) < 200:
                         out["clashes"].append((a, b))

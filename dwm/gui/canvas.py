@@ -1059,7 +1059,7 @@ class ArcItem(QGraphicsItem):
     def _short_label(self) -> str:
         srcs = [s for s in self.arc.sources if s.short()]
         first = next((s for s in srcs if s.used), srcs[0])
-        words = first.short().split(" (")[0]
+        words = first.brief()
         if len(words) > 18:
             words = str(first.value or "").strip()[:12]
         k = len(self.arc.sources)
@@ -1551,6 +1551,7 @@ class CanvasScene(QGraphicsScene):
         self._planned = None            # (boxes, arrows, boxes with a point for a side, how the arrows run): see plan_arrows
         self._link_src = None
         self._link_line = None
+        self.asleep = self.missed = False       # covered by the Playground, and whether something was left out meanwhile
         self.changes = self.ctx.changes = Changes(self)
         self.selectionChanged.connect(self._retrace)
         doc.changed.connect(self._studies_changed)
@@ -1696,6 +1697,15 @@ class CanvasScene(QGraphicsScene):
             a.update_geometry()
         self._loading = was
 
+    def sleep(self, on: bool):
+        """While the Playground covers the canvas nothing here is drawn: the network may be replaced meanwhile, and these boxes
+        are still those of the old one."""
+        if on:
+            self.changes.rest()
+            self.missed = self._label_timer.isActive()
+            self._label_timer.stop()
+        self.asleep = on
+
     def labels_later(self):
         """A box moved or a label changed: once things are still, the labels look for their spots again."""
         self._label_timer.start()
@@ -1703,6 +1713,9 @@ class CanvasScene(QGraphicsScene):
     def settle_labels(self):
         """In a very large network the labels stay in the middle of their arrows."""
         self._label_timer.stop()
+        if self.asleep:
+            self.missed = True
+            return
         if not self._loading:
             self.plan_arrows()
         if len(self.ctx.items) <= 150:
@@ -1715,6 +1728,9 @@ class CanvasScene(QGraphicsScene):
         self.setSceneRect(r.adjusted(-1500, -1200, 1500, 1200))
 
     def refresh(self, relayout: bool = False):
+        if self.asleep:
+            self.missed = True
+            return
         self._show_maybes()
         for it in self.ctx.items.values():
             if relayout and isinstance(it, NodeItem):

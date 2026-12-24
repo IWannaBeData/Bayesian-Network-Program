@@ -1368,11 +1368,19 @@ class Inspector(QWidget):
         self.page = None
         self.sel = ((), (), ())
         self._special = False       # a page that was opened directly, not through the canvas selection
+        self.asleep = self.missed = False       # behind the Playground, where nobody sees it
         self._tab_memory = {}
         doc.changed.connect(self._changed)
         doc.resultsChanged.connect(self._results)
         doc.nodeRenamed.connect(self._renamed)
         self.show_selection((), (), ())
+
+    def sleep(self, on: bool):
+        """Out of sight it only notes that something changed, and catches up when it is back."""
+        self.asleep = on
+        if not on and self.missed:
+            self.missed = False
+            self.show_selection(*self.sel, force=True)
 
     def _renamed(self, old, new):
         if isinstance(self.page, NodePage) and self.page.nid == old:
@@ -1487,6 +1495,9 @@ class Inspector(QWidget):
         return getattr(self.page, "sources", None)
 
     def _changed(self, kind, origin):
+        if self.asleep:
+            self.missed = True
+            return
         net = self.doc.net
         nodes, arcs, subs = self.sel
         gone = any(i not in net.nodes for i in nodes) or any(k not in net.arcs for k in arcs) or any(s not in net.submodels for s in subs)
@@ -1499,7 +1510,9 @@ class Inspector(QWidget):
             self.page.on_changed(kind, origin)
 
     def _results(self):
-        if isinstance(self.page, NodePage):
+        if self.asleep:
+            self.missed = True
+        elif isinstance(self.page, NodePage):
             self.page.refresh_results()
         elif isinstance(self.page, (ArcPage, NetworkPage)):
             self.page.refresh_all()

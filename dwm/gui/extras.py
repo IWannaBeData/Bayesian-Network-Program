@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import html
+import math
 import os
 
 import numpy as np
@@ -16,7 +17,7 @@ from ..core.ranking import correction_state, ranked
 from ..core.model import CHANCE, DECISION, DEF_EFFECTS, DEF_EXPR, DEF_NOISY, DEF_TABLE, UTILITY, Source
 from . import theme as T
 from .charts import pct
-from .document import settings
+from .document import settings, start_folder
 from .widgets import HelpButton, NumberEdit, button, fmt, hint, reading, row, run_dialog
 
 
@@ -191,7 +192,7 @@ def _table_html(net, n) -> str:
     """The numbers the calculation uses for this node, one row per combination of its parents."""
     parents = [net.nodes[p] for p in n.parents if p in net.nodes]
     cards = tuple(p.n for p in parents)
-    rows = int(np.prod(cards)) if cards else 1
+    rows = math.prod(cards)
     if n.kind == DECISION:
         return ""
     try:
@@ -352,7 +353,7 @@ class ReportDialog(QDialog):
 
     def save_pdf(self):
         st = settings()
-        start = os.path.join(st.value("export_dir", "") or os.path.expanduser("~"),
+        start = os.path.join(start_folder("export_dir"),
                              "".join(c if c.isalnum() or c in " -_" else "_" for c in self.title).strip() + " report.pdf")
         path, _ = QFileDialog.getSaveFileName(self, "Save the report", start, "PDF (*.pdf)")
         if not path:

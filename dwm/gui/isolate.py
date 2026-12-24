@@ -18,6 +18,7 @@ from ..core import linknumbers as K
 from ..core import medical as MD
 from ..core import onepaper as OP
 from ..core import rules as RU
+from ..core.bring import serves
 from ..core.model import CHANCE, DEF_EFFECTS, Network
 from . import signs as SG
 from . import theme as T
@@ -63,17 +64,6 @@ class Link:
     @property
     def corrected(self) -> bool:
         return any(n.printed or n.rules for n in self.numbers)
-
-
-def serves(net: Network, nid: str) -> tuple[str, str]:
-    """("Stroke", "if smoking") for a box "Stroke (if smoking)" that leads to "Stroke" and nothing else; else (the box, "")."""
-    n = net.nodes[nid]
-    kids = [c for c in net.children(nid)]
-    if len(kids) == 1:
-        c = net.nodes[kids[0]]
-        if n.name.startswith(c.name + " (") and n.name.endswith(")"):
-            return c.id, n.name[len(c.name) + 2:-1]
-    return nid, ""
 
 
 def _first_number(text: str) -> float | None:

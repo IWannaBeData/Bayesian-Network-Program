@@ -31,6 +31,7 @@ from ..core import flow as F
 from ..core import gaps as G
 from ..core import measures as M
 from ..core import medical as MD
+from ..core import places
 from ..core import ranking as R
 from ..core import rules as RU
 from ..core.model import (CHANCE, DECISION, DEF_EFFECTS, DEF_EXPR, DEF_NOISY, DEF_TABLE, RELATIONS, STATUSES, UTILITY,
@@ -1365,7 +1366,7 @@ def load(path: str) -> Network:
             works = not msgs
             if msgs and n.def_type == DEF_EXPR:
                 try:
-                    D.cond_dist(net, n, D.all_configs(net.parent_cards(n))[:4096])
+                    D.cond_dist(net, n, D.all_configs(net.parent_cards(n), 4096))
                     works = True                # it can be calculated; the message is only a warning
                 except Exception:       # noqa: BLE001
                     pass
@@ -1939,15 +1940,16 @@ def _attach_files(net, workbook_path, pending, rep: Report):
     def look(name: str, pdf: bool) -> str | None:
         """The file on disk, or None."""
         if (name, pdf) not in where:
-            if os.path.isabs(name) or re.match(r"^[A-Za-z]:[\\/]|^\\\\", name):
+            whole = os.path.isabs(name) or re.match(r"^[A-Za-z]:[\\/]|^\\\\", name)
+            if whole:
                 tries = [name]
             else:
                 rel = name if os.sep == "\\" else name.replace("\\", "/")
-                places = [stem + " files", "", "files", *(PDF_FOLDERS if pdf else ())]
-                tries = [os.path.normpath(os.path.join(folder, d, rel)) for d in places]
+                tries = [os.path.normpath(os.path.join(folder, d, rel)) for d in (stem + " files", "", "files", *(PDF_FOLDERS if pdf else ()))]
             if pdf and not name.lower().endswith(".pdf"):
                 tries += [t + ".pdf" for t in tries]
-            where[(name, pdf)] = next((t for t in tries if os.path.isfile(t)), None)
+            there = next((t for t in tries if os.path.isfile(t)), "") or whole and places.find(tries[-1], workbook_path, wide=True)
+            where[(name, pdf)] = there or None
         return where[(name, pdf)]
 
     rows = []

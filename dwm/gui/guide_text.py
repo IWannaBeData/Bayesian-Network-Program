@@ -61,6 +61,30 @@ TOPICS = [
           "column for each combination of its own two parents, bad weather and rush hour. Before anything is known, the <b>prior</b> of a "
           "late delivery is 6.9%. Click Heavy traffic and then <i>yes</i> (<b>evidence</b>) and the <b>posterior</b> of a late delivery becomes 12.2%.")),
 
+    ("playground", "Start here", "The Playground: the logic first",
+     "Think through what leads to what, without a single number. When it is settled, lock it and bring the numbers in.",
+     "<p>A page with names and arrows and nothing else, which stays quick with tens of thousands of nodes.</p>"
+     "<ul><li><b>Type</b> at the top: <i>Heavy traffic, Storm &gt; Late delivery</i> puts three nodes and two arrows on the page. "
+     "Double-click an empty spot for a single node, and drag from the blue dot at its side to draw an arrow.</li>"
+     "<li><b>Click</b> a node to see what leads to it and what it leads to. Names typed there are connected at once.</li>"
+     "<li><b>Known confounder</b>: a third thing that leads to both ends of an arrow, so it can make them go together. Click the button, "
+     "the arrow, then the third thing: a filled triangle. A <b>suspected</b> one is dashed. It is kept, and never counts.</li>"
+     "<li><b>Papers</b> opens a file of connections with their papers. Tick the ones you want. The mark in front of a paper says that "
+     "its number is the one to use.</li>"
+     "<li><b>By type</b> puts everything in a frame per type and keeps it there while you add more, <b>Tidy</b> lays it out from left to right, "
+     "and <b>Isolate</b> leaves one node with what it is connected to.</li></ul>"
+     "<p><b>Lock</b> says that the logic is settled: nothing can be added, removed or turned around until you unlock it. Then <b>Bring in the real "
+     "numbers</b> makes the network. A number only ever comes from the network you started with or from a paper on that very connection. "
+     "Where there is none, a red ! says so. A network you started from is never changed: the result opens in a window of its own. "
+     "Unlock the page and it is without numbers again; they come back with the lock or, when the logic is another one by then, when "
+     "you bring them in again.</p>"
+     + ex("Type <i>Heavy traffic, Storm &gt; Late delivery &gt; Customer complaint</i>: 4 nodes and 3 arrows. A storm slows the traffic too, so click "
+          "<b>Known confounder</b>, the arrow from Heavy traffic to Late delivery, and <i>Storm</i>. The triangle adds a fourth arrow, from Storm to "
+          "Heavy traffic. Lock the page and bring in the numbers from a file with papers on three of the four: those three carry "
+          "the number of their paper, and the fourth shows a red !.")
+     + here("The <b>Playground</b> button above the canvas, or Ctrl+P. <b>‹ Network</b> takes you back. The page is saved with the network. "
+            "To paste a list, copy names from anywhere, or two columns from a spreadsheet (from, to), and press Ctrl+V on the page.")),
+
     # ------------------------------------------------------------------ building
     ("node", "Building a network", "Nodes and states",
      "A node is one variable. Its states are the values it can take.",
@@ -972,6 +996,8 @@ TOPICS = [
      "and weighs each by how well it fits your evidence. Sampled answers are approximate, are marked with ≈ and say how well "
      "they are known (see <a href=\"guide:precise\">Rare events and precise answers</a>). Your targets are still computed "
      "exactly whenever the part of the web that matters for them is small enough.</p>"
+     "<p><b>Hundreds of causes for one node</b> are no reason to sample when each arrow has its own ratio (Risk factors). Their "
+     "effects add up to a single sum, the logarithm of the odds, and that is worked out exactly without writing the table down.</p>"
      "<p><b>Memory.</b> Samples are drawn in batches and only running totals are kept, one byte per value, so the memory "
      "needed does not grow with the number of samples. The app never uses more than the limit in the calculation settings "
      "(15 GB to start with). A bigger network takes longer; it does not take more than the limit.</p>"
@@ -1192,6 +1218,7 @@ TOPICS = [
      "<tr><td><b>N</b>, <b>A</b>, <b>V</b></td><td>Node tool, arrow tool, back to select</td></tr>"
      "<tr><td><b>T</b>, <b>W</b></td><td>Toggle target, toggle watch</td></tr>"
      "<tr><td><b>Ctrl+I</b></td><td>Isolate: show one node and what it is connected to</td></tr>"
+     "<tr><td><b>Ctrl+P</b></td><td>The Playground, and back to the network</td></tr>"
      "<tr><td><b>Ctrl+G</b></td><td>Group into section</td></tr>"
      "<tr><td><b>Ctrl+Z</b>, <b>Ctrl+Y</b></td><td>Undo, redo</td></tr>"
      "<tr><td><b>Ctrl+C</b>, <b>Ctrl+V</b></td><td>Copy and paste nodes; paste a picture onto the selected node or study</td></tr>"

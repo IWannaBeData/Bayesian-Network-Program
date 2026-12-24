@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.11.0 (24 December 2026)
+
+- The **Playground** (the button above the canvas, or Ctrl+P): a page with names and arrows and nothing else, to think through what leads to what.
+  Type `Rain, Roadworks > Late delivery` and it is there. It stays quick with tens of thousands of nodes: with 50,000 nodes and 150,000 arrows a
+  step of dragging takes 0.015 seconds, tidying 0.1 and undo 0.02 on a 4-core machine without a graphics card.
+- A **known confounder** (a filled triangle) and a **suspected** one (dashed, kept but never counted): click the button, an arrow, and the third thing.
+- **By type** puts everything into a frame per type and keeps it in order while the page grows. **Isolate**, **Tidy**, folding, moving and undo work on
+  thousands of nodes at once. A list or two columns from a spreadsheet can be pasted.
+- **Papers** shows the connections of any network or workbook as a list to pick from, and which paper's number is to be used.
+- **Lock** the page, or single nodes, when the logic is settled, and **bring in the real numbers**: only from the network one started with or from a paper
+  on that very connection. Where there is none a red ! says so. The network one started from is never changed.
+- A node with very many causes is **calculated exactly**. When every cause has its own ratio the table is not written down any more, so 15, 100 or 400
+  causes make no difference; until now 25 causes were too many and the answer was an estimate.
+- Quicker: a network of 400 nodes opens in 2 seconds instead of 7, and while answers are estimated the error bars are worked out beside the window, which
+  used to stand still for them after every click.
+- Linked files, recent files and the folders of the file windows are found again after their folder was moved together with the network.
+- Fixed: with a hundred causes the program said that no arrow makes a difference, and with 64 or more the arrows lost their colors and thickness.
+- Fixed: typing how common something is after its risk factors were there gave slightly different numbers from one time to the next.
+- Fixed: opening another network while marks of changed answers were still showing could stop with an error. "Odds ratio (OR)" written out was not
+  understood as an odds ratio, and "adjusted for age" counted for a node called "Age at first ...".
+
 ## 1.10.2 (23 December 2026)
 
 - Test accuracy: a column of exact numbers ("Age") is put into the ranges of a node ("Age group": 18 to 24, 25 to 34, ...), also when the file has

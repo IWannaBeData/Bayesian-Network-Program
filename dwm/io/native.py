@@ -1,6 +1,7 @@
 """The native .dwm file: a zip with one readable JSON file and the embedded figures.
 
     model.json      the whole network (nodes, tables, arcs, sources, notes, scenarios ...)
+    playground.json the page of the Playground, when there is one: names and what leads to what, without any number
     blobs/<sha1>    embedded files, referenced from attachments by their sha1
     README.txt      what the file is
 
@@ -13,6 +14,7 @@ import os
 import re
 import zipfile
 
+from ..core.logic import Logic
 from ..core.model import FORMAT_VERSION, Network
 
 README = """This is a network saved by OSBayN (Open Source Bayesian Network).
@@ -21,6 +23,8 @@ It is an ordinary zip archive:
   model.json   the whole Bayesian network as readable JSON: nodes, states, probability tables,
                arcs, sources, notes, custom fields and scenarios
   blobs/       embedded figures and files; attachments refer to them by name (their SHA-1)
+  playground.json (when it was used) the page of the Playground: the names of the nodes, where they
+               stand, what leads to what ("from" and "to" count the names from 0) and the confounders
   results.json (large networks only) the answers as they were when the file was saved, so the
                file opens without recalculating; it can be deleted without losing anything
 
@@ -57,6 +61,9 @@ def save(net: Network, path: str):
         z.writestr("README.txt", README)
         if getattr(net, "kept", None):
             z.writestr("results.json", json.dumps(net.kept))
+        page = getattr(net, "page", None)
+        if page is not None and len(page):
+            z.writestr("playground.json", json.dumps(page.to_dict(), ensure_ascii=False))
         for key in sorted(used):
             data = net.blobs.get(key)
             if data is not None:
@@ -112,6 +119,11 @@ def load(path: str) -> Network:
                 net.kept = json.loads(z.read("results.json").decode("utf-8"))
             except (ValueError, OSError):
                 net.kept = None
+        if "playground.json" in names:
+            try:
+                net.page = Logic.from_dict(json.loads(z.read("playground.json").decode("utf-8")))
+            except Exception:       # noqa: BLE001  (the network itself must open whatever became of the page)
+                net.notices.append("The page of the Playground in this file could not be read.")
     return net
 
 

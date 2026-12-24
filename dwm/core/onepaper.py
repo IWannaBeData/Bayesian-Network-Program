@@ -7,6 +7,9 @@ again: the number stays, but from then on it counts as a guess."""
 from __future__ import annotations
 
 import math
+import zlib
+
+import numpy as np
 
 from . import definitions as D
 from . import flow as F
@@ -16,6 +19,7 @@ from .model import CHANCE, DEF_EFFECTS, DEF_EXPR, DEF_TABLE, ModelError, Network
 from .ranking import is_retracted, ranked
 
 EQUATION = "equation"
+DRAWN = 100_000         # people drawn at random where a share is too much to be worked out exactly
 
 
 def holder(net: Network, where):
@@ -221,9 +225,10 @@ def _pick_equation(net: Network, where, source: Source) -> list[str]:
 
 # ------------------------------------------------------------------ how common a node is, causes included
 
-def set_share(net: Network, nid: str, value: float, lo=None, hi=None) -> list[str]:
+def set_share(net: Network, nid: str, value: float, lo=None, hi=None, at=None) -> list[str]:
     """Set how common a node is in the whole population. For a node with risk factors the chance without any of them
-    is worked out, so that the network, with nothing entered, shows exactly this share."""
+    is worked out, so that the network, with nothing entered, shows exactly this share. `at(chance)` is called for every
+    chance that is tried: it can set the ratios on the arrows that depend on it."""
     n = net.nodes[nid]
     if form(net, nid) == "without":
         ok = lo is not None and hi is not None
@@ -240,9 +245,12 @@ def set_share(net: Network, nid: str, value: float, lo=None, hi=None) -> list[st
     if not 0 < value < 1:
         raise ModelError(f"{n.name} has causes that change it, so its share must lie between 0% and 100%.")
     ok = lo is not None and hi is not None and 0 < lo <= value <= hi < 1 and lo < hi
-    if K.outcome(net, nid) == 1:
+    turned = K.outcome(net, nid) == 1
+    if turned:
         value, lo, hi = 1.0 - value, (1.0 - hi if ok else None), (1.0 - lo if ok else None)
-    base = _base_for(net, n, value)
+    base = _base_for(net, n, value, at and (lambda b: at(1.0 - b if turned else b)))
+    if at:
+        at(1.0 - base if turned else base)
     ends = [_base_for(net, n, lo), _base_for(net, n, hi)] if ok else None
     n.effects["baseline"] = [base, D.leftover(base)]
     n.effects.pop("baseline_ci", None)
@@ -250,19 +258,54 @@ def set_share(net: Network, nid: str, value: float, lo=None, hi=None) -> list[st
         n.effects["baseline_ci"] = ends
     n.basis = n.basis_from = n.basis_note = ""
     net.touch_params(n)
-    p = base if K.outcome(net, nid) == 0 else 1.0 - base
+    p = 1.0 - base if turned else base
     return [f"Without any of its causes {n.name} is now {p * 100:.3g}%, worked out so that everybody together comes to the share."]
 
 
-def _base_for(net: Network, n, share: float) -> float:
+def in_everybody(net: Network, nid: str):
+    """A function that gives the chance of a node's first state with nothing entered, whatever its own numbers are by then. Exactly;
+    or, in a network that is too densely connected for that, as the average over people drawn at random. They are always the
+    same people, so that two answers can be compared."""
+    n, ev, engine = net.nodes[nid], G.assumed(net, {}), net.engine()
+    rows = []
+
+    def now() -> float:
+        if not rows:
+            try:
+                return float(engine.infer(ev, targets={nid}, scope="exact")[nid][0])
+            except ModelError:
+                if engine.compiled_for({nid, *ev}) is not None:     # that was not the reason
+                    raise
+            some = engine.sample_cases(DRAWN, lambda i: np.random.default_rng([12345, zlib.crc32(i.encode())]), net.ancestors({nid}),
+                                       {i: e["state"] for i, e in ev.items()})
+            rows.append(np.stack([some[p] for p in n.parents], axis=1) if n.parents else np.zeros((1, 0), dtype=np.int64))
+        return float(D.cond_dist(net, n, rows[0])[:, 0].mean())
+    return now
+
+
+def _base_for(net: Network, n, share: float, at=None) -> float:
     """The first state's chance without any cause that gives `share` in everybody. The node is left as it was."""
     ev = G.assumed(net, {})
     missing = {i for i in G.sources_of(net)[0] if i != n.id and i not in ev}
-    if missing and n.id in G.reach(net, missing, ev):
-        names = sorted(net.nodes[i].name for i in missing if n.id in G.reach(net, [i], ev))
-        raise ModelError(f"How common {' and '.join(names[:2])} {'is' if len(names) == 1 else 'are'} is not known, so the share of "
+    above, todo = set(), [n.id] if missing else []      # what n rests on; an arrow without a number changes nothing yet
+    while todo:
+        x = todo.pop()
+        for p in net.nodes[x].parents:
+            if p not in above and F.matters(net, x, p) is not False:
+                above.add(p)
+                todo.append(p)
+    names = sorted(net.nodes[i].name for i in missing & above)
+    if names:
+        raise ModelError(f"How common {' and '.join(names[:2])} {'is' if len(names) == 1 else 'are'}, is not known, so the share of "
                          f"{n.name} in everybody cannot be split. Give {'that' if len(names) == 1 else 'those'} first.")
     was = n.effects.get("baseline")
+    # what is missing makes no difference here, and must not hide the answer
+    blank = [h for h in [n] + [net.nodes[i] for i in missing] + [a for a in net.arcs.values() if a.child == n.id or a.child in missing]
+             if h.basis == G.NOT_KNOWN]
+    for h in blank:
+        h.basis = ""
+
+    share_now = in_everybody(net, n.id)
 
     def logit(p):
         return math.log(p) - math.log1p(-p)
@@ -270,8 +313,10 @@ def _base_for(net: Network, n, share: float) -> float:
     def miss(t):
         b = 1.0 / (1.0 + math.exp(-t))
         n.effects["baseline"] = [b, D.leftover(b)]
+        if at:
+            at(b)
         net.touch_params(n)
-        got = float(net.engine().infer(ev, targets={n.id})[n.id][0])
+        got = share_now()
         return logit(min(max(got, 1e-300), 1 - 1e-16)) - goal
     goal = logit(share)
     try:
@@ -302,6 +347,8 @@ def _base_for(net: Network, n, share: float) -> float:
         return 1.0 / (1.0 + math.exp(-t))
     finally:
         n.effects["baseline"] = was
+        for h in blank:
+            h.basis = G.NOT_KNOWN
         net.touch_params(n)
 
 

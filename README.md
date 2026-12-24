@@ -43,6 +43,17 @@ else: in a spreadsheet, a folder of PDFs, or someone's memory. This program keep
 
 ## Features
 
+### The Playground: the logic first
+
+![The Playground: names in frames by type, all leading to one node, and a filled triangle for a known confounder](docs/images/playground.png)
+
+- A page with names and arrows and no numbers, to think through what leads to what. Type `Rain, Roadworks > Late delivery`, paste a list, or draw.
+- It stays quick with **tens of thousands of nodes**: moving, zooming, tidying, undoing and finding take a few hundredths of a second.
+- **Known and suspected confounders** as triangles, frames **by type** that keep themselves in order, **isolate** for one node and what it is
+  connected to.
+- **Lock** it when it is settled and **bring in the real numbers**, each from the network you started with or from a paper on that very
+  connection. What has no number says so.
+
 ### Building a network
 
 - Nodes with any number of states, arrows, and **sections** (submodels) that fold a group of nodes into one box. Sections
@@ -147,6 +158,10 @@ number of samples and stays under a limit you set (15 GB to start with). On a 4-
 nodes and 4,460 arrows that is too dense for exact calculation took about 2 seconds and 115 MB per answer, 30,000 nodes
 about 25 seconds, and 200,000 nodes about three minutes within 3.5 GB. Large networks are calculated in the
 background, and their answers are saved with the file.
+
+A node may have hundreds of causes. When each of them comes with a ratio, the chance depends on one sum, and that is
+calculated exactly through a few hundred waves instead of a table that doubles with every cause (`dwm/core/waves.py`):
+138 linked causes take a few hundredths of a second.
 
 Rare events are estimated from the chance in each sample, not by counting, each sampled answer says how well it is
 known, and **Calculate until precise** runs on until the answers are known as closely as you ask.
@@ -289,7 +304,7 @@ pip install pytest
 QT_QPA_PLATFORM=offscreen python -m pytest tests     # on Windows the variable is not needed
 ```
 
-There are 173 tests. The engine is checked against hand-worked textbook results and brute-force enumeration; every file
+There are about 1,300 tests. The engine is checked against hand-worked textbook results and brute-force enumeration; every file
 format, the Excel workbook included, makes a round trip; every Guide example runs; and the numbers quoted in the Guide
 are recomputed. A sweep (`tests/test_sweep.py`) uses every menu command, every right-click entry and every control of
 the Inspector on several networks, with dialogs answered both ways, and makes hundreds of random mouse and keyboard
@@ -326,7 +341,8 @@ tests with sensitivity and specificity, ICD-10 codes and sorting) are still here
 - Very dense networks fall back to sampling, which gives approximate answers (marked as such, each with how well it is
   known).
 - Sampling uses one processor core and no graphics card.
-- Undo and redo slow down with size: well under a second at 5,000 nodes, about 8 seconds at 30,000, longer above.
+- Undo and redo of a network with its numbers slow down with size: well under a second at 5,000 nodes, about 8 seconds at
+  30,000, longer above. (In the Playground they do not.)
 - A sampled answer for a rare result that needs two rare parents at once, when those two go together, stays rough; its
   error bar says so. Exact calculation (targets only, or a less tangled network) gives the sharp number.
 - Time steps are calculated by writing every step out, so the size is the number of changing nodes times the steps.

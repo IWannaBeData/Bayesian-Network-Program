@@ -13,6 +13,7 @@ import math
 import re
 import time
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 import numpy as np
 
@@ -41,22 +42,34 @@ _STOP = {"high", "low", "older", "younger", "any", "the", "of", "and", "or", "wi
          "heavy", "long", "history", "level", "amount", "to", "for", "use", "on"}
 
 
+@lru_cache(4096)
+def _in_words(text: str) -> str:
+    return " " + " ".join(re.findall(r"\w+", text.lower())) + " "
+
+
+@lru_cache(4096)
+def _parts(name: str) -> tuple[str, ...]:
+    """How the text has to go on after a space, for each word that says what a node is about."""
+    words = [w for w in re.findall(r"\w+", name.lower()) if w not in _STOP and len(w) > 1]
+    return tuple(f" {w[:max(4, len(w) - 2)]}" for w in words) or (_in_words(name),)
+
+
 def mentions(text: str, node) -> bool:
     """Does the text name what this node is about?"""
     text = MD.without_lookalikes(node.name, str(text or ""))
     if not text.strip():
         return False
     known = MD.words_for(node.name)
-    if known is not None and known.search(text):
-        return True
-    low = " " + " ".join(re.findall(r"\w+", text.lower())) + " "
-    words = [w for w in re.findall(r"\w+", node.name.lower()) if w not in _STOP and len(w) > 1]
-    if not words:
-        whole = " ".join(re.findall(r"\w+", node.name.lower()))
-        return bool(whole) and f" {whole} " in low
     if known is not None:
-        return False
-    return all(f" {w[:max(4, len(w) - 2)]}" in low for w in words)
+        return bool(known.search(text))
+    low, parts = _in_words(text), _parts(node.name)
+    return bool(parts[0].strip()) and all(w in low for w in parts)
+
+
+def called(name: str, phrase: str) -> bool:
+    """Does the name hold this phrase, or its first letters? "High body weight (BMI)" is called "BMI" and "body mass index"."""
+    low, words = _in_words(name), re.findall(r"\w+", phrase.lower())
+    return f" {' '.join(words)} " in low or len(words) > 1 and f" {''.join(w[0] for w in words)} " in low
 
 
 def only_among(source: Source, node) -> str:
@@ -77,6 +90,14 @@ def only_among(source: Source, node) -> str:
                  rf"|individuals|population)\b|^\W*(\w+\W+){{0,2}}?({word})\W*$", text, re.I):
         return "with"
     return ""
+
+
+def held_still(source: Source) -> str:
+    """The part of "Adjusted for" that names what this paper held still. "" when it says none, or that it differs."""
+    text = " ".join(source.adjustment.split())
+    cut = _EXCEPT.search(text)
+    kept = text[:cut.start()] if cut else text
+    return "" if _NOTHING.search(text) or _MIXED.search(kept) else kept
 
 
 def covers(source: Source | None, node) -> tuple[str, str]:
@@ -367,20 +388,40 @@ class _Reader:
             if res is not None:
                 return res
 
+    def _both(self, x: str, c: str, held: dict, res) -> np.ndarray | None:
+        """How common each state of x is together with each state of c: (states of x) by (the first state of c, the others)."""
+        joint = res.family(c)
+        if joint is not None:
+            i = self.net.nodes[c].parents.index(x)
+            both = joint.sum(axis=tuple(k for k in range(joint.ndim - 1) if k != i))
+            return np.stack([both[:, 0], both[:, 1:].sum(axis=1)], axis=1)
+        # c has so many causes that they are not in one table: how common x is among those who have c says the same
+        if x in held:
+            return None
+        k = (c, tuple(sorted((y, e["state"]) for y, e in held.items())), "given")
+        if k not in self.done:
+            state = {"kind": "hard", "state": self.net.nodes[c].states[0].name}
+            self.done[k] = self.net.engine().infer({**held, c: state}, targets={c}, scope="exact")
+        given = self.done[k]
+        if given.error or x not in given.marginals or x not in res.marginals or np.isnan(given[x]).any():
+            return None
+        first = given[x] * float(res[c][0])
+        return np.stack([first, np.maximum(res[x] - first, 0.0)], axis=1)
+
     def ratios(self, x: str, c: str, held: dict) -> dict[str, float]:
         net = self.net
         res = self._run(c, held)
         n, p = net.nodes[c], net.nodes[x]
-        joint = None if x in G.assumed(net, held) or np.isnan(res[c]).any() else res.family(c)
-        if joint is not None:
-            i = n.parents.index(x)
-            both = joint.sum(axis=tuple(k for k in range(joint.ndim - 1) if k != i))        # x by c
+        if x not in G.assumed(net, held) and not np.isnan(res[c]).any():
+            both = self._both(x, c, held, res)
             at = [p.state_index(st) for st in _factors(net, x, c)]
             ref = D.effects_ref_index(net, n, x)
-            if both[[*at, ref]].sum(axis=1).min() > 1e-200:
-                share = both[:, 0] / np.where(both.sum(axis=1) > 0, both.sum(axis=1), 1.0)
-                scale = n.effects.get("scale", "odds")
-                return {st: _ratio(float(share[j]), float(share[ref]), scale) for st, j in zip(_factors(net, x, c), at)}
+            if both is not None:
+                all_ = both.sum(axis=1)
+                if all_[[*at, ref]].min() > (1e-200 if c in res._comp.family_info else 1e-6):
+                    share = both[:, 0] / np.where(all_ > 0, all_, 1.0)
+                    scale = n.effects.get("scale", "odds")
+                    return {st: _ratio(float(share[j]), float(share[ref]), scale) for st, j in zip(_factors(net, x, c), at)}
         if time.monotonic() > self.until:
             raise _NoTime(_LATER)
         return network_ratios(net, x, c, held)

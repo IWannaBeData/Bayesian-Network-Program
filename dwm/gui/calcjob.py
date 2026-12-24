@@ -8,11 +8,13 @@ is started.
 """
 from __future__ import annotations
 
+import atexit
 import time
 
 import numpy as np
 from PySide6.QtCore import QThread, Signal
 
+from ..core import analysis as A
 from ..core.engine import Engine, Result
 from ..core.gaps import assumed
 from ..core.model import UTILITY, ModelError
@@ -167,7 +169,8 @@ class CalcJob(QThread):
         if sub is not None:
             r2 = Result()
             with_absent = {**ev, **assumed(net, ev)}
-            eng._exact(sub, with_absent, eng.with_values(with_absent), r2)
+            if not eng._exact(sub, with_absent, eng.with_values(with_absent), r2):
+                return res
             res.marginals.update(r2.marginals)
             for i in r2.marginals:
                 res.se.pop(i, None)
@@ -177,3 +180,61 @@ class CalcJob(QThread):
             res.treewidth, res.total_table = r2.treewidth, r2.total_table
             res.method = "mixed"
         return res
+
+
+class BandJob(QThread):
+    """The error bars of a network whose answers are estimates. One redraw of its numbers takes about a second there, and
+    a window that did that itself would stand still a dozen times after every click."""
+    done = Signal(object, str)      # the error bars (or None), message
+
+    LEAST = 12                      # so many redraws there are at least, however long they take
+    RUNNING = set()                 # a thread must not be thrown away before it has ended, whatever becomes of its window
+
+    def __init__(self, net, runs: int, seconds: float):
+        super().__init__()
+        self.net, self.runs, self.seconds = net, runs, seconds
+        self.key = (net.struct_rev, net.param_rev, net.evid_rev)
+        self.samples = net.engine().sample_count
+        self._stop = False
+
+    def begin(self):
+        self.RUNNING.add(self)
+        self.start(QThread.Priority.LowPriority)
+
+    def stop(self):
+        self._stop = True
+
+    def end(self):
+        """It has ended, or is made to: from now on it may be thrown away."""
+        self._stop = True
+        self.wait(20000)
+        self.RUNNING.discard(self)
+
+    def over(self) -> bool:
+        """Nobody wants these any more."""
+        n = self.net
+        return self._stop or self.key != (n.struct_rev, n.param_rev, n.evid_rev)
+
+    def run(self):
+        out, words = None, ""
+        try:
+            eng = Engine(self.net)              # its own engine: nothing is shared with the window's
+            eng.sample_count = self.samples
+            work, t0 = A.Redraws(self.net, engine=eng), time.monotonic()
+            while work.unc and work.done < self.runs and (work.done < self.LEAST or time.monotonic() - t0 < self.seconds):
+                if self.over():
+                    return
+                work.step()
+            out = work.result() if work.unc else None
+        except Exception as e:      # noqa: BLE001 - the network changed under the job, or a definition is broken
+            words = f"Error bars could not be computed: {e}"
+        if not self.over():
+            self.done.emit(out, words)
+
+
+@atexit.register
+def _end():
+    for j in list(BandJob.RUNNING):
+        j.stop()
+    for j in list(BandJob.RUNNING):
+        j.end()

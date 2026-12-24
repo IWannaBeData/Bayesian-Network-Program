@@ -266,6 +266,11 @@ _I = {
     "star": '<path d="M12 3l2.7 5.6 6.1.8-4.5 4.3 1.1 6.1L12 16.9 6.6 19.8l1.1-6.1L3.2 9.4l6.1-.8z"/>',
     "grid": '<path d="M4 4h16v16H4zM4 10h16M4 15h16M10 4v16M15 4v16"/>',
     "expand": '<path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"/>',
+    "logic": '<circle cx="6" cy="6.5" r="2.4"/><circle cx="6" cy="17.5" r="2.4"/><circle cx="18" cy="12" r="2.4"/><path d="M8.3 7.6l7.3 3.4M8.3 16.4l7.3-3.4"/>',
+    "trio": '<path d="M12 4.5L20.5 19H3.5z" fill="@" fill-opacity="0.4"/>',
+    "trio_maybe": '<path d="M12 4.5L20.5 19H3.5z" stroke-dasharray="3.2 3"/>',
+    "left": '<path d="M15 6l-6 6 6 6"/>',
+    "more": '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/>',
     "path": '<circle cx="5" cy="6" r="2"/><circle cx="19" cy="18" r="2"/><path d="M7 6h6a3 3 0 0 1 0 6h-2a3 3 0 0 0 0 6h6"/>',
 }
 
@@ -277,7 +282,7 @@ def icon(name: str, color: str = TEXT_2, size: int = 18) -> QIcon:
     key = (name, color, size)
     if key in _icon_cache:
         return _icon_cache[key]
-    body = _I.get(name, _I["help"])
+    body = _I.get(name, _I["help"]).replace("@", color)
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" '
            f'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">{body}</svg>')
     ic = QIcon()
@@ -436,6 +441,7 @@ QTreeView::item, QListView::item, QListWidget::item, QTreeWidget::item {{ paddin
 QTreeView::item:selected, QListView::item:selected, QListWidget::item:selected, QTreeWidget::item:selected {{
     background: {ACCENT_SOFT}; color: {TEXT}; }}
 QTreeView::item:hover:!selected, QListWidget::item:hover:!selected {{ background: {BG}; }}
+QListView#playNames, QListView#playOffers {{ border: 0; background: {PANEL}; border-radius: 0; padding: 0; }}
 QHeaderView::section {{ background: {BG}; color: {TEXT_2}; border: 0; border-right: 1px solid {BORDER};
                         border-bottom: 1px solid {BORDER}; padding: 5px 7px; font-weight: 600; }}
 QTableCornerButton::section {{ background: {BG}; border: 0; border-bottom: 1px solid {BORDER}; }}

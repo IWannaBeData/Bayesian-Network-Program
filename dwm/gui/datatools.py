@@ -15,7 +15,7 @@ from ..core.model import CHANCE, UTILITY
 from ..io import tabular
 from . import theme as T
 from .charts import pct
-from .document import settings
+from .document import settings, start_folder
 from .panels import TargetPicker, cell, make_table
 from .widgets import HelpButton, natural_key, button, fmt, heading, hint, link, reading, row
 
@@ -58,7 +58,7 @@ class DataFile(QWidget):
 
     def choose(self):
         st = settings()
-        path, _ = QFileDialog.getOpenFileName(self, "Choose a data file", st.value("data_dir", ""), DATA_FILTER)
+        path, _ = QFileDialog.getOpenFileName(self, "Choose a data file", start_folder("data_dir"), DATA_FILTER)
         if not path:
             return
         st.setValue("data_dir", os.path.dirname(path))

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import math
 from collections import deque
 
 import numpy as np
@@ -226,9 +227,20 @@ def sources_of(net: Network, evidence: dict | None = None) -> tuple[set[str], se
                and (evidence is None or needs_blank(net, n, evidence))}
     guess = {n.id for n in net.nodes.values() if n.kind == CHANCE and n.basis == GUESS}
     for a in net.arcs.values():
-        if a.used and a.basis in (NOT_KNOWN, GUESS) and net.nodes[a.child].kind == CHANCE:
+        if a.used and a.basis in (NOT_KNOWN, GUESS) and net.nodes[a.child].kind == CHANCE and not _idle(net, a, evidence):
             (unknown if a.basis == NOT_KNOWN else guess).add(a.child)
     return unknown, guess - unknown
+
+
+def _idle(net: Network, a, evidence: dict | None) -> bool:
+    """Is the ratio on this arrow out of the calculation, because the findings say that its cause is absent? A ratio is
+    about somebody who has the cause; for everybody else the chance is the same whatever the ratio is."""
+    e, c = (evidence or {}).get(a.parent), net.nodes[a.child]
+    if e is None or e.get("kind", "hard") == "soft" or c.def_type != DEF_EFFECTS or not c.effects:
+        return False
+    if any(a.parent in (r.get("when") or {}) for r in c.effects.get("rules") or ()):
+        return False
+    return net.nodes[a.parent].state_names[D.effects_ref_index(net, c, a.parent)] == e.get("state")
 
 
 def standing(net: Network, evidence: dict | None = None) -> dict[str, str]:
@@ -320,8 +332,8 @@ def bounds(net: Network, nid: str, evidence: dict | None = None, limit: int = 25
     for i in missing:
         n = net.nodes[i]
         cards = net.parent_cards(n)
-        k = int(np.prod(cards)) if cards else 1
-        free = range(k)
+        k = math.prod(cards)
+        free = range(min(k, limit + 1))
         if n.def_type == DEF_TABLE and n.table is not None:
             even = blank_rows(net, n)
             if even.any():
