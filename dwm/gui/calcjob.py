@@ -120,7 +120,7 @@ class CalcJob(QThread):
                 self.finished_goal = True
                 return eng.infer(ev, scope="all")
         if tg:
-            sub = eng.compiled_for(tg | {i for i in ev if i in net.nodes})
+            sub = eng.compiled_for(eng.starts(tg, ev))
             if sub is not None and ids is not None:
                 self.finished_goal = True
                 return eng.infer(ev, scope="targets")

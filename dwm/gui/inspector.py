@@ -214,7 +214,7 @@ class NodePage(QWidget):
             self.chart = DistributionChart()
             self.chart.clicked.connect(lambda i: self.doc.toggle_evidence(self.nid, i))
             bl.addWidget(self.chart)
-            self.stands = StandingNote(self.doc, nid, self.insp.select_node.emit, self._enter_number)
+            self.stands = StandingNote(self.doc, nid, self.insp.select_node.emit, self.insp.select_arc.emit, self._enter_number)
             bl.addWidget(self.stands)
             self.patient_fold = self._fold("inputs", "Type the values it depends on",
                                            True, self._patient_summary, "values")

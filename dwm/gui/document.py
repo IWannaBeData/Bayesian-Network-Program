@@ -16,6 +16,7 @@ import numpy as np
 from PySide6.QtCore import QObject, QSettings, QStandardPaths, Qt, QTimer, Signal
 
 from ..core import analysis as A
+from ..core import bring as BR
 from ..core import gaps as G
 from ..core import medical as MD
 from ..core import places
@@ -144,6 +145,8 @@ class Document(QObject):
         self._verify_timer = QTimer(self)
         self._verify_timer.setInterval(120)
         self._verify_timer.timeout.connect(self._verify_some)
+        self._marks = G.marks(self.net)
+        self._shares_settled()
         self._undo.append(("Open", self._snapshot()))
         self._saved_at = 1 if path else -1      # the length of the undo list at the saved state (-1: not in the list)
         self.job = None                 # background calculation in progress (large networks)
@@ -155,7 +158,6 @@ class Document(QObject):
         self._job_timer = QTimer(self)
         self._job_timer.setSingleShot(True)
         self._job_timer.timeout.connect(self._start_job)
-        self._marks = G.marks(self.net)
         self._standing = None
         if not self._use_kept():          # a file that carries its answers opens showing them
             self.recompute()
@@ -332,6 +334,7 @@ class Document(QObject):
         blobs = self.net.blobs
         self.net = Network.from_dict(self.snapshot_dict(snap))
         self.net.blobs = blobs
+        self._shares_settled()
         # the block cache now describes this snapshot; its fingerprints are worked out again when needed
         for name, slot in (("nodes", 0), ("arcs", 1)):
             cache = self.__dict__.get("_snap_" + name)
@@ -350,6 +353,7 @@ class Document(QObject):
         now = time.time()
         if kind in ("structure", "params", "all"):
             self._marks = G.settle(self.net, self._marks)       # a missing number that was typed is no longer missing
+            full = self._keep_shares() or full
         snap = self._snapshot(full=full or kind == "all")
         at = getattr(self, "_saved_at", -1)     # how long the undo list was when the file was saved or opened
         if merge and self._last_commit[0] == label and now - self._last_commit[1] < 2.0 and len(self._undo) > 1:
@@ -374,6 +378,26 @@ class Document(QObject):
         if kind in ("structure", "params", "evidence", "all"):
             self.recompute()
         self.tell_notices()
+
+    def _keep_shares(self) -> bool:
+        """In a network made from a page of the Playground, how common a node is in everybody stays what was said when something that
+        leads to it changes. True when a number was moved for that."""
+        try:
+            moved, said = BR.keep(self.net)
+        except Exception as e:      # noqa: BLE001 - the edit itself must never be lost over this
+            moved, said = {None}, [f"Could not look after how common the nodes are: {e}"]
+        self.net.notices += said
+        if moved:
+            self._marks = G.marks(self.net)
+        return bool(moved)
+
+    def _shares_settled(self):
+        """A file was opened, or a step taken back: how common everything is stays as it is there."""
+        if self.net.settings.get(BR.MADE):
+            if self.heavy() or any(n.stays for n in self.net.nodes.values()):
+                BR.settled(self.net)
+            else:
+                self._keep_shares()         # the first look at a network that was just made, or came from an earlier version
 
     def tell_notices(self):
         """Say what the last edit (or opening a file) changed beyond what was asked for."""
@@ -932,6 +956,7 @@ class Document(QObject):
         if not net.nodes:
             net.settings["roomy"] = True
         self._marks = G.marks(net)
+        self._shares_settled()
         self._standing = None
         self._undo = [("Open", self._snapshot())]
         self._saved_at = 1 if path else -1

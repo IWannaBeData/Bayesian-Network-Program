@@ -333,8 +333,11 @@ def _chance(net: Network, c: str, ev: dict) -> float:
     res = net.engine().infer(ev, targets={c}, scope="exact")
     v = float(res[c][0])
     if v != v:
-        missing = [n for n in G.sources_of(net, G.assumed(net, ev))[0] if c in G.reach(net, [n], {**ev, **G.assumed(net, ev)})]
-        names = sorted(net.nodes[i].name for i in missing if i != c)[:2] or [net.nodes[c].name]
+        rests = G.rests_on(net, c, ev)
+        names = sorted(net.nodes[i].name for i in rests[G.UNKNOWN] if i != c)[:2]
+        if not names and rests[G.OPEN]:
+            raise ModelError(f"There is no number for {G.arrow_name(net, rests[G.OPEN][0])}, so this cannot be worked out.")
+        names = names or [net.nodes[c].name]
         raise ModelError(f"How common {' and '.join(names)} {'is' if len(names) == 1 else 'are'}, is not known, so this cannot be worked out.")
     return v
 

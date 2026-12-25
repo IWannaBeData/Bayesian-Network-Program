@@ -13,6 +13,7 @@ from dwm.core import onepaper as OP
 from dwm.core.logic import Logic, LogicError, norm
 from dwm.core.model import Network, Source
 from dwm.core.ranking import ranked
+from dwm import io as IO
 from dwm.io import native
 from tests.util import random_net
 
@@ -372,6 +373,36 @@ def test_a_retracted_paper_gives_no_number():
     assert not rep.papers and arrow(net, "Obesity", "Type 2 diabetes").basis == G.NOT_KNOWN
 
 
+def test_a_paper_that_compares_something_else_gives_no_number(tmp_path):
+    """The file says so in a column of its own. Such a paper stays in the list, says why, and is never the number of the arrow,
+    wherever it stands in the ranking."""
+    top = paper("O", "HR", 0.89, impact_factor="100", custom={BR.NO_FIT: "per 5 kg less"})
+    rows = [("Obesity", "Type 2 diabetes", [top, paper("P", "OR", 2, impact_factor="3"), paper("Q", "OR", 3, impact_factor="2", custom={BR.NO_FIT: "no"})])]
+    papers = list_of(rows, SHARES)
+    for ending in ("dwm", "xlsx"):
+        path = str(tmp_path / f"papers.{ending}")
+        IO.save(papers, path, companion=False)
+        back = IO.load(path)
+        assert [(o.papers, o.numbers) for o in BR.offers(back)] == [(3, 2)], ending
+        net, rep = BR.fill(drawn("Obesity > Type 2 diabetes"), None, back)
+        assert [s.value for _a, _b, s, _p in rep.papers] == ["2"], ending
+        net, rep = BR.fill(drawn("Obesity > Type 2 diabetes"), None, back, picks={("obesity", "type 2 diabetes"): BR.paper_key(top)})
+        assert [(a, w) for a, _b, w in rep.none] == [("Obesity", "the paper you picked does not fit the arrow (per 5 kg less)")], ending
+    net, rep = BR.fill(drawn("Obesity > Type 2 diabetes"), None, list_of([rows[0][:2] + ([top],)], SHARES))
+    assert [w for _a, _b, w in rep.none] == ["none of its papers has a number that fits the arrow"]
+    assert arrow(net, "Obesity", "Type 2 diabetes").basis == G.NOT_KNOWN
+
+
+def test_why_a_paper_cannot_be_used():
+    for s, few, sentence in ((paper("A", "OR", 2), "", ""), (paper("B", "OR", 2, corrections="Retracted"), "retracted", "was retracted"),
+                             (paper("C", "Prevalence", "19%"), "no single odds, risk or hazard ratio", "gives “Prevalence”, which an arrow cannot take as it is"),
+                             (paper("D", "OR", 2, custom={BR.NO_FIT: "yes"}), "does not fit the arrow", "does not fit the arrow"),
+                             (paper("E", "RR", 2, custom={BR.NO_FIT: "men only"}), "men only", "does not fit the arrow (men only)"),
+                             (paper("F", "RR", 2, custom={BR.OTHER_WAY: "yes"}), "for the other direction", "gives a relative risk for the other direction"),
+                             (paper("G", "OR", "about two"), "no plain number", "gives no plain number")):
+        assert BR.why_not(s) == few and (not few or BR.refused(s) == sentence) and BR.usable(s) is (not few), s.label()
+
+
 def test_a_node_with_three_states_needs_a_person():
     papers = list_of(LIST, SHARES)
     papers.set_states("age", ["young", "middle", "old"])
@@ -428,6 +459,27 @@ def test_an_arrow_that_is_turned_around_keeps_an_odds_ratio_and_no_relative_risk
     # a list with the arrow drawn the other way says so too
     _net, rep = BR.fill(drawn("Type 2 diabetes > Obesity"), None, list_of(rows, SHARES))
     assert rep.none == [("Type 2 diabetes", "Obesity", "its paper gives a relative risk for the other direction")]
+
+
+def test_a_paper_is_marked_as_the_one_in_use_only_while_its_number_stands_there():
+    """An arrow with a number becomes a suspected one, then a known one is drawn the other way: its paper stays with it, unmarked."""
+    rows, key, back = [("Obesity", "Type 2 diabetes", [paper("O2", "RR", 2.5)])], ("obesity", "type_2_diabetes"), ("type_2_diabetes", "obesity")
+    page = drawn("Obesity > Type 2 diabetes")
+    net, _rep = made(page, list_of(rows, SHARES))
+    marks = lambda n, k: (n.arcs[k].basis, [s.used for s in n.arcs[k].sources])          # noqa: E731
+    assert marks(net, key) == (G.REPORTED, [True])
+    page.set_sure(page.links().tolist(), False)
+    maybe, _rep = BR.fill(page, net)
+    assert maybe.arcs[key].maybe and marks(maybe, key) == ("", [False])
+    page.connect([(page.find("Type 2 diabetes"), page.find("Obesity"))])
+    both, rep = BR.fill(page, net)                              # suspected this way and known that way, in one go
+    assert rep.none == [("Type 2 diabetes", "Obesity", "its paper gives a relative risk for the other direction")]
+    assert marks(both, back) == (G.NOT_KNOWN, [False])
+    page.remove(links=[page.link(page.find("Type 2 diabetes"), page.find("Obesity"))])
+    page.set_sure(page.links().tolist(), True)
+    again, rep = BR.fill(page, maybe)
+    assert rep.with_number() == 1 and marks(again, key) == (G.REPORTED, [True])
+    assert chance(again, "Type 2 diabetes") == pytest.approx(0.113, abs=1e-9)
 
 
 def test_a_node_with_a_new_name_is_what_its_name_says():
@@ -522,18 +574,49 @@ def test_half_of_everybody_is_a_number_like_any_other():
     assert not rep.nodes
 
 
-def test_a_share_waits_until_it_can_be_split_among_the_causes():
-    """Obesity has a cause, and nobody said how common it is: until then the share of what it leads to cannot be split."""
+def test_a_cause_nobody_has_a_share_for_is_left_out_until_there_is_one():
+    """Obesity has a cause, and nobody said how common it is: it counts as absent. Once somebody says it, the share of what it leads to is
+    split anew, and stays as its paper says."""
     rows = LIST + [("Inactivity", "Obesity", [paper("I", "OR", 1.9)])]
     page = drawn("Inactivity > Obesity\nObesity, Smoking, Age > Type 2 diabetes")
     without = {k: v for k, v in SHARES.items() if k != "Obesity"}
     net, rep = made(page, list_of(rows, {**without, "Inactivity": 0.3}))
+    t, o = by_name(net)["Type 2 diabetes"], by_name(net)["Obesity"]
+    assert not rep.none and not [x for x in rep.said if "How common" in x] and t.basis == G.REPORTED and [s.used for s in t.sources] == [True]
+    assert chance(net, "Type 2 diabetes") == pytest.approx(0.113, abs=1e-9) and G.standing(net) == {o.id: G.UNKNOWN, t.id: G.ASSUMES}
+    assert G.assumed(net)[o.id]["kind"] == "do"                         # it passes nothing on, up or down
+    assert chance(net, "Inactivity", Type_2_diabetes="yes") == pytest.approx(0.3, abs=1e-12)
+    before = t.effects["baseline"][0]
+    o.effects["baseline"], o.basis = [0.35, 0.65], G.GUESS              # somebody gives it in the network, and nothing else is needed
+    net.touch_structure()
+    full, rep = BR.fill(page, net)
+    t = by_name(full)["Type 2 diabetes"]
+    assert not rep.none and t.basis == G.REPORTED and [s.used for s in t.sources] == [True] and t.effects["baseline"][0] < before
+    assert chance(full, "Type 2 diabetes") == pytest.approx(0.113, abs=1e-9) and set(G.standing(full).values()) == {G.GUESS}
+    assert chance(full, "Inactivity", Type_2_diabetes="yes") > 0.3
+
+
+def test_a_share_waits_until_it_can_be_split_among_the_causes():
+    """How common obesity is, is known for the inactive only: until the rest is there too, the share of what it leads to cannot be split."""
+    base = Network("Example")
+    for name in ("Inactivity", "Obesity"):
+        common(base.add_node(None, name), 0.3 if name == "Inactivity" else None)
+    base.add_arc("inactivity", "obesity")
+    o = base.nodes["obesity"]
+    o.table, o.basis = np.array([[0.6, 0.4], [0.5, 0.5]]), G.NOT_KNOWN
+    base.touch_structure()
+    page = BR.to_page(base)
+    page.write("Obesity, Smoking, Age > Type 2 diabetes")
+    base.settings[BR.MADE] = True
+    net, rep = BR.fill(page, base, list_of(LIST, {k: v for k, v in SHARES.items() if k != "Obesity"}))
+    BR.linked(page, net, rep.ids)
     t = by_name(net)["Type 2 diabetes"]
     assert t.basis == G.NOT_KNOWN and t.effects[BR.WAITS]["share"][0] == 0.113 and not any(s.used for s in t.sources)
     assert rep.said == ["How common Obesity is, is not known, so the share of Type 2 diabetes in everybody cannot be split. Give that first."]
     assert rep.none == [("Age", "Type 2 diabetes", "it is an odds ratio among relative risks: the starting chance of Type 2 diabetes has to be known first")]
-    by_name(net)["Obesity"].effects["baseline"] = [0.35, 0.65]          # somebody gives it in the network, and nothing else is needed
-    by_name(net)["Obesity"].basis = G.GUESS
+    o = by_name(net)["Obesity"]
+    o.table, o.basis = np.array([[0.6, 0.4], [0.35, 0.65]]), G.GUESS    # somebody gives the rest in the network, and nothing else is needed
+    o.invalidate()
     net.touch_structure()
     full, rep = BR.fill(page, net)
     t = by_name(full)["Type 2 diabetes"]
@@ -581,8 +664,8 @@ def test_in_the_window_the_share_can_come_after_the_ratios():
         else:
             OP.set_share(net, t.id, 0.113)
         assert t.basis != G.NOT_KNOWN and t.effects["baseline"][0] == pytest.approx(0.113 / (0.58 + 0.42 * 2.5) / (0.86 + 0.14 * 1.4), rel=1e-6)
-        assert "Pollution" in text or chance(net, "Type 2 diabetes") == pytest.approx(0.113, abs=1e-9)
-        assert "Pollution" not in text or G.standing(net)[t.id] == G.UNKNOWN        # one arrow still has no number
+        assert chance(net, "Type 2 diabetes") == pytest.approx(0.113, abs=1e-9)
+        assert G.standing(net) == ({t.id: G.ASSUMES} if "Pollution" in text else {})        # one arrow still has no number: it is left out
 
 
 def test_a_ratio_that_cannot_be_right_with_the_share_is_left_out_and_said():
@@ -590,7 +673,8 @@ def test_a_ratio_that_cannot_be_right_with_the_share_is_left_out_and_said():
     net, rep = BR.fill(drawn("Obesity, Smoking > Type 2 diabetes"), None, list_of(rows, {"Type 2 diabetes": 0.6, "Obesity": 0.05, "Smoking": 0.2}))
     assert len(rep.none) == 1 and rep.none[0][0] == "Obesity" and "a relative risk of 7 on a starting chance of" in rep.none[0][2] and "passes 100%" in rep.none[0][2]
     t = by_name(net)["Type 2 diabetes"]
-    assert rep.with_number() == 1 and G.standing(net)[t.id] == G.UNKNOWN and t.effects["factors"]["obesity"] == {}
+    assert rep.with_number() == 1 and G.standing(net)[t.id] == G.ASSUMES and t.effects["factors"]["obesity"] == {}
+    assert chance(net, "Type 2 diabetes") == pytest.approx(0.6, abs=1e-9)
     # the same number with a common risk factor: high, but it fits
     net, rep = BR.fill(drawn("Obesity, Smoking > Type 2 diabetes"), None, list_of(rows, {"Type 2 diabetes": 0.3, "Obesity": 0.3, "Smoking": 0.2}))
     assert not rep.none and chance(net, "Type 2 diabetes") == pytest.approx(0.3, abs=1e-9)

@@ -116,6 +116,28 @@ def _gone(widget) -> bool:
         return True
 
 
+@pytest.mark.parametrize("command", ["a_select_all", "a_group", "a_dup", "a_copy", "a_layout", "a_rename", "a_play", "a_fit", "a_undo"])
+def test_a_command_from_the_menu_while_a_name_is_typed(gui, command):
+    """The name is kept, which draws every box anew. A command that went on with the old ones gave an error."""
+    app, errors = gui
+    w = window(app)
+    a, b = two_nodes(app, w)
+    w.scene.clearSelection()
+    w.scene.node_item(a.id).setSelected(True)
+    w.rename_inline(a.id)
+    w._rename_edit.setText("Heavy rain")
+    getattr(w, command).trigger()
+    pump(app, 10, 30)
+    names = {n.name for n in w.doc.net.nodes.values()}
+    assert not errors, errors[0]
+    assert "Rain" in names if command == "a_undo" else {"Heavy rain", "Wet grass"} <= names
+    if command == "a_select_all":
+        assert len(w.scene.selected()[0]) == 2
+    w.doc.play_kept()
+    w.doc.dirty = False
+    w.close()
+
+
 def test_delete_in_a_new_nodes_name_box_removes_the_node(gui):
     app, errors = gui
     w = window(app)

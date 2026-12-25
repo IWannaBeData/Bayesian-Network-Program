@@ -19,7 +19,9 @@ from .model import CHANCE, DEF_EFFECTS, DEF_EXPR, DEF_TABLE, ModelError, Network
 from .ranking import is_retracted, ranked
 
 EQUATION = "equation"
-DRAWN = 100_000         # people drawn at random where a share is too much to be worked out exactly
+MADE = "from_page"      # a setting of a network that was made from a page of the Playground (see bring.py)
+DRAWN = 30_000          # people drawn at random where a share is too much to be worked out exactly
+CELLS = 1e6             # numbers that are worked through at most to have it exactly
 
 
 def holder(net: Network, where):
@@ -225,10 +227,10 @@ def _pick_equation(net: Network, where, source: Source) -> list[str]:
 
 # ------------------------------------------------------------------ how common a node is, causes included
 
-def set_share(net: Network, nid: str, value: float, lo=None, hi=None, at=None) -> list[str]:
+def set_share(net: Network, nid: str, value: float, lo=None, hi=None, at=None, among=None) -> list[str]:
     """Set how common a node is in the whole population. For a node with risk factors the chance without any of them
     is worked out, so that the network, with nothing entered, shows exactly this share. `at(chance)` is called for every
-    chance that is tried: it can set the ratios on the arrows that depend on it."""
+    chance that is tried: it can set the ratios on the arrows that depend on it. `among`: an Everybody to go on with."""
     n = net.nodes[nid]
     if form(net, nid) == "without":
         ok = lo is not None and hi is not None
@@ -245,56 +247,159 @@ def set_share(net: Network, nid: str, value: float, lo=None, hi=None, at=None) -
     if not 0 < value < 1:
         raise ModelError(f"{n.name} has causes that change it, so its share must lie between 0% and 100%.")
     ok = lo is not None and hi is not None and 0 < lo <= value <= hi < 1 and lo < hi
-    turned = K.outcome(net, nid) == 1
+    turned, share = K.outcome(net, nid) == 1, float(value)
     if turned:
         value, lo, hi = 1.0 - value, (1.0 - hi if ok else None), (1.0 - lo if ok else None)
-    base = _base_for(net, n, value, at and (lambda b: at(1.0 - b if turned else b)))
+    among = among or Everybody(net)
+    base = _base_for(net, n, value, among, at and (lambda b: at(1.0 - b if turned else b)))
     if at:
         at(1.0 - base if turned else base)
-    ends = [_base_for(net, n, lo), _base_for(net, n, hi)] if ok else None
+    ends = [_base_for(net, n, lo, among), _base_for(net, n, hi, among)] if ok else None
     n.effects["baseline"] = [base, D.leftover(base)]
     n.effects.pop("baseline_ci", None)
     if ends and ends[0] <= base <= ends[1] and ends[0] < ends[1]:
         n.effects["baseline_ci"] = ends
     n.basis = n.basis_from = n.basis_note = ""
+    if net.settings.get(MADE):
+        n.stays = [share, base]                         # this is what was said, not the chance without any cause
     net.touch_params(n)
     p = 1.0 - base if turned else base
     return [f"Without any of its causes {n.name} is now {p * 100:.3g}%, worked out so that everybody together comes to the share."]
 
 
-def in_everybody(net: Network, nid: str):
-    """A function that gives the chance of a node's first state with nothing entered, whatever its own numbers are by then. Exactly;
-    or, in a network that is too densely connected for that, as the average over people drawn at random. They are always the
-    same people, so that two answers can be compared."""
-    n, ev, engine = net.nodes[nid], G.assumed(net, {}), net.engine()
-    rows = []
+class Everybody:
+    """How common things are with nothing entered: worked out exactly or, where what leads to a node is too densely connected for that,
+    as the average over people who are drawn from the network, one node after another. They are always the same people, so that two
+    answers can be compared. Who asks about many nodes keeps one of these and says which node has other numbers by now (forget)."""
 
-    def now() -> float:
-        if not rows:
-            try:
-                return float(engine.infer(ev, targets={nid}, scope="exact")[nid][0])
-            except ModelError:
-                if engine.compiled_for({nid, *ev}) is not None:     # that was not the reason
-                    raise
-            some = engine.sample_cases(DRAWN, lambda i: np.random.default_rng([12345, zlib.crc32(i.encode())]), net.ancestors({nid}),
-                                       {i: e["state"] for i, e in ev.items()})
-            rows.append(np.stack([some[p] for p in n.parents], axis=1) if n.parents else np.zeros((1, 0), dtype=np.int64))
-        return float(D.cond_dist(net, n, rows[0])[:, 0].mean())
-    return now
+    def __init__(self, net: Network):
+        self.net, self.known, self.drawn, self.held, self.dense = net, {}, {}, {}, set()
+        self.m = min(DRAWN, max(2000, DRAWN * 3000 // max(1, len(net.arcs))))       # (in a huge network fewer have to do)
+
+    def all(self, ids: set) -> bool:
+        """These are going to be asked for: worked out at once, where that can be done exactly. -> whether it could"""
+        engine, absent = self.net.engine(), G.assumed(self.net, {})
+        tree = engine.compiled_for(ids) if ids else None
+        if tree is None or tree.total_table > 10 * CELLS:
+            return not ids
+        try:
+            got = engine.infer(absent, targets=ids, scope="exact")
+            self.known = {i: np.nan if i in absent else float(got[i][0]) for i in ids}
+        except ModelError:                              # there is a mistake in one of them: it is said where that one is asked for
+            pass
+        return True
+
+    def forget(self, nid: str):
+        """The numbers of this node, or what leads to it, are others now."""
+        if self.known or self.drawn:
+            for i in {nid} | self.net.descendants([nid]):
+                self.known.pop(i, None)
+                self.drawn.pop(i, None)
+
+    def now(self, nid: str) -> float:
+        """The chance of the node's first state as it is now; not a number when it rests on a number that nobody gave."""
+        if nid in self.known:
+            return self.known[nid]
+        return np.nan if _waits_for(self.net, nid)[0] else self.share(nid)()
+
+    def share(self, nid: str):
+        """A function that gives the chance of the node's first state, whatever its own numbers are by then."""
+        net, n, absent, above = self.net, self.net.nodes[nid], G.assumed(self.net, {}), self.net.ancestors([nid])
+        tree = net.engine().compiled_for({nid}) if self.dense.isdisjoint(above) else None
+        if tree is None or tree.total_table > CELLS:
+            self.dense.add(nid)                         # and what it leads to need not be tried
+            rows, often = self._people(n, above, {i: e["state"] for i, e in absent.items()})
+        else:
+            def exactly():
+                return net.engine().infer(absent, targets={nid}, scope="exact")
+            joint = exactly().family(nid)               # how often its causes come together does not depend on its own numbers
+            if joint is None:                           # (it has too many for one table)
+                return lambda: float(exactly()[nid][0])
+            rows, often = D.all_configs(joint.shape[:-1]), joint.sum(axis=-1).ravel()
+        return lambda: float(often @ D.cond_dist(net, n, rows)[:, 0])
+
+    def _people(self, n, above: set, held: dict) -> tuple:
+        """(what leads to a node, for one group of people in each row; how large a part of everybody each group is)"""
+        net = self.net
+        for i in [i for i in held.keys() | self.held.keys() if held.get(i) != self.held.get(i)]:
+            self.forget(i)
+        self.held = held
+        need = above - self.drawn.keys()
+        if need:
+            self.drawn = net.engine().sample_cases(self.m, _Evenly, need, held, self.drawn)
+        if not n.parents:
+            return np.zeros((1, 0), dtype=np.int64), np.ones(1)
+        rows = np.stack([self.drawn[p] for p in n.parents], axis=1)
+        if len(n.parents) > 40:                         # hardly two of them are in the same situation
+            return rows, np.full(len(rows), 1.0 / len(rows))
+        code = rows.astype(np.uint64) @ np.random.default_rng(1).integers(1, 2 ** 63, len(n.parents), dtype=np.uint64)
+        _code, first, count = np.unique(code, return_index=True, return_counts=True)
+        return rows[first], count / len(rows)
 
 
-def _base_for(net: Network, n, share: float, at=None) -> float:
-    """The first state's chance without any cause that gives `share` in everybody. The node is left as it was."""
-    ev = G.assumed(net, {})
-    missing = {i for i in G.sources_of(net)[0] if i != n.id and i not in ev}
-    above, todo = set(), [n.id] if missing else []      # what n rests on; an arrow without a number changes nothing yet
+class _Evenly:
+    """Random numbers for one node, spread evenly over the people: an average over them is far closer than with numbers that clump."""
+
+    def __init__(self, nid: str):
+        self.rng = np.random.default_rng([12345, zlib.crc32(nid.encode())])
+
+    def random(self, m: int) -> np.ndarray:
+        return (self.rng.permutation(m) + self.rng.random(m)) / m
+
+    def integers(self, low: int, high: int, m: int) -> np.ndarray:
+        return low + (self.random(m) * (high - low)).astype(np.int64)
+
+
+def _zero(f, t: float, lowest: float = -700.0, highest: float = 30.0) -> float | None:
+    """Where f, which only rises, comes to zero, from a start that is near it. Every call of f counts here, so the line through the
+    last two points says where to look next; halfway between what is known to be too low and too high where that does not get nearer.
+    None when f does not come to zero between the limits."""
+    lo, hi, last, best = None, None, None, math.inf
+    ft = f(t)
+    for turn in range(200):
+        if abs(ft) < 1e-14:
+            break
+        if ft > 0:
+            hi = t
+        else:
+            lo = t
+        slope = (ft - last[1]) / (t - last[0]) if last else 1.0
+        new = t - ft / slope if slope > 1e-3 else t - math.copysign(8.0 + turn, ft)
+        if lo is not None and hi is not None:
+            slow = turn % 3 == 2 and abs(ft) > best / 4
+            best = min(best, abs(ft)) if turn % 3 == 2 else best
+            if slow or not lo < new < hi:
+                new = (lo + hi) / 2
+        else:
+            new = min(max(new, lowest), highest)
+        if abs(new - t) <= 1e-14 * max(1.0, abs(t)):
+            if new in (lowest, highest) and (lo is None or hi is None):
+                return None
+            break
+        last, t = (t, ft), new
+        ft = f(t)
+    return t
+
+
+def _waits_for(net: Network, nid: str) -> tuple[set, set]:
+    """(the nodes whose missing numbers the share of this one in everybody rests on, itself included; and all nodes above it with
+    missing numbers). What is above it and only counts as absent is not among them, and an arrow without a number changes nothing yet."""
+    absent = G.assumed(net, {})
+    missing = {i for i in G.sources_of(net, absent, G.open_arrows(net))[0] if i == nid or i not in absent} & ({nid} | net.ancestors([nid]))
+    seen, todo = {nid}, [nid] if missing else []
     while todo:
         x = todo.pop()
         for p in net.nodes[x].parents:
-            if p not in above and F.matters(net, x, p) is not False:
-                above.add(p)
+            if p not in seen and p not in absent and F.matters(net, x, p) is not False:
+                seen.add(p)
                 todo.append(p)
-    names = sorted(net.nodes[i].name for i in missing & above)
+    return missing & seen, missing
+
+
+def _base_for(net: Network, n, share: float, among, at=None) -> float:
+    """The first state's chance without any cause that gives `share` in everybody. The node is left as it was."""
+    waits, missing = _waits_for(net, n.id)
+    names = sorted(net.nodes[i].name for i in waits if i != n.id)
     if names:
         raise ModelError(f"How common {' and '.join(names[:2])} {'is' if len(names) == 1 else 'are'}, is not known, so the share of "
                          f"{n.name} in everybody cannot be split. Give {'that' if len(names) == 1 else 'those'} first.")
@@ -305,7 +410,7 @@ def _base_for(net: Network, n, share: float, at=None) -> float:
     for h in blank:
         h.basis = ""
 
-    share_now = in_everybody(net, n.id)
+    share_now = among.share(n.id)
 
     def logit(p):
         return math.log(p) - math.log1p(-p)
@@ -320,30 +425,10 @@ def _base_for(net: Network, n, share: float, at=None) -> float:
         return logit(min(max(got, 1e-300), 1 - 1e-16)) - goal
     goal = logit(share)
     try:
-        a, b = goal - 1.0, goal + 1.0           # a bracket, then the Illinois form of false position
-        fa, fb = miss(a), miss(b)
-        while fa > 0 and a > -700:
-            a, fa = a - 2 * (b - a), None
-            fa = miss(a)
-        while fb < 0 and b < 30:
-            b, fb = b + 2 * (b - a), None
-            fb = miss(b)
-        if fa > 0 or fb < 0:
+        now = float(was[0]) if was and n not in blank else share
+        t = _zero(miss, logit(now) if 0 < now < 1 else goal)
+        if t is None:
             raise ModelError(f"No starting chance of {n.name} gives this share with the numbers on its arrows.")
-        side = 0
-        for _ in range(100):
-            t = (a * fb - b * fa) / (fb - fa) if fb != fa else (a + b) / 2
-            ft = miss(t)
-            if abs(ft) < 1e-14 or b - a < 1e-14 * max(1.0, abs(t)):
-                break
-            if ft > 0:
-                b, fb = t, ft
-                fa = fa / 2 if side == 1 else fa
-                side = 1
-            else:
-                a, fa = t, ft
-                fb = fb / 2 if side == -1 else fb
-                side = -1
         return 1.0 / (1.0 + math.exp(-t))
     finally:
         n.effects["baseline"] = was

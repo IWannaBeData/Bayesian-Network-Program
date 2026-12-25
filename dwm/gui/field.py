@@ -520,13 +520,19 @@ class Field(QWidget):
         s = self.scene()
         box = (float(s.x[ids].min()), float(s.y[ids].min()), float(s.x[ids].max()) + BOX_W, float(s.y[ids].max()) + BOX_H)
         a, b, wide = self.screen(box[0], box[1]), self.screen(box[2], box[3]), self.width() - self.beside
-        if a.x() < 8 or a.y() < 8 or b.x() > wide - 8 or b.y() > self.height() - 8 or self.z < NAMES:
-            if len(ids) == 1:
-                self.z = max(self.z, 0.85)
-                self.ox, self.oy = (box[0] + box[2]) / 2 - wide / 2 / self.z, (box[1] + box[3]) / 2 - self.height() / 2 / self.z
-                self.update()
-            else:
-                self.look_at(box, most)
+        dx = min(0.0, a.x() - 8) or max(0.0, b.x() - wide + 8)          # what is missing at the left or at the right
+        dy = min(0.0, a.y() - 8) or max(0.0, b.y() - self.height() + 8)
+        if not dx and not dy and self.z >= NAMES:
+            return
+        if len(ids) > 1:
+            self.look_at(box, most)
+            return
+        if self.z >= NAMES and self.rect().intersects(QRectF(a, b).toRect()):       # at the edge, or where the card is
+            self.ox, self.oy = self.ox + dx / self.z, self.oy + dy / self.z
+        else:
+            self.z = max(self.z, 0.85)
+            self.ox, self.oy = (box[0] + box[2]) / 2 - wide / 2 / self.z, (box[1] + box[3]) / 2 - self.height() / 2 / self.z
+        self.update()
 
     def zoom_by(self, factor: float, pos: QPointF | None = None):
         pos = QPointF(self.width() / 2, self.height() / 2) if pos is None else pos

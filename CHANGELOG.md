@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.11.1 (25 December 2026)
+
+- **What has no number is left out, and the answer says so.** An arrow nobody has a number for changes nothing until it has one; until now
+  everything behind it lost its answer. When a finding could reach an answer along such an arrow only, the answer waits and says for which number.
+  A box in the list of gaps turns this off.
+- **How common something is stays what was said.** In a network made from a page of the Playground, another cause, another paper, or typing how
+  common a cause is no longer moves how common the outcome is in everybody. Only its chance without any cause moves, and a line says so.
+- Quicker where a page is very densely linked: with 390 nodes, bringing the numbers in again after one more arrow takes a second, not one minute.
+- The Playground's bar never hides its last buttons. In a window of medium width "Bring in the real numbers" could slide out of sight.
+- A paper whose number compares something else than an arrow does ("per 5 km more") can be marked so in a list of papers, in a column called
+  *Does not fit the arrow*. It stays in the list, says why it cannot be used, and never gives the number.
+- The papers of a connection tell under the pointer whom they looked at, what they compared and what they adjusted for.
+- Selecting everything in a large network takes 0.01 seconds; with 400 nodes it took 2.
+- Looking for a node moves the page no more than needed.
+- Fixed: the first finding after opening a network did not always show which boxes it changed.
+- Fixed: a command from the menu, used while a name was still being typed, could stop with an error. The name is kept first now.
+- Fixed: a ratio that is typed lets go of the paper the one before came from, and one that is typed on an arrow without a number counts at once.
+- Fixed: a relative risk that has to stand as an odds ratio is worked out again when the chance without any cause is typed.
+- Fixed: an arrow that is drawn in the network itself gets its paper's number the next time the numbers are brought in, and a paper's number that
+  is refused leaves nothing behind.
+
 ## 1.11.0 (24 December 2026)
 
 - The **Playground** (the button above the canvas, or Ctrl+P): a page with names and arrows and nothing else, to think through what leads to what.

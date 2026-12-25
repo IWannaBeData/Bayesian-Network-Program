@@ -3,6 +3,7 @@ off again; nothing goes there by itself. Below it stand the papers of the chosen
 how far they agree, and which one gives the number when the real ones come in."""
 from __future__ import annotations
 
+import html
 import math
 import os
 
@@ -28,6 +29,24 @@ def stamp(path: str) -> tuple | None:
     except OSError:
         return None
     return st.st_mtime_ns, st.st_size
+
+
+def facts(s) -> str:
+    """What kind of study it is, how large, and what it adjusted for, in the words of the file: those may be a list ("age, sex") as
+    well as a remark ("nothing", "differs per study"), and a size may be "2,310 adults"."""
+    size = " ".join(s.n.split())
+    held = " ".join(s.adjustment.split())
+    return " · ".join(t for t in (s.study_type.strip(), size if any(c.isalpha() for c in size) or not size else f"N = {size}",
+                                  f"adjusted for: {held}" if held else "") if t)
+
+
+def about(s) -> str:
+    """Under the pointer: whom it looked at, what it compared, the small line in full and its own words. Rich text, because only
+    that wraps."""
+    quote, against = " ".join(s.quote.split()), s.comparator.strip()
+    lines = (s.population.strip(), f"Compared with: {against}" if against else "", facts(s),
+             f"“{quote[:400]}{'…' if len(quote) > 400 else ''}”" if quote else "", "Click to see everything about it")
+    return f"<qt>{'<br>'.join(html.escape(t) for t in lines if t)}</qt>"
 
 
 class _Offers(QAbstractListModel):
@@ -215,10 +234,10 @@ class Studies(QWidget):
             p.setPen(T.qc(T.TEXT))
             p.drawText(QRectF(left, y + 5, wide - w - 8, 20), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                        fm.elidedText(s.label(), Qt.TextElideMode.ElideRight, int(wide - w - 8)))
-            one = self._x(1.0, left, wide)
-            p.setPen(QPen(T.qc(T.BORDER_STRONG), 1))
-            p.drawLine(int(one), y + 25, int(one), y + 38)
             if ok:
+                one = self._x(1.0, left, wide)
+                p.setPen(QPen(T.qc(T.BORDER_STRONG), 1))
+                p.drawLine(int(one), y + 25, int(one), y + 38)
                 v, lo, hi = s.number()
                 p.setPen(QPen(T.qc(T.ACCENT_DARK if s is used else T.TEXT_2), 1.6))
                 if lo and hi and 0 < lo <= hi:
@@ -226,13 +245,16 @@ class Studies(QWidget):
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(T.qc(T.ACCENT_DARK if s is used else T.TEXT_2))
                 p.drawEllipse(QRectF(self._x(v, left, wide) - 3.5, y + 28.5, 7, 7))
-            facts = [t for t in (s.study_type, f"{s.n} people" if s.n.strip()[:1].isdigit() else s.n, f"adjusted for {s.adjustment}" if s.adjustment else "")
-                     if t]
+            else:                                           # there is no dot, and in its place stands why
+                p.setFont(T.font(8.5))
+                p.setPen(T.qc(T.TEXT_2))
+                p.drawText(QRectF(left, y + 22, wide, 18), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                           QFontMetrics(p.font()).elidedText("Cannot be used: " + BR.why_not(s), Qt.TextElideMode.ElideRight, int(wide)))
             p.setFont(T.font(8.5))
             fm = QFontMetrics(p.font())
             p.setPen(T.qc(T.TEXT_3))
             p.drawText(QRectF(left, y + 38, wide, 18), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                       fm.elidedText(" · ".join(facts), Qt.TextElideMode.ElideRight, int(wide)))
+                       fm.elidedText(facts(s), Qt.TextElideMode.ElideRight, int(wide)))
             p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
             p.setPen(QPen(T.qc(T.BORDER), 1))
             p.drawLine(int(left), y + self.TALL - 1, self.width() - 12, y + self.TALL - 1)
@@ -248,8 +270,7 @@ class Studies(QWidget):
             self.over, self.at_mark = k, mark
             self.setCursor(Qt.CursorShape.PointingHandCursor if k >= 0 else Qt.CursorShape.ArrowCursor)
             s = self.papers[k] if k >= 0 else None
-            self.setToolTip("" if s is None else "Use the number of this paper" if mark else
-                            ("“" + s.quote[:400] + ("…" if len(s.quote) > 400 else "") + "”\n" if s.quote else "") + "Click to see everything about it")
+            self.setToolTip("" if s is None else "Use the number of this paper" if mark else about(s))
             self.update()
 
     def leaveEvent(self, ev):

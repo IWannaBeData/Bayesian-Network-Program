@@ -102,10 +102,15 @@ class NameField(QLineEdit):
     def __init__(self, view, words: str, on_text, on_node, tip: str = ""):
         super().__init__()
         self.view, self.on_text, self.on_node = view, on_text, on_node      # each gives True when it is done
+        self.wish = 0                   # so wide it is where there is room
         self.setPlaceholderText(words)
         if tip:
             self.setToolTip(tip)
         self.textEdited.connect(self.offer)
+
+    def sizeHint(self) -> QSize:
+        hint = super().sizeHint()
+        return QSize(max(hint.width(), self.wish), hint.height())
 
     def _part(self) -> tuple[str, str]:
         """(what stands before the name being typed, the letters of that name)"""
@@ -693,7 +698,7 @@ class Details(QFrame):
         self.states.fill([(name, None, chance + ("  ✓" if on else ""), (i, k), True, False, "Click to take it back" if on else "Click to suppose it")
                           for k, (name, chance, on) in enumerate(self.view.states(i))])
         text, give = self.view.chance_line(i)
-        self.chance.setText(_plain(text) + (f" <a href='net' style='color: {T.ACCENT_DARK}'>Give it one</a>" if give else ""))
+        self.chance.setText(_plain(text).replace("\n", "<br>") + (f" <a href='net' style='color: {T.ACCENT_DARK}'>Give it one</a>" if give else ""))
         self.chance.setVisible(bool(text))
         self.causes.fill(self._rows(page.in_links(i), "a", free), free)
         self.effects.fill(self._rows(page.out_links(i), "b", self._free), not page.locked_all)

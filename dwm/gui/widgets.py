@@ -113,6 +113,13 @@ def tool(icon: str, tip: str, slot=None, checkable: bool = False, text: str = ""
     return b
 
 
+def show_words(buttons, on: bool):
+    """The commands of a tool bar with their words beside the signs, or the signs alone."""
+    style = Qt.ToolButtonStyle.ToolButtonTextBesideIcon if on else Qt.ToolButtonStyle.ToolButtonIconOnly
+    for b in buttons:
+        b.setToolButtonStyle(style)
+
+
 def button(text: str, slot=None, primary: bool = False, icon: str = "", tip: str = "") -> QPushButton:
     b = QPushButton(text)
     if primary:

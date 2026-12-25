@@ -54,8 +54,6 @@ def gui(tmp_path_factory):
     yield app, errors
     sys.excepthook = old_hook
     _close_all(app)
-    from dwm.gui.mainwindow import release_clipboard
-    release_clipboard()                 # as the program does when it quits (see test_quit.py)
 
 
 def _close_all(app):

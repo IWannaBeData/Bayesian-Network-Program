@@ -96,6 +96,23 @@ def test_marks_say_which_nodes_changed_and_by_how_much(win):
     assert marks is not win.scene.changes.by_node and not win.scene.changes.by_node["lung_cancer"].up      # and back again
 
 
+def test_the_first_finding_in_a_new_window_is_marked_too(gui):
+    """What the network said before is known as soon as the window is there, and not only once the error bars are."""
+    from dwm.gui.mainwindow import MainWindow
+    for bands in (True, False):
+        net = examples.asia()
+        net.settings["show_bands"] = bands
+        w = MainWindow(net)
+        try:
+            w.show()
+            assert not w.scene.changes.by_node
+            w.doc.set_evidence("xray", "hard", net.nodes["xray"].states[0].name)
+            assert w.scene.changes.by_node["lung_cancer"].text() == "▲ 43", bands
+        finally:
+            w.doc.dirty = False
+            w.close()
+
+
 def test_nothing_changed_means_no_marks(win):
     win.doc.set_evidence("xray", "hard", win.doc.net.nodes["xray"].states[0].name)
     n = win.doc.net.nodes["smoker"]

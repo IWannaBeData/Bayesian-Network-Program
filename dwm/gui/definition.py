@@ -8,6 +8,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComb
                                QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
 from ..core import definitions as D
+from ..core import gaps as G
+from ..core import onepaper as P
 from ..core.model import CHANCE, DECISION, DEF_EFFECTS, DEF_EXPR, DEF_NOISY, DEF_TABLE, UTILITY, ModelError
 from . import theme as T
 from .tables import CptView, MeasureDialog
@@ -280,8 +282,9 @@ class EffectsEditor(_Base):
         g.addWidget(_lab("Baseline risk", tip="The chance of the outcome when every factor is at its reference level."), r, 0)
         g.addWidget(_lab("all at ref.", "hint", "Every factor at its reference level"), r, 1, 1, 2)
         for j in range(k - 1):
-            e = NumberEdit(True, width=64)
-            e.set_value(base[j])
+            none = binary and n.basis == G.NOT_KNOWN        # what stands there is only a stand-in
+            e = NumberEdit(True, "?" if none else "", width=64)
+            e.set_value(None if none else base[j])
             e.committed.connect(lambda v, j=j: self._set_base(j, v))
             g.addWidget(e, r, 3 + j)
         if binary:
@@ -321,9 +324,11 @@ class EffectsEditor(_Base):
                 vs = np.atleast_1d(np.array(f.get("v", [1.0] * (k - 1)), dtype=float))
                 if len(vs) != k - 1:
                     vs = np.resize(vs, k - 1)
+                arc = net.arcs.get((pid, n.id))
+                none = f.get("v") is None and arc is not None and arc.basis == G.NOT_KNOWN
                 for j in range(k - 1):
-                    e = NumberEdit(False, width=64)
-                    e.set_value(float(vs[j]))
+                    e = NumberEdit(False, "?" if none else "", width=64)
+                    e.set_value(None if none else float(vs[j]))
                     e.committed.connect(lambda v, pid=pid, s=st.name, j=j: self._set_factor(pid, s, j, v))
                     g.addWidget(e, r, 3 + j)
                 if binary:
@@ -345,6 +350,9 @@ class EffectsEditor(_Base):
         if self.node.effects.get("scale", "odds") != new:
             self.node.effects["scale"] = new
             self.commit("Change ratio scale")
+            if self.node.effects.get("scale") != new:   # in a network made from a page of the Playground the papers decide
+                self.doc.message.emit(f"{self.node.name} keeps {'relative risks' if new == 'odds' else 'odds ratios'}: that is what fits the papers "
+                                      "its numbers come from.")
             QTimer.singleShot(0, self.build)
 
     def _set_base(self, j, v):
@@ -357,6 +365,8 @@ class EffectsEditor(_Base):
             return
         base[-1] = rest
         n.effects["baseline"] = base
+        if n.basis == G.NOT_KNOWN and v is not None:
+            n.basis = ""                        # also when it is the very number that stood in for it
         self.commit("Edit baseline risk")
 
     def _set_base_ci(self, lo, hi):
@@ -392,7 +402,10 @@ class EffectsEditor(_Base):
             beep()
             return
         f = self._factor(pid, st)
-        f["v"][j] = 1.0 if v is None else float(v)
+        was, f["v"][j] = f["v"][j], 1.0 if v is None else float(v)
+        where = ("arc", pid, self.nid)
+        if f["v"][j] != was and P.selected(self.doc.net, where):
+            P.drop(self.doc.net, where)         # it is not the paper's number any more
         self.commit("Edit ratio")
 
     def _set_factor_ci(self, pid, st, lo, hi):

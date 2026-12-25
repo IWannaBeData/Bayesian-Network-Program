@@ -777,9 +777,11 @@ class NodeItem(BoxItem):
                     tip += f" ± {plain(float(se[row]) * 100)} points (sampled)"
             base = self.ctx.doc.baseline(self.nid) if stand != "unknown" else None
             if stand == "assumes":
-                who = sorted(GP.rests_on(self.ctx.net, self.nid)["assumes"])
-                tip += "\n* Assumes " + ", ".join(GP.assumed_words(self.ctx.net, i) for i in who[:6]) + \
-                    (f" and {len(who) - 6} more" if len(who) > 6 else "") + ": how common that is is not known"
+                rests = GP.rests_on(self.ctx.net, self.nid)
+                if who := [GP.assumed_words(self.ctx.net, i) for i in sorted(rests[GP.ASSUMES])]:
+                    tip += f"\n* Assumes {GP.some(who, 6)}: how common that is is not known"
+                if out := [GP.arrow_name(self.ctx.net, k) for k in rests[GP.OPEN]]:
+                    tip += f"\n* Leaves out {GP.some(out, 6)}: no number yet"
             if stand == "guess":
                 tip += "\nA guess, or worked out from one"
             if base is not None:
@@ -1750,6 +1752,18 @@ class CanvasScene(QGraphicsScene):
         return it if isinstance(it, NodeItem) else None
 
     # ---- selection helpers
+    def select_all_of(self, items):
+        """Exactly these. It is told once: everything beside the canvas follows the selection, and after each of hundreds of boxes
+        that would take seconds."""
+        self.blockSignals(True)
+        try:
+            self.clearSelection()
+            for it in items:
+                it.setSelected(True)
+        finally:
+            self.blockSignals(False)
+        self.selectionChanged.emit()
+
     def selected(self):
         nodes, arcs, subs, notes = [], [], [], []
         try:

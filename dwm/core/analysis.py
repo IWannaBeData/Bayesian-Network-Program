@@ -38,8 +38,9 @@ def _infer(net: Network, evidence):
 def _known(net: Network, target: str, p, evidence):
     """Stop with a plain sentence when the answer of the target rests on a number nobody gave."""
     if np.isnan(p).any():
-        ids = G.rests_on(net, target, evidence)[G.UNKNOWN] or [target]
-        raise ModelError(G.waiting_words(net, net.nodes[target].name, ids))
+        rests = G.rests_on(net, target, evidence)
+        ids, arrows = rests[G.UNKNOWN], rests[G.OPEN]
+        raise ModelError(G.waiting_words(net, net.nodes[target].name, ids if ids or arrows else [target], arrows))
 
 
 # ------------------------------------------------------------------ structure
@@ -381,15 +382,15 @@ def sensitivity(net: Network, target: str, state=None, evidence=None, spread: fl
     exact = r_e._comp is not None and r_e.method == "exact"
     pe, pte = 1.0, f0            # work relative to P(e): D = 1, N = f0
     mult = (0.5 + spread) / (0.5 - spread)
-    relevant = {target} | set(ev)
-    relevant |= net.ancestors(relevant)
+    absent = G.assumed(net, ev)
+    relevant = _ancestors_and_self(_graph(net, {i for i, e in {**ev, **absent}.items() if e.get("kind") == "do"})[0], {target} | set(ev))
     rows = []
     numeric_jobs = []
     for nid in net.topological_order():
         n = net.nodes[nid]
         if n.kind != CHANCE or nid not in relevant:
             continue
-        if ev.get(nid, {}).get("kind") == "do":
+        if ev.get(nid, {}).get("kind") == "do" or nid in absent:
             continue
         if n.def_type == DEF_TABLE and exact and nid in r_e._comp.family_info:
             Fe, Fte = r_e.family(nid), r_te.family(nid)

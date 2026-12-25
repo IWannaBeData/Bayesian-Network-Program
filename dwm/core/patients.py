@@ -11,7 +11,8 @@ person is a question of their own. Here many people are worked out at once. The 
 * A box that is not known and only leads to one thing that is ("Stroke (if diabetes)" to "Stroke") is not drawn either: the few
   ways it can turn out are added up.
 
-As everywhere in the program, a risk factor whose own rate is not known counts as absent unless it is known about the person.
+As everywhere in the program, a risk factor whose own rate is not known counts as absent unless it is known about the person, and
+then it says nothing about what leads to it.
 
 People with the same things known (whatever the values) are worked out together."""
 from __future__ import annotations
@@ -24,7 +25,7 @@ import numpy as np
 
 from . import definitions as D
 from .accuracy import CLUSTER_ALLOWANCE, MIN_ASKED, positive, ranking, share, shown_state
-from .gaps import assumed
+from .gaps import assumed, bare
 from .medical import DEMOGRAPHICS
 from .model import CHANCE, ModelError, Network
 
@@ -40,13 +41,15 @@ class _Part:
     """One node while some of the others are held at a state: its parents that still matter, and its chances given them."""
     __slots__ = ("nid", "parents", "cards", "table", "node", "all_parents", "held")
 
-    def __init__(self, net, node, held):
+    def __init__(self, net, node, held, mute=False):
         self.nid, self.node = node.id, node
         self.all_parents = list(node.parents)
         self.held = {p: held[p] for p in node.parents if p in held}
         self.table = None
         self.parents = [p for p in node.parents if p not in self.held]
-        if D.cpt_size(net, node) <= TABLE:
+        if mute:
+            self.parents, self.table = [], np.full((1, node.n), 1.0 / node.n)
+        elif D.cpt_size(net, node) <= TABLE:
             a = np.asarray(D.full_cpt(net, node), dtype=float)
             a = a[tuple(self.held.get(p, slice(None)) for p in node.parents)]
             for k in range(len(self.parents) - 1, -1, -1):
@@ -93,13 +96,14 @@ class Crowd:
         self.net, self.nid, self.seed = net, nid, seed
         self.order = [i for i in net.topological_order() if net.nodes[i].kind == CHANCE]
         self.absent = {i: net.nodes[i].state_index(e["state"]) for i, e in assumed(net, {}).items() if i != nid}
+        self.mute = {i for i in self.order if i != nid and net.nodes[i].parents and bare(net, net.nodes[i])}
         self._parts = {}
 
     def part(self, i: str, held: dict) -> _Part:
         node = self.net.nodes[i]
         key = (i, tuple(held.get(p) for p in node.parents))
         if key not in self._parts:
-            self._parts[key] = _Part(self.net, node, held)
+            self._parts[key] = _Part(self.net, node, held, i in self.mute)
         return self._parts[key]
 
     # -------------------------------------------------------------- people

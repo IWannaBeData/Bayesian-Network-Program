@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QDialog
 from .. import APP_NAME, FULL_NAME, __version__
 from .. import io as IO
 from ..core import analysis as A
+from ..core import bring as BR
 from ..core import flow as F
 from ..core import gaps as G
 from ..core import layout as LY
@@ -48,7 +49,7 @@ from .outline import CommandPalette, LibraryPanel, MiniMap, OutlinePanel
 from .knowledge import GapsPanel
 from .panels import AskNextPanel, ConsolePanel, ImpactPanel, ScenariosPanel, SensitivityPanel, WatchPanel
 from .charts import pct, set_decimals, set_small_style
-from .widgets import HelpButton, natural_key, ask_text, bus, button, confirm, info, link, no_flag, row, run_dialog, tool
+from .widgets import HelpButton, natural_key, ask_text, bus, button, confirm, info, link, row, run_dialog, show_words, tool
 from ..core.model import Source
 
 WINDOWS: list = []
@@ -500,6 +501,7 @@ class MainWindow(QMainWindow):
             dock.visibilityChanged.connect(lambda _on: self._fold_signs())
         self._fold_signs()
         self._loaded()
+        self.scene.changes.results()    # the answers there are: the first finding is compared with them
         self._title()
         self._calc_changed()          # menu entries for a running calculation start in their true state
         if os.name == "nt":
@@ -584,13 +586,21 @@ class MainWindow(QMainWindow):
         elif shortcut:
             a.setToolTip(f"{text.replace('…', '')}  ({QKeySequence(shortcut).toString()})")
         a.setCheckable(checkable)
-        if slot is not None:
-            (a.toggled if checkable else a.triggered).connect(slot if checkable else no_flag(slot))
+        if slot is not None and checkable:
+            a.toggled.connect(slot)
+        elif slot is not None:
+            a.triggered.connect(lambda _checked=False: self._command(slot))
         if canvas_only:
             a.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             self.view.addAction(a)
         self._commands.append(((menu_path + ": " if menu_path else "") + text.replace("…", "").replace("&", ""), a))
         return a
+
+    def _command(self, slot):
+        """A name that is still being typed is kept before any command. That draws its box anew, and a command that selects
+        boxes must not have the old one in its hands."""
+        self._commit_rename()
+        slot()
 
     def commands(self):
         return self._commands
@@ -996,14 +1006,12 @@ class MainWindow(QMainWindow):
         box shrinks to its icon."""
         if not hasattr(self, "_roomy"):
             return
-        w = self.width()
-        roomy = w >= 1180
+        if self._roomy:                         # with the words and the letters there are now
+            self._wide = self.main_bar.sizeHint().width()
+        roomy = self.width() >= self._wide
         if roomy != self._roomy:
             self._roomy = roomy
-            style = Qt.ToolButtonStyle.ToolButtonTextBesideIcon if roomy else Qt.ToolButtonStyle.ToolButtonIconOnly
-            for b in self._worded:
-                b.setToolButtonStyle(style)
-            self._search_button.setToolButtonStyle(style)
+            show_words((*self._worded, self._search_button), roomy)
             self._search_button.setMinimumWidth(190 if roomy else 0)
 
     def _build_status(self):
@@ -1410,7 +1418,7 @@ class MainWindow(QMainWindow):
             self.say(f"Fill in the chances of {net.nodes[key[1]].name} on the right: one row for each state of {net.nodes[key[0]].name}.")
             return
         good = [s for s in RK.ranked(a.sources, net) if usable(s, ("arc",) + key) and K.kind_of(s.measure) in ("odds", "risk")
-                and not RK.is_retracted(s)]
+                and not RK.is_retracted(s) and not BR.no_fit(s)]
         marked = [s for s in good if s.used]
         only = (marked or good)[0] if len(marked) == 1 or len(good) == 1 else None
         if only is None and len(good) > 1:
@@ -1990,9 +1998,7 @@ class MainWindow(QMainWindow):
         self.doc.delete(nodes, arcs, subs, notes)
 
     def select_all(self):
-        for it in self.scene.items():
-            if isinstance(it, (BoxItem, NoteItem)):
-                it.setSelected(True)
+        self.scene.select_all_of([it for it in self.scene.items() if isinstance(it, (BoxItem, NoteItem))])
 
     def copy(self):
         nodes, *_ = self.scene.selected()
@@ -2041,11 +2047,7 @@ class MainWindow(QMainWindow):
         else:
             p = pos or self._view_center()
             ids = self.doc.paste(payload, p.x(), p.y(), self.scene.ctx.submodel)
-        self.scene.clearSelection()
-        for i in ids:
-            it = self.scene.node_item(i)
-            if it is not None:
-                it.setSelected(True)
+        self.scene.select_all_of([it for it in map(self.scene.node_item, ids) if it is not None])
 
     def duplicate(self):
         nodes, *_ = self.scene.selected()
@@ -2365,11 +2367,7 @@ class MainWindow(QMainWindow):
                 where = ""
             if self.scene.ctx.submodel != where:
                 self.enter_submodel(where)
-        self.scene.clearSelection()
-        for i in rep["added"]:
-            it = self.scene.node_item(i)
-            if it is not None:
-                it.setSelected(True)
+        self.scene.select_all_of([it for it in map(self.scene.node_item, rep["added"]) if it is not None])
         self.view.fit()
         self.say(f"Merged {os.path.basename(path)}: {plural(len(rep['added']), 'node')} added (selected now)"
                  + (f", {plural(len(rep['matched']), 'node')} matched by identifier" if rep["matched"] else "") + ".")

@@ -287,9 +287,9 @@ class PatientValues(QWidget):
 class StandingNote(QWidget):
     """Says that an answer is not known, a guess, or assumes something, what it waits for, and offers the way out."""
 
-    def __init__(self, doc, nid: str, go, enter):
+    def __init__(self, doc, nid: str, go, go_arc, enter):
         super().__init__()
-        self.doc, self.nid, self.go, self.enter = doc, nid, go, enter
+        self.doc, self.nid, self.go, self.go_arc, self.enter = doc, nid, go, go_arc, enter
         self.lay = QVBoxLayout(self)
         self.lay.setContentsMargins(0, 0, 0, 2)
         self.lay.setSpacing(4)
@@ -308,7 +308,7 @@ class StandingNote(QWidget):
             self._said = None
             show(self, False)
             return
-        rests = G.rests_on(net, self.nid) if self.kind != "known" else {G.UNKNOWN: [], G.GUESS: [], G.ASSUMES: []}
+        rests = G.rests_on(net, self.nid) if self.kind != "known" else {G.UNKNOWN: [], G.GUESS: [], G.ASSUMES: [], G.OPEN: []}
         said = (self.kind, own, n.basis_note, n.name, tuple((k, tuple(v)) for k, v in rests.items()),
                 net.struct_rev, net.param_rev, net.evid_rev)
         if said == self._said:
@@ -328,7 +328,7 @@ class StandingNote(QWidget):
                     self._links("It also waits for", others)
             else:
                 self.lay.addWidget(self._lead("Not known", f"{name} rests on numbers nobody has given yet."))
-                self._links("It waits for", others)
+                self._links("It waits for", others, rests[G.OPEN])
             if not doc.heavy() and len(rests[G.UNKNOWN]) <= 4:
                 b = G.bounds(net, self.nid)
                 if b and b[0][1] - b[0][0] < 0.98:
@@ -339,11 +339,15 @@ class StandingNote(QWidget):
             self.lay.addWidget(self._lead("Rests on a guess", n.basis_note if own else ""))
             self._links("The guess is in", [i for i in rests[G.GUESS] if i != self.nid])
         elif self.kind == G.ASSUMES:
-            names = [G.assumed_words(net, i) for i in rests[G.ASSUMES]]
-            self.lay.addWidget(self._lead("Assumes: " + ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else ""),
-                                          "Nobody gave a rate for " + ("it" if len(names) == 1 else "them") + ". Set "
-                                          + ("it" if len(names) == 1 else "them") + " to see the difference."))
-            self._links("Go to", rests[G.ASSUMES])
+            if rests[G.ASSUMES]:
+                it = "it" if len(rests[G.ASSUMES]) == 1 else "them"
+                self.lay.addWidget(self._lead("Assumes: " + G.some([G.assumed_words(net, i) for i in rests[G.ASSUMES]]),
+                                              f"Nobody gave a rate for {it}. Set {it} to see the difference."))
+                self._links("Go to", rests[G.ASSUMES])
+            if rests[G.OPEN]:
+                self.lay.addWidget(self._lead("Leaves out: " + G.some([G.arrow_name(net, k) for k in rests[G.OPEN]]),
+                                              f"Nobody gave a number for {'it' if len(rests[G.OPEN]) == 1 else 'them'} yet."))
+                self._links("Go to", [], rests[G.OPEN])
         elif own == G.GUESS:
             self.lay.addWidget(self._lead("Its number is a guess", n.basis_note))
         elif own == G.NOT_KNOWN:
@@ -371,16 +375,18 @@ class StandingNote(QWidget):
         lab.setStyleSheet(f"QLabel#standingNote {{ border-left: 3px solid {col}; padding: 2px 0 2px 8px; }}")
         return lab
 
-    def _links(self, text: str, ids):
-        if not ids:
+    def _links(self, text: str, ids, arrows=()):
+        if not ids and not arrows:
             return
         box = QWidget()
         fl = FlowLayout(box, 6)
         fl.addWidget(hint(text + ":"))
         for i in ids[:6]:
             fl.addWidget(link(_name(self.doc.net, i), lambda _=False, i=i: self.go(i), "Go to this node"))
-        if len(ids) > 6:
-            fl.addWidget(hint(f"and {len(ids) - 6} more"))
+        for k in arrows[:max(0, 6 - len(ids))]:
+            fl.addWidget(link(G.arrow_name(self.doc.net, k), lambda _=False, k=k: self.go_arc(k), "Go to this arrow"))
+        if len(ids) + len(arrows) > 6:
+            fl.addWidget(hint(f"and {len(ids) + len(arrows) - 6} more"))
         self.lay.addWidget(box)
 
 
@@ -430,7 +436,7 @@ class BasisRow(QWidget):
         if n is None:
             return
         show(self, n.kind == CHANCE)
-        self.assume_row.setVisible(n.basis == G.NOT_KNOWN and not n.parents and bool(self.doc.net.children(n.id)))
+        self.assume_row.setVisible(n.basis == G.NOT_KNOWN and (not n.parents or G.bare(self.doc.net, n)) and bool(self.doc.net.children(n.id)))
         self.assume.clear()
         said, n.reference = n.reference, ""
         i = G.absent_level(self.doc.net, n)
@@ -582,9 +588,9 @@ class GapsPanel(Panel):
         self.kind = QComboBox()
         self.kind.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.kind.activated.connect(lambda _i: self._show())
-        self.absent = QCheckBox("Risk factors without a rate count as absent until set")
-        self.absent.setToolTip("On: “the chance of depression” means without the risk factors nobody has a rate for,\n"
-                               "and the answer says what it assumes. Off: such an answer stays not known.")
+        self.absent = QCheckBox("Leave out what has no number")
+        self.absent.setToolTip("On: a node nobody has a rate for counts as absent until you set it, an arrow without a number changes nothing,\n"
+                               "and the answers say so (*). Off: such an answer stays not known.")
         self.absent.clicked.connect(self._assume)
         lay.addWidget(row(QLabel("Show"), self.kind, None, self.absent, HelpButton("notknown")))
         self.head = reading("")

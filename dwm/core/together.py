@@ -114,15 +114,13 @@ class Drawn:
         self.states = None          # person, node
 
     def _draw(self, progress):
-        net = self.net.copy()
-        for i, e in self.absent.items():                # a risk factor whose rate nobody knows counts as absent, as everywhere
-            net.set_table(i, [1.0 if s.name == e["state"] else 0.0 for s in net.nodes[i].states])
-        engine, rng, out = Engine(net), np.random.default_rng(self.seed), []
+        engine, rng, out = Engine(self.net.copy()), np.random.default_rng(self.seed), []
+        absent = {i: e["state"] for i, e in self.absent.items()}        # a risk factor whose rate nobody knows, as everywhere
         for k in range(0, self.draws, CHUNK):
             if progress is not None and progress(k, self.draws) is False:
                 raise InterruptedError
             m = min(CHUNK, self.draws - k)
-            S = engine.sample_cases(m, rng)
+            S = engine.sample_cases(m, rng, fixed=absent)
             out.append(np.stack([S[i] for i in self.ids], axis=1).astype(np.int8) if self.ids else np.zeros((m, 0), dtype=np.int8))
         self.states = np.concatenate(out)
 

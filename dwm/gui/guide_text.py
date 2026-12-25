@@ -78,10 +78,13 @@ TOPICS = [
      "Where there is none, a red ! says so. A network you started from is never changed: the result opens in a window of its own. "
      "Unlock the page and it is without numbers again; they come back with the lock or, when the logic is another one by then, when "
      "you bring them in again.</p>"
+     "<p><b>How common</b> something is in everybody stays what you or its paper said, whatever leads to it. Another cause, or another number "
+     "for one, only moves its chance without any cause.</p>"
      + ex("Type <i>Heavy traffic, Storm &gt; Late delivery &gt; Customer complaint</i>: 4 nodes and 3 arrows. A storm slows the traffic too, so click "
           "<b>Known confounder</b>, the arrow from Heavy traffic to Late delivery, and <i>Storm</i>. The triangle adds a fourth arrow, from Storm to "
           "Heavy traffic. Lock the page and bring in the numbers from a file with papers on three of the four: those three carry "
-          "the number of their paper, and the fourth shows a red !.")
+          "the number of their paper, and the fourth shows a red !. On numbers: 10% of deliveries are late, a storm comes on one day in five and "
+          "doubles that chance. If nothing else led to it, the chance without a storm would be 8.33%, because 0.8 × 8.33% + 0.2 × 16.67% = 10%.")
      + here("The <b>Playground</b> button above the canvas, or Ctrl+P. <b>‹ Network</b> takes you back. The page is saved with the network. "
             "To paste a list, copy names from anywhere, or two columns from a spreadsheet (from, to), and press Ctrl+V on the page.")),
 
@@ -424,8 +427,11 @@ TOPICS = [
      "or not known. Every answer that rests on a guess says so, with the node the guess is in.</p>"
      "<p><b>Assumes.</b> When nobody knows how common a cause is, the chance of its effect without that cause can still be known. "
      "Until you set the cause, it counts as absent, and the answer says <i>Assumes: no …</i>. The cause itself stays not known. Pick another state "
-     "under <i>Until it is set, assume</i>, or switch the rule off in the Gaps list.</p>"
-     "<p><b>Gaps</b> (Analyze menu) lists everything that is missing or a guess. The lines at the top unlock the most answers.</p>"
+     "under <i>Until it is set, assume</i>.</p>"
+     "<p><b>Leaves out.</b> An arrow without a number changes nothing until it has one, and the answer names it. When what you entered could "
+     "reach an answer along that arrow only, the answer waits for the number.</p>"
+     "<p><b>Gaps</b> (Analyze menu) lists everything that is missing or a guess. The lines at the top unlock the most answers. Clear "
+     "<b>Leave out what has no number</b> there, and an answer that needs a missing number shows as not known instead.</p>"
      + ex("Made-up numbers. <i>Late delivery</i> is 5% without heavy traffic and the odds are 3 times higher with it, but nobody knows how "
           "often traffic is heavy. <i>Heavy traffic</i> shows <i>not known</i>; <i>Late delivery</i> shows 5% and <i>Assumes: no Heavy traffic</i>. "
           "Set <i>Heavy traffic = yes</i> and it shows 13.6%: odds of 5% are 0.0526, times 3 is 0.158, and 0.158 / 1.158 = 13.6%. No rate of heavy traffic was needed for either.")
@@ -1130,6 +1136,9 @@ TOPICS = [
      "a yes/no node and each row an arrow. Add the columns Citation, Measure, Value, 95% low and 95% high and each row is also a "
      "study on its arrow; repeat a pair on several rows to give one arrow several studies. Columns are found by their "
      "header, in any order, and a column the program does not know (say <i>Reviewer</i>) becomes a field of your own.</p>"
+     "<p><b>For the <a href=\"guide:playground\">Playground</a>.</b> Two more columns help to pick connections there. <i>Kind of link</i> on Connections (Direct, "
+     "Unclear, Test or score) sorts them. <i>Does not fit the arrow</i> on Sources holds a few words where a study compares something else, "
+     "say <i>per 5 km more</i> on an arrow from “Long distance”: the study stays in the list, and its number is never used.</p>"
      + ex("<b>File → Export → Excel workbook</b> writes a made-up network about parcels as a workbook: 10 rows on Nodes, 10 on "
           "Connections, 8 studies on Sources, and a folder with its one picture. Change the odds ratio for heavy traffic on the "
           "<i>Model numbers</i> sheet from 3.2 to 4, save, and drop the workbook on the window: the network opens with late "

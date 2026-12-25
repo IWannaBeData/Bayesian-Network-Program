@@ -452,6 +452,7 @@ class Node(Info):
         self.unit = ""              # of its numbers, for example "g/dL"
         self.reference = ""         # the state that counts as the case while nobody knows and nobody has set it
         self.given_even: list = []  # in a table that is only partly known: the rows that are truly even, as parent states
+        self.stays: list = []       # in a network made from a page: [how common it is in everybody, its number without any cause that gave that]
         self.studied_range = ""     # the numbers the study covered, for example "7.2 to 16.8"
         self.graph_data: dict = {}  # data points drawn beside this node's curve, by parent (see fitdata.py); never in the math
         self.target = False
@@ -574,7 +575,7 @@ class Node(Info):
             d["expression"] = self.expression
         if self.param_sources:
             d["param_sources"] = dict(self.param_sources)
-        for k in ("ordered", "icd10", "unit", "studied_range", "given_even", "graph_data", "reference", "target", "submodel", "time", "later_of", "w", "color", "display", "watch"):
+        for k in ("ordered", "icd10", "unit", "studied_range", "given_even", "stays", "graph_data", "reference", "target", "submodel", "time", "later_of", "w", "color", "display", "watch"):
             v = getattr(self, k)
             if v:
                 d[k] = v
@@ -595,7 +596,7 @@ class Node(Info):
             tidy(n.effects)
         n.expression = d.get("expression", "")
         n.param_sources = dict(d.get("param_sources", {}))
-        for k in ("ordered", "icd10", "unit", "studied_range", "given_even", "graph_data", "reference", "target", "submodel", "time", "later_of", "w", "color", "display", "watch"):
+        for k in ("ordered", "icd10", "unit", "studied_range", "given_even", "stays", "graph_data", "reference", "target", "submodel", "time", "later_of", "w", "color", "display", "watch"):
             if k in d:
                 setattr(n, k, copy.deepcopy(d[k]) if k == "graph_data" else d[k])
         n.x = float(d.get("x", 0))

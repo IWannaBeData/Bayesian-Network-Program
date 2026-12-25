@@ -480,11 +480,11 @@ def test_an_arrow_is_dragged_from_the_dot(hand):
     assert h.arrows()[("Smoking", "Type 2 diabetes")] is False
     # let go beside everything: a new node at that place
     where = h.empty(0.6, 0.9)
+    x, y = h.f.world(where)
     h.drag(h.dot("Obesity"), where)
     h.write("High blood pressure")
     i = h.i("High blood pressure")
     assert h.arrows()[("Obesity", "High blood pressure")] is True and h.picked() == ["High blood pressure"]
-    x, y = h.f.world(where)
     assert abs(h.page.y[i] + BOX_H / 2 - y) < BOX_H and abs(h.page.x[i] - x) < BOX_W
     # let go on itself, taken back with Esc, or nothing typed: nothing happens
     was = logic_of(h.page)
@@ -594,7 +594,7 @@ def test_everything_stays_in_view_in_a_window_of_another_size(hand):
     h.add(", ".join(f"Cause {k}" for k in range(1, 40)) + " > The outcome")
     h.v.a_tidy.trigger()
     h.wait()
-    for size in ((900, 600), (1500, 950), (1100, 640)):
+    for size in ((900, 600), (1010, 700), (800, 560)):       # no larger than any screen
         z = h.f.z
         h.w.resize(*size)
         h.wait()
@@ -607,6 +607,30 @@ def test_everything_stays_in_view_in_a_window_of_another_size(hand):
     h.w.resize(1300, 800)
     h.wait()
     assert (h.f.z, h.f.ox, h.f.oy) == view
+
+
+def test_the_page_moves_no_more_than_needed(hand):
+    """A box that is partly out of sight, or that the card would cover, comes into the free part of the window. The rest of the
+    page goes with it only that far. One that is far away comes to the middle."""
+    h = hand(size=(1000, 680))
+    h.add("Obesity, Smoking > Type 2 diabetes")
+    f, wide = h.f, h.f.width() - h.f.beside
+    here = lambda name: (h.at(name).x() - BOX_W / 2 * f.z, h.at(name).y() - BOX_H / 2 * f.z)        # noqa: E731
+    f.z, f.ox, f.oy = 1.0, 0.0, 0.0
+    place = lambda name, x, y: h.page.move([h.i(name)], x - h.page.x[h.i(name)], y - h.page.y[h.i(name)])     # noqa: E731
+    for x, y, to_x, to_y in ((wide - 40, 200, wide - BOX_W - 8, 200), (300, f.height() - 10, 300, f.height() - BOX_H - 8),
+                             (-20, 300, 8, 300), (200, 150, 200, 150), (wide + 60, -5, wide - BOX_W - 8, 8)):
+        place("Smoking", x, y)
+        f.changed()
+        f.z, f.ox, f.oy = 1.0, 0.0, 0.0
+        h.v._go_to(h.i("Smoking"))
+        h.wait()
+        assert here("Smoking") == pytest.approx((to_x, to_y), abs=0.5) and h.picked() == ["Smoking"], (x, y)
+    place("Smoking", 5000, 3000)
+    f.changed()
+    h.v._go_to(h.i("Smoking"))
+    h.wait()
+    assert here("Smoking") == pytest.approx((wide / 2 - BOX_W / 2, f.height() / 2 - BOX_H / 2), abs=0.5)
 
 
 def test_names_can_be_read_in_small_boxes(hand, monkeypatch):
@@ -1526,6 +1550,36 @@ def test_the_real_numbers_come_in(hand, tmp_path):
     assert not h.net.evidence and h.v._value(h.i("Type 2 diabetes"))[0] == before
 
 
+def test_the_card_says_what_a_chance_leaves_out(hand, tmp_path):
+    """A confounder between two predictors, without a number on the arrow between them: the outcome keeps its chance, and says so."""
+    h = first_layer(hand, tmp_path)
+    h.menu("Add a known confounder", h.on("Smoking", "Type 2 diabetes"))
+    h.click("Obesity")
+    assert h.trios() and ("Obesity", "Smoking") in h.arrows()
+    bring(h)
+    c, t2d = h.card, h.i("Type 2 diabetes")
+    assert h.v._value(t2d)[0] == "11.0%"
+    h.click("Type 2 diabetes")
+    said = c.chance.text()
+    assert "Assumes no Loud neighbors: nobody said how common that is." in said and "Leaves out" in said and "Obesity → Smoking" in said
+    assert "Loud neighbors → Type 2 diabetes" not in said       # (nobody has loud neighbors here, so its number makes no difference)
+    # a finding that would come along that arrow only: the answer waits, and says for what
+    h.click("Obesity")
+    h.row(c.states, h.rows(c.states)[0])
+    assert h.v._value(h.i("Smoking"))[0] == "!" and h.v._value(t2d)[0] not in ("!", "11.0%")
+    h.click("Smoking")
+    assert c.chance.text() == "It waits for a number: Obesity → Smoking."
+    # and with the number it is there
+    a = arrow(h.net, "Obesity", "Smoking")
+    from dwm.core import linknumbers as K
+    K.set_ratio(h.net, a.parent, a.child, {h.net.nodes[a.parent].states[0].name: (2.0, None, None)}, "odds")
+    h.w.doc.commit("Type a ratio", "params")
+    h.answers()
+    assert h.v._value(h.i("Smoking"))[0].endswith("%")
+    h.click("Type 2 diabetes")
+    assert "Leaves out" not in c.chance.text()
+
+
 def test_another_paper_can_give_the_number(hand, tmp_path):
     h = first_layer(hand, tmp_path)
     bring(h)
@@ -1559,6 +1613,34 @@ def test_another_paper_can_give_the_number(hand, tmp_path):
     h.v.b_bring.click()
     h.answers()
     assert h.v._mark(h.ln("Obesity", "Type 2 diabetes")) == "OR 3.0" and h.v.numbers
+
+
+def test_a_paper_that_does_not_fit_stays_in_the_list_and_gives_no_number(hand, tmp_path):
+    from dwm.gui import playpapers as PP
+    more = paper("O0", "OR", 9.0, 8.0, 10.0, impact_factor="99", custom={BR.NO_FIT: "per 10 kg more"}, n="2,310 adults", adjustment="nothing",
+                 study_type="Follow-up study", population="<b>Adults</b> in one town", comparator="10 kg less", quote="Nine times  as often\n(8 to 10).")
+    rows = [(a, b, [more, *(paper(s.citation, s.measure, s.value, s.ci_low, s.ci_high) for s in studies)] if a == "Obesity" else studies, kind)
+            for a, b, studies, kind in LIST]
+    h = hand()
+    h.v.load_papers(list_file(tmp_path, rows))
+    h.add("Obesity > Type 2 diabetes")
+    bring(h)
+    ln = h.ln("Obesity", "Type 2 diabetes")
+    h.click(h.on("Obesity", "Type 2 diabetes"))
+    st = h.papers.studies
+    k = next(k for k, s in enumerate(st.papers) if s.value == "9.0")
+    assert len(st.papers) == 3 and k == 0 and h.v._mark(ln) == "OR 3.0"             # first in the ranking, and yet not taken
+    under = QPointF(200, k * st.TALL + 30)
+    QApplication.sendEvent(st, QMouseEvent(QEvent.Type.MouseMove, under, QPointF(st.mapToGlobal(under)), NB, NB, NM))
+    tip = st.toolTip()
+    assert "&lt;b&gt;Adults&lt;/b&gt; in one town<br>Compared with: 10 kg less<br>" in tip and "“Nine times as often (8 to 10).”" in tip
+    assert PP.facts(st.papers[k]) == "Follow-up study · 2,310 adults · adjusted for: nothing"
+    assert PP.facts(paper("X", n="21,306", adjustment="age,\n sex")) == "N = 21,306 · adjusted for: age, sex" and PP.facts(paper("X")) == ""
+    opened = []
+    h.papers.open_paper = opened.append
+    h.click(QPointF(15, k * st.TALL + 15), on=st)           # where the mark of another paper is: here it opens the paper
+    h.answers()
+    assert opened == [st.papers[k]] and h.v._mark(ln) == "OR 3.0" and h.papers.used_paper().value == "3.0"
 
 
 def test_unlock_change_and_bring_in_again(hand, tmp_path):
@@ -2085,6 +2167,46 @@ def test_the_page_in_a_dark_window_and_in_a_narrow_one(hand, tmp_path):
         h.w.set_look("look_theme", T.DEFAULT_THEME)
     h.wait()
     assert corner() > 200
+
+
+def test_nothing_on_the_bar_slides_out_of_sight(hand, tmp_path):
+    """What does not fit on a tool bar is hidden behind its end, and at that end stand Lock, the real numbers and the menu. In a
+    window of any width, and with larger letters, the words of the other commands go first, and then the field gives way."""
+    h = first_layer(hand, tmp_path)
+    tb, v = h.v.bar, h.v
+
+    def fits(shut):
+        there = [tb.widgetForAction(a) for a in tb.actions() if a.isVisible() and not a.isSeparator()]
+        assert (v.b_bring in there) is shut and v.b_more in there and tb.widgetForAction(v.a_lock) in there
+        return all(b.isVisible() and tb.rect().contains(b.geometry()) for b in there)
+    words = {}
+    for shut in (False, True):
+        for wide in (*range(1920, 760, -40), 750, 1500, 1920):
+            h.w.resize(wide, 700)
+            h.wait()
+            assert h.w.width() == wide and fits(shut), (wide, shut)
+            words.setdefault(wide, set()).add(v._roomy)
+            assert v.name.width() >= (240 if v._roomy else 90)
+        v.a_lock.trigger()
+        h.wait()
+    assert words[1920] == {True} and words[1000] == {False} and all(len(one) == 1 for one in words.values())     # locking changes no other word
+    least = min(wide for wide, one in words.items() if True in one)
+    old = tb.font()
+    try:
+        big = tb.font()
+        big.setPointSizeF(big.pointSizeF() * 1.4)
+        for b in tb.findChildren(QAbstractButton):
+            b.setFont(big)
+        v.setFont(big)                                      # the window is told that its letters are other ones
+        v.a_lock.trigger()
+        h.w.resize(least, 700)
+        h.wait()
+        assert fits(True) and not v._roomy
+        h.w.resize(2600, 700)
+        h.wait()
+        assert fits(True) and v._roomy
+    finally:
+        v.setFont(old)
 
 
 def test_a_picture_and_the_guide(hand, tmp_path, monkeypatch):

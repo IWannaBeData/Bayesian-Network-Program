@@ -750,11 +750,15 @@ class Engine:
         return got[0]
 
     # ---- main entry
+    def starts(self, targets, ev) -> set[str]:
+        """The nodes an answer about `targets` starts from: the targets and the nodes with findings. What only counts as absent says
+        nothing by itself; it can only make a difference where it lies above one of these."""
+        return {i for i in (*targets, *(i for i, e in ev.items() if not e.get("assumed"))) if i in self.net.nodes}
+
     def relevant(self, targets, ev=None) -> set[str]:
         """The nodes an answer about `targets` can depend on: the targets, the nodes with findings,
         and everything above either. Nothing else can change the answer."""
-        ev = self.net.evidence if ev is None else ev
-        keep = {i for i in set(targets) | set(ev) if i in self.net.nodes}
+        keep = self.starts(targets, self.net.evidence if ev is None else ev)
         return keep | self.net.ancestors(keep)
 
     def with_values(self, ev: dict, node_overrides=None):
@@ -851,7 +855,7 @@ class Engine:
         net = self.net
         res = Result()
         if scope == "exact":
-            comp = self.compiled_for({i for i in set(targets) | set(ev) if i in net.nodes})
+            comp = self.compiled_for(self.starts(targets, ev))
             if comp is None:
                 raise ModelError(TOO_LARGE)
             try:
@@ -871,7 +875,7 @@ class Engine:
             if only:
                 ids = self.relevant(tg, ev)
                 if len(ids) < len(net.nodes):
-                    sub = self.compiled_for(tg | {i for i in ev if i in net.nodes})
+                    sub = self.compiled_for(self.starts(tg, ev))
                     res.scope = "targets"
                     if sub is not None and self._exact(sub, ev, node_overrides, res):
                         res.method = "exact"
@@ -888,7 +892,7 @@ class Engine:
             else:
                 sub = None
                 if tg:
-                    sub = self.compiled_for(tg | {i for i in ev if i in net.nodes})
+                    sub = self.compiled_for(self.starts(tg, ev))
                 self._sample(ev, node_overrides, res, samples or self.sample_count,
                              tolerance=tolerance, targets=tg or None)
                 res.method = "sampling"
@@ -944,10 +948,10 @@ class Engine:
 
     def _stood_in(self, comp: Compiled, ev) -> float:
         """A risk factor that only counts as absent is no finding: the even stand-in for its unknown chance must not make the
-        findings look rarer. -> the logarithm of what those stand-ins put into the calculation"""
+        findings look rarer. -> the logarithm of what those stand-ins put into the calculation (one that is held from outside puts in nothing)"""
         out = 0.0
         for i, e in ev.items():
-            if e.get("assumed") and i in comp.var_of:
+            if e.get("assumed") and e.get("kind") != "do" and i in comp.var_of:
                 n = self.net.nodes[i]
                 p = float(D.full_cpt(self.net, n)[n.state_index(e["state"])])
                 out += math.log(p) if p > 0 else 0.0
@@ -975,16 +979,17 @@ class Engine:
         run.run(m, tolerance=tolerance, targets=targets, max_samples=cap, seconds=secs)
         run.fill(res)
 
-    def sample_cases(self, m: int, rng=None, ids: set | None = None, fixed: dict | None = None) -> dict[str, np.ndarray]:
-        """Forward-sample complete cases (no evidence). `ids`: only these nodes, which must include everything above them;
-        `fixed`: {node without parents: its state}. `rng` can be a function that gives every node a generator of its own."""
+    def sample_cases(self, m: int, rng=None, ids: set | None = None, fixed: dict | None = None, have: dict | None = None) -> dict[str, np.ndarray]:
+        """Forward-sample complete cases (no evidence). `ids`: only these nodes, which must include everything above them that is not in
+        `have`, the nodes that were drawn before; `fixed`: {node: its state}, whatever leads to it. `rng` can be a function that gives every
+        node a generator of its own."""
         net = self.net
         rng = rng or self.rng
         own = rng if callable(rng) else None
-        S = {}
+        S = dict(have or {})
         for nid in net.topological_order():
             n = net.nodes[nid]
-            if n.kind == UTILITY or ids is not None and nid not in ids:
+            if n.kind == UTILITY or ids is not None and nid not in ids or nid in S:
                 continue
             if fixed and nid in fixed:
                 S[nid] = np.full(m, n.state_index(fixed[nid]), dtype=np.int64)

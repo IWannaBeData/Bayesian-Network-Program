@@ -351,7 +351,7 @@ def test_how_common_an_outcome_is_can_be_typed_after_its_causes():
     """How common it is in everybody is known, the chance of those without any cause follows."""
     net, y, ids = many(138, links=40, share=0.001)
     exact = net.engine().infer({})["y"][0]
-    assert OP.in_everybody(net, "y")() == pytest.approx(exact, rel=1e-9)
+    assert OP.Everybody(net).share("y")() == pytest.approx(exact, rel=1e-9)
     t = time.perf_counter()
     OP.set_share(net, "y", 0.115)
     assert time.perf_counter() - t < 5 and net.engine().infer({})["y"][0] == pytest.approx(0.115, abs=1e-6)

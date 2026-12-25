@@ -29,9 +29,9 @@ from .field import NAMES, Field
 from .isolate import _number, outcome_state
 from .playcard import CARD, Choices, Details, NameField, plural, swatch
 from .playpapers import PaperList, stamp
-from .widgets import ask_text, button, confirm, info, no_flag, run_dialog
+from .widgets import ask_text, button, confirm, info, no_flag, run_dialog, show_words
 
-ROOMY = 1290                # a window narrower than this shows the commands of the bar without their words
+WIDE, SLIM, LEAST = 240, 170, 60        # the field for names: beside commands with their words, beside their signs alone, in a very narrow window
 FILES = "Networks and workbooks (*.dwm *.xlsx *.xlsm *.csv);;All files (*)"
 ADD = "Add or find:  A, B > C"
 
@@ -160,7 +160,8 @@ class PlayView(QWidget):
         self.name = NameField(self, ADD, self._typed, self._go_to,
                               "A name adds a node. Commas add several, and > draws arrows:  Heavy traffic, Storm > Late delivery\n"
                               "A name that is on the page already takes you to it.  (Ctrl+F)")
-        self.name.setMinimumWidth(170)
+        self.name.setMinimumWidth(LEAST)
+        self.name.wish = 460
         self.name.setMaximumWidth(460)
         self.name.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         gap = QWidget()
@@ -191,7 +192,7 @@ class PlayView(QWidget):
         self.menu.aboutToShow.connect(self._fill_menu)
         self.b_more.setMenu(self.menu)
         tb.addWidget(self.b_more)
-        self._roomy = None
+        self._roomy = self._needs = None
         return tb
 
     def _fill_menu(self):
@@ -211,17 +212,43 @@ class PlayView(QWidget):
         m.addSeparator()
         m.addAction(self.a_guide)
 
+    def _bar_needs(self) -> tuple[int, int]:
+        """How wide the bar is beside the field for names: with the words of its commands, and with their signs alone. Counted
+        as it is on a locked page, where it is fullest, so locking changes nothing else on it."""
+        tb, name, lock = self.bar, self.name, self.bar.widgetForAction(self.a_lock)
+        tb.ensurePolished()
+        more = 0 if self._bring_shown.isVisible() else self.b_bring.sizeHint().width() + tb.layout().spacing()
+        letters = lock.fontMetrics().horizontalAdvance
+        needs = []
+        for words in (True, False):
+            show_words(self._worded, words)
+            field = max(min(max(name.sizeHint().width(), name.minimumSizeHint().width()), name.maximumWidth()), name.minimumWidth())
+            needs.append(tb.sizeHint().width() - field + more + (letters("Unlock") - letters(lock.text()) if words else 0))
+        self._roomy = False
+        return tuple(needs)
+
     def _fit_bar(self):
-        roomy = self.width() >= ROOMY
-        if roomy != self._roomy:
-            self._roomy = roomy
-            style = Qt.ToolButtonStyle.ToolButtonTextBesideIcon if roomy else Qt.ToolButtonStyle.ToolButtonIconOnly
-            for b in self._worded:
-                b.setToolButtonStyle(style)
-            self.name.setMinimumWidth(330 if roomy else 170)
+        """What does not fit on a tool bar goes out of sight behind its end, and there stand Lock and the real numbers. So the
+        commands show their words only where there is room for all of it, and after that the field for names gives way."""
+        if self._needs is None:
+            self._needs = self._bar_needs()
+        words, signs = (self.width() - need for need in self._needs)
+        if self._roomy != (words >= WIDE):
+            self._roomy = words >= WIDE
+            show_words(self._worded, self._roomy)
+        self.name.setMinimumWidth(WIDE if self._roomy else max(LEAST, min(SLIM, signs)))
 
     def resizeEvent(self, ev):
         super().resizeEvent(ev)
+        self._fit_bar()
+
+    def changeEvent(self, ev):
+        super().changeEvent(ev)
+        if ev.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            QTimer.singleShot(0, self._measure_again)
+
+    def _measure_again(self):
+        self._needs = None
         self._fit_bar()
 
     def eventFilter(self, obj, ev):
@@ -974,22 +1001,29 @@ class PlayView(QWidget):
         self.doc.clear_all_evidence()
 
     def chance_line(self, i: int) -> tuple[str, bool]:
-        """(why a node shows no chance, can it be given one)"""
+        """(why a node shows no chance, or what the chance it shows leaves out; can it be given one)"""
         nid = self.nid(i) if self.numbers else None
-        if nid is None or self.doc.standing(nid) != G.UNKNOWN:
+        stand = self.doc.standing(nid) if nid is not None else ""
+        if stand not in (G.UNKNOWN, G.ASSUMES):
             return "", False
         net = self.doc.net
         n = net.nodes[nid]
-        if n.basis == G.NOT_KNOWN:
+        if stand == G.UNKNOWN and n.basis == G.NOT_KNOWN:
             return ("There is no number for how common it is yet." if n.n == 2 else "It has no numbers yet."), True
+        rests = G.rests_on(net, nid)
+        arrows = [G.arrow_name(net, k) for k in rests[G.OPEN]]
+        if stand == G.ASSUMES:
+            absent = [G.assumed_words(net, j) for j in rests[G.ASSUMES]]
+            return "\n".join(([f"Assumes {G.some(absent, 2)}: nobody said how common {'that is' if len(absent) == 1 else 'they are'}."] if absent else [])
+                             + ([f"Leaves out {G.some(arrows, 2)}: no number yet."] if arrows else [])), False
         waits = []
-        for j in G.rests_on(net, nid).get(G.UNKNOWN, []):
+        for j in rests[G.UNKNOWN]:
             if net.nodes[j].basis == G.NOT_KNOWN:
                 waits.append(f"how common {net.nodes[j].name} is")
             else:
-                waits += [f"{net.nodes[p].name} → {net.nodes[j].name}" for p in net.nodes[j].parents if net.arcs[(p, j)].basis == G.NOT_KNOWN]
-        return (f"It waits for a number: {', '.join(waits[:3])}{f' and {len(waits) - 3} more' if len(waits) > 3 else ''}." if waits
-                else "It waits for a number that is missing."), False
+                waits += [G.arrow_name(net, (p, j)) for p in net.nodes[j].parents if net.arcs[(p, j)].basis == G.NOT_KNOWN]
+        waits += [t for t in arrows if t not in waits]
+        return f"It waits for a number: {G.some(waits)}." if waits else "It waits for a number that is missing.", False
 
     def paper_line(self, ln: int) -> tuple[str, str, bool]:
         """(what an arrow has behind it, what a click on that does, does it have to be given a number)"""
@@ -1087,7 +1121,9 @@ class PlayView(QWidget):
                     a, b = page.names[i], page.names[j]
                     rows.append((f"{a} → {b}", page.type_of(i), "", ("link", ln), True, False, why.get((norm(a), norm(b)), "no number yet")))
         nodes = sum(1 for i in page.live().tolist() if (nid := self.nid(i)) is not None and net.nodes[nid].basis == G.NOT_KNOWN)
-        more = ([f"{plural(nodes, 'node')} {'has' if nodes == 1 else 'have'} no number of {'its' if nodes == 1 else 'their'} own yet."] if nodes else []) \
+        absent = " It counts as absent until you set it." if nodes == 1 else " They count as absent until you set them."
+        more = ([f"{plural(nodes, 'node')} {'has' if nodes == 1 else 'have'} no number of {'its' if nodes == 1 else 'their'} own yet."
+                 + (absent if G.assumed(net, {}) else "")] if nodes else []) \
             + list(told.get("said", []))
         return ("The real numbers are in", BR.how_many(sure - len(rows), sure), rows, "\n".join(more[:5]), bool(net.evidence),
                 bool(rows or nodes) and bool(page.extra.get("papers")))

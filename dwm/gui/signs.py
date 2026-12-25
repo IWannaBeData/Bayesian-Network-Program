@@ -249,7 +249,7 @@ class Legend(QWidget):
         if guess:
             rows.append(("guess", "Guess"))
         if assumes:
-            rows.append(("assumes", "If unknown causes are absent"))
+            rows.append(("assumes", "Without what has no number"))
         if clash:
             rows.append(("clash", "Studies disagree"))
         if maybe:
