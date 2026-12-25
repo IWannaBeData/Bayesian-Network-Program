@@ -20,6 +20,7 @@ from .widgets import ask_text, link, row, tool
 
 LINE = 24                   # a row in a list
 CARD = 292                  # how wide the card is
+FEW = 6                     # so many arrows without a number are named at once, more when one asks for them
 
 
 def color_of(kind: str) -> QColor:
@@ -35,6 +36,21 @@ def swatch(kind: str) -> QPixmap:
 
 def plural(k: int, word: str) -> str:
     return f"{k:,} {word}{'' if k == 1 else 's'}"
+
+
+def folded(text: str, fm: QFontMetrics, wide: int) -> str:
+    """The same words in lines that are no wider than this: a button does not break its own."""
+    out = []
+    for line in text.split("\n"):
+        now = ""
+        for word in line.split():
+            longer = f"{now} {word}".strip()
+            if now and fm.horizontalAdvance(longer) > wide:
+                out.append(now)
+                longer = word
+            now = longer
+        out.append(now)
+    return "\n".join(out)
 
 
 # ------------------------------------------------------------------ typing a name
@@ -389,6 +405,7 @@ class Details(QFrame):
         self.setFixedWidth(CARD)
         self._filling = False
         self.what = None
+        self.listed = False                                 # every arrow without a number is named
         self.pages = {}
         lay = QVBoxLayout(self)
         lay.setContentsMargins(12, 10, 12, 12)
@@ -573,6 +590,7 @@ class Details(QFrame):
         w.lay.addWidget(self.told)
         self.told_line = QLabel()
         self.told_line.setWordWrap(True)
+        self.told_line.linkActivated.connect(lambda _t: self._all_missing())
         w.lay.addWidget(self.told_line)
         self.missing = NameList(12)
         self.missing.picked.connect(self._open_row)
@@ -635,13 +653,13 @@ class Details(QFrame):
 
     def _side(self, high: int) -> int:
         """How far from the left the card stands: on the right side of the page, or on the left one when it would hide there
-        what is selected. It stays where it is while somebody types in it."""
+        what is selected, or the answer when nothing is. It stays where it is while somebody types in it."""
         f, wide = self.view.field, self.view.stage.width()
         right, left = wide - CARD - 12, 12
         focus = self.window().focusWidget()
         if self.isVisible() and focus is not None and self.isAncestorOf(focus):
             return left if self.x() - self.view.stage.x() < wide / 2 - CARD / 2 else right
-        places = f.places()
+        places = f.places() if self.what != "told" else f.ends()
 
         def hides(x):
             card = QRectF(x - 6, 6, CARD + 12, high + 12)
@@ -729,7 +747,7 @@ class Details(QFrame):
         (self.link_switch.known if page.sure[ln] else self.link_switch.maybe).setChecked(True)
         self.link_switch.setVisible(free)
         text, tip, give = self.view.paper_line(ln)
-        self.paper.setText(text)
+        self.paper.setText(folded(text, self.paper.fontMetrics(), CARD - 30))
         self.paper.setToolTip(tip)
         self.paper.setVisible(bool(text))
         self.b_give.setVisible(give)
@@ -785,13 +803,19 @@ class Details(QFrame):
     def _fill_told(self, _page, _ids, _links, _g):
         head, line, rows, more, any_set, again = self.view.report_lines()
         self.told.setText(head)
+        if len(rows) > FEW:                                 # so many are listed when one asks for them
+            line = re.sub(r"the other [\d,]+|None of the [\d,]+ arrows", lambda m: f"<a href='them' style='color: {T.ACCENT_DARK}'>{m.group()}</a>", line)
         self.told_line.setText(line)
         self.told_line.setVisible(bool(line))
-        self.missing.fill(rows)
+        self.missing.fill(rows if self.listed or len(rows) <= FEW else [])
         self.told_more.setText(more)
         self.told_more.setVisible(bool(more))
         self.b_clear.setVisible(any_set)
         self.b_look.setVisible(again)
+
+    def _all_missing(self):
+        self.listed = not self.listed
+        self.show_what()
 
     # ------------------------------------------------------------ what is done in it
     def _rename(self):

@@ -24,6 +24,7 @@ from . import linknumbers as K
 from . import medical as MD
 from . import onepaper as OP
 from . import overlap as O
+from .layout import free_spot, make_room
 from .logic import Logic, LogicError, guess_type, norm
 from .merge import _merge_info
 from .model import CHANCE, DEF_EFFECTS, DEF_EXPR, DEF_TABLE, Arc, ModelError, Network, Node, unique_id
@@ -36,7 +37,10 @@ KIND = "Kind of link"                       # a column of the Connections sheet:
 KINDS = ("direct", "unclear", "test or score")
 OTHER_WAY = "About the other direction"     # a column of a study: its arrow was turned around since
 NO_FIT = "Does not fit the arrow"           # another: why its number is not one for having the first against not having it ("per 5 km more")
+COMPARED = "What was compared"              # another: the two sides of its number in words ("20 a day or more against none")
+ONLY = "Only about"                         # another: whom it looked at when that is not everybody ("people over 80")
 WAITS = "waits"                             # how common a node with ratios is, until it can be split among its causes
+YES = ("yes", "true", "x", "1")             # what somebody writes who only ticks such a column
 LARGEST = 4096                              # cells of a table that is made without being asked for
 LARGE = 60                                  # from this many nodes on a page is put in groups
 SAME = 1e-9                                 # two shares this close are the same one
@@ -251,10 +255,26 @@ def offers(net: Network) -> list[Offer]:
     return sorted(out, key=place)
 
 
+def _column(s, name: str, *empty) -> str:
+    """What the file says about a study in one of its own columns. "" for a plain no and for the words that mean nothing there."""
+    said = " ".join(str(s.custom.get(name) or "").split())
+    return "" if said.casefold() in ("no", "false", "0", "-", "–", *empty) else said
+
+
 def no_fit(s) -> str:
     """What the file says against the number of this study: it compares something else than the arrow does. "" when it says nothing."""
-    why = str(s.custom.get(NO_FIT) or "").strip()
-    return "" if why.lower() in ("no", "false", "0") else why
+    return _column(s, NO_FIT)
+
+
+def compared(s) -> str:
+    """What the number of this study compares, in words."""
+    return _column(s, COMPARED)
+
+
+def only_about(s) -> str:
+    """The people a study is about when those are not everybody. Their number is not put on everybody unless somebody picks it."""
+    whom = _column(s, ONLY, "none", "nothing", "all", "everybody", "everyone", "anybody", "anyone")
+    return "some people" if whom.lower() in YES else whom
 
 
 def usable(s) -> bool:
@@ -263,6 +283,27 @@ def usable(s) -> bool:
     kind, v = K.kind_of(s.measure), s.number()[0]
     return (kind == "odds" or kind == "risk" and not s.custom.get(OTHER_WAY)) and v is not None and 0 < v < np.inf \
         and not no_fit(s) and not is_retracted(s)
+
+
+def by_itself(s) -> bool:
+    """May the number of this study come in without being picked?"""
+    return usable(s) and not only_about(s)
+
+
+def side_by_side(sources, net) -> list:
+    """The studies on a connection as one reads them: first those whose number can come in by itself, then those that somebody
+    has to pick, then those without a number for the arrow. Among each other they stand in the ranking of `net`."""
+    return sorted(ranked(sources, net), key=lambda s: 0 if by_itself(s) else 1 if usable(s) else 2)
+
+
+def first(studies: list):
+    """The study whose number comes in while nobody picked one: one that the file marks as used, else the first that may."""
+    return next((s for s in studies if s.used and usable(s)), None) or next((s for s in studies if by_itself(s)), None)
+
+
+def whose_ranking(net: Network, other: Network | None) -> Network:
+    """Papers from a file stand in the order set in the network they go into. Without one there, the order of the file counts."""
+    return net if other is None or "ranking" in net.settings else other
 
 
 def why_not(s) -> str:
@@ -274,7 +315,7 @@ def why_not(s) -> str:
     if K.kind_of(s.measure) not in ("odds", "risk"):
         return "no single odds, risk or hazard ratio"
     if no_fit(s):
-        return no_fit(s) if no_fit(s).lower() not in ("yes", "true", "x", "1") else "does not fit the arrow"
+        return no_fit(s) if no_fit(s).lower() not in YES else "does not fit the arrow"
     return "for the other direction" if s.custom.get(OTHER_WAY) and s.number()[0] is not None else "no plain number"
 
 
@@ -346,8 +387,14 @@ def how_many(n: int, k: int) -> str:
     """What bringing in came to, in one sentence: n of k arrows have a number."""
     if not k:
         return "There are no arrows yet, so there are no numbers to bring in."
-    return (f"{'All' if n == k and k > 1 else f'{n:,} of'} {k:,} arrow{'s have' if k != 1 else ' has'} a number"
-            + ("." if n == k else f"; the other {k - n:,} {'is' if k - n == 1 else 'are'} marked as not known."))
+    if k == 1:
+        return "The arrow has a number." if n else "The arrow has no number, so it is marked as not known."
+    if n == k:
+        return "Both arrows have a number." if k == 2 else f"All {k:,} arrows have a number."
+    if not n:
+        return f"{'Neither' if k == 2 else 'None'} of the {k:,} arrows has a number, so they are marked as not known."
+    return (f"{n:,} of {k:,} arrows have a number; "
+            + ("the other one is" if k - n == 1 else f"the other {k - n:,} are") + " marked as not known.")
 
 
 def circles(page: Logic) -> list[str]:
@@ -398,6 +445,8 @@ class _Filling:
             self.causes.setdefault(b, []).append(a)
 
     def run(self):
+        if self.other is not None and "ranking" in self.other.settings:     # papers go on standing in the order they had in the list
+            self.net.settings.setdefault("ranking", copy.deepcopy(self.other.settings["ranking"]))
         if not self.has_base:
             self.net.settings["medical"] = True if any(t in MD.TYPES for t in self.page.kinds) else self.net.settings.get("medical", False)
         self.typed = self.typed_shares() if self.made else {}
@@ -413,6 +462,8 @@ class _Filling:
         self.new_arrows()
         self.confounders()
         self.look_over()
+        if not self.has_base:                           # so that it opens again the way it was left
+            make_room(self.net)
         self.rep.said += [t for t in self.net.notices if t not in self.rep.said]
         self.net.notices = []
         return self.net, self.rep
@@ -650,7 +701,6 @@ class _Filling:
         else:
             dx = 100.0 - min(float(page.x[i]) for i in self.nodes) * sx
             dy = 80.0 - min(float(page.y[i]) for i in self.nodes) * sy
-        from .layout import free_spot
         for i in self.fresh:
             n = net.nodes[self.at[i]]
             x, y = float(page.x[i]) * sx + dx, float(page.y[i]) * sy + dy
@@ -986,7 +1036,8 @@ class _Filling:
         if turned and (scale != was or any(p in arrows for p in turned)):
             word = "odds ratio" if scale == "odds" else "relative risk"
             rep.said.append(f"{c.name}: {len(turned)} number{'s were' if len(turned) > 1 else ' was'} turned into {'' if len(turned) > 1 else 'the '}"
-                            f"{word}{'s' if len(turned) > 1 else ''} that make{'' if len(turned) > 1 else 's'} the same change, to fit the others.")
+                            f"{word}{'s' if len(turned) > 1 else ''}, to fit the others. When no other cause is there, "
+                            f"{'they make' if len(turned) > 1 else 'it makes'} the same change.")
         for p, (_k, _r, s, _ref) in ratios.items():
             if p not in arrows:
                 continue
@@ -1228,7 +1279,7 @@ class _Filling:
 
     def paper(self, arc: Arc, a: str, b: str):
         """(the study to use, whether it was picked) or (None, why there is none)."""
-        mine = [s for s in ranked(arc.sources, self.net) if usable(s)]
+        mine = [s for s in side_by_side(arc.sources, self.net) if usable(s)]
         key = self.picks.get((norm(a), norm(b)))
         if key:
             s = next((s for s in arc.sources if paper_key(s) == key), None)
@@ -1237,7 +1288,13 @@ class _Filling:
         if mine:
             theirs = self.part.arcs.get(arc.key) if self.part is not None else None
             marked = {paper_key(s) for s in theirs.sources if s.used} if theirs is not None else set()
-            return next((s for s in mine if paper_key(s) in marked), mine[0]), False
+            s = next((s for s in mine if paper_key(s) in marked), mine[0] if by_itself(mine[0]) else None)
+            if s is not None:
+                return s, False
+            whom = only_about(mine[0])
+            return None, (f"its paper is only about {whom}. Pick it if that fits" if len(mine) == 1 else
+                          f"its papers are only about {whom}. Pick one if that fits" if len({norm(only_about(s)) for s in mine}) == 1 else
+                          "each of its papers is only about some people. Pick one that fits")
         if any(s.custom.get(OTHER_WAY) and K.kind_of(s.measure) == "risk" for s in arc.sources):
             return None, "its paper gives a relative risk for the other direction"
         if any(no_fit(s) and K.kind_of(s.measure) in ("odds", "risk") for s in arc.sources):

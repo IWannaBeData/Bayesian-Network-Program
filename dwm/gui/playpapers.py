@@ -6,14 +6,17 @@ from __future__ import annotations
 import html
 import math
 import os
+from bisect import bisect_right
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, QRect, QRectF, QSize, Qt
+from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QRect, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import QFrame, QLabel, QLineEdit, QListView, QScrollArea, QSplitter, QStyledItemDelegate, QVBoxLayout, QWidget
 
 from ..core import bring as BR
-from ..core import ranking as RK
+from ..core import gaps as G
+from ..core import onepaper as OP
 from ..core.logic import norm
+from ..io import choices as CH
 from . import theme as T
 from .playcard import color_of, plural
 from .widgets import ElidedLabel, button, column, link, row
@@ -41,12 +44,19 @@ def facts(s) -> str:
 
 
 def about(s) -> str:
-    """Under the pointer: whom it looked at, what it compared, the small line in full and its own words. Rich text, because only
-    that wraps."""
-    quote, against = " ".join(s.quote.split()), s.comparator.strip()
-    lines = (s.population.strip(), f"Compared with: {against}" if against else "", facts(s),
-             f"“{quote[:400]}{'…' if len(quote) > 400 else ''}”" if quote else "", "Click to see everything about it")
+    """Under the pointer: whom it looked at, what it compared, the small line and its own words. Rich text, because only that wraps."""
+    def short(text, most=400):
+        return text if len(text) <= most else text[:most].rstrip(" ,;:(") + "…"
+    quote, sides, against = " ".join(s.quote.split()), BR.compared(s), s.comparator.strip()
+    lines = (short(s.population.strip()), sides or (f"Compared with: {against}" if against else ""), whom(s), short(facts(s)),
+             f"“{short(quote)}”" if quote else "", "Click to see everything about it")
     return f"<qt>{'<br>'.join(html.escape(t) for t in lines if t)}</qt>"
+
+
+def whom(s) -> str:
+    """"Only about people over 80", or "" when a study is about everybody."""
+    who = BR.only_about(s)
+    return f"Only about {who}" if who else ""
 
 
 class _Offers(QAbstractListModel):
@@ -175,27 +185,35 @@ class OfferList(QListView):
 
 class Studies(QWidget):
     """The papers of one connection, one under the other on a common scale: a dot for the number, a line for its 95% interval,
-    and an upright line at 1, where nothing changes."""
-    TALL = 60
+    and an upright line at 1, where nothing changes. Above it stands what was compared, when the file says so."""
+    TALL, MORE = 60, 17                                     # a row, and each line more that it has
 
     def __init__(self, owner):
         super().__init__()
         self.owner = owner
         self.papers, self.over, self.at_mark = [], -1, False
+        self.tops = [0]                                     # where each row begins, and where the last one ends
         self.setMouseTracking(True)
 
     def fill(self, papers: list):
-        """papers: [Source], the most important first"""
+        """papers: [Source], in the order they are to stand in"""
         self.papers = papers
         self.over = -1
         low, high = 0.8, 1.25
+        self.tops = [0]
         for s in papers:
+            self.tops.append(self.tops[-1] + self.TALL + self.MORE * len(self.lines(s)))
             if BR.usable(s):
                 v = [x for x in s.number() if x and x > 0]
                 low, high = min(low, *v), max(high, *v)
         self.span = math.log(max(low, 0.02)) - 0.05, math.log(min(high, 50.0)) + 0.05
-        self.setFixedHeight(max(1, self.TALL * len(papers)))
+        self.setFixedHeight(max(1, self.tops[-1]))
         self.update()
+
+    @staticmethod
+    def lines(s) -> list:
+        """What stands between the name of a study and its number on the scale: [(words, color)]"""
+        return [(words, color) for words, color in ((BR.compared(s), T.TEXT), (whom(s), T.WARN_TEXT)) if words]
 
     def _x(self, v: float, left: float, wide: float) -> float:
         a, b = self.span
@@ -205,12 +223,19 @@ class Studies(QWidget):
         p = QPainter(self)
         used = self.owner.used_paper()
         left, wide = 32.0, self.width() - 32.0 - 12.0
-        for k, s in enumerate(self.papers):
-            y = k * self.TALL
-            if y > ev.rect().bottom() or y + self.TALL < ev.rect().top():
-                continue
+
+        def write(text, y, color, size=8.5):
+            p.setFont(T.font(size))
+            p.setPen(T.qc(color))
+            p.drawText(QRectF(left, y, wide, 18), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                       QFontMetrics(p.font()).elidedText(text, Qt.TextElideMode.ElideRight, int(wide)))
+
+        for k in range(max(0, bisect_right(self.tops, ev.rect().top()) - 1), len(self.papers)):
+            s, y, end = self.papers[k], self.tops[k], self.tops[k + 1]
+            if y > ev.rect().bottom():
+                break
             if k == self.over:
-                p.fillRect(0, y, self.width(), self.TALL, T.qc(T.ROW_HOVER))
+                p.fillRect(0, y, self.width(), end - y, T.qc(T.ROW_HOVER))
             ok = BR.usable(s)
             p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             if ok:                                          # which one gives the number
@@ -234,6 +259,9 @@ class Studies(QWidget):
             p.setPen(T.qc(T.TEXT))
             p.drawText(QRectF(left, y + 5, wide - w - 8, 20), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                        fm.elidedText(s.label(), Qt.TextElideMode.ElideRight, int(wide - w - 8)))
+            for words, color in self.lines(s):
+                write(words, y + 23, color)
+                y += self.MORE
             if ok:
                 one = self._x(1.0, left, wide)
                 p.setPen(QPen(T.qc(T.BORDER_STRONG), 1))
@@ -246,22 +274,14 @@ class Studies(QWidget):
                 p.setBrush(T.qc(T.ACCENT_DARK if s is used else T.TEXT_2))
                 p.drawEllipse(QRectF(self._x(v, left, wide) - 3.5, y + 28.5, 7, 7))
             else:                                           # there is no dot, and in its place stands why
-                p.setFont(T.font(8.5))
-                p.setPen(T.qc(T.TEXT_2))
-                p.drawText(QRectF(left, y + 22, wide, 18), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                           QFontMetrics(p.font()).elidedText("Cannot be used: " + BR.why_not(s), Qt.TextElideMode.ElideRight, int(wide)))
-            p.setFont(T.font(8.5))
-            fm = QFontMetrics(p.font())
-            p.setPen(T.qc(T.TEXT_3))
-            p.drawText(QRectF(left, y + 38, wide, 18), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                       fm.elidedText(facts(s), Qt.TextElideMode.ElideRight, int(wide)))
+                write("Cannot be used: " + BR.why_not(s), y + 22, T.TEXT_2)
+            write(facts(s), y + 38, T.TEXT_3)
             p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
             p.setPen(QPen(T.qc(T.BORDER), 1))
-            p.drawLine(int(left), y + self.TALL - 1, self.width() - 12, y + self.TALL - 1)
+            p.drawLine(int(left), end - 1, self.width() - 12, end - 1)
 
     def _at(self, pos) -> int:
-        k = int(pos.y() // self.TALL)
-        return k if 0 <= k < len(self.papers) and pos.y() >= 0 else -1
+        return bisect_right(self.tops, pos.y()) - 1 if 0 <= pos.y() < self.tops[-1] else -1
 
     def mouseMoveEvent(self, ev):
         k = self._at(ev.position())
@@ -295,6 +315,7 @@ class PaperList(QFrame):
         self.view = view
         self.net, self.path = None, ""
         self.offers, self.by_pair, self.chosen = [], {}, None
+        self.wanted, self.lost, self._seen = [], [], None   # what is to go in, as somebody decided in Excel; what of that is not in this list; when it was read
         self._state = (None, {})
         self.setObjectName("playPapers")
         self.setStyleSheet(f"#playPapers {{ background: {T.PANEL}; border-right: 1px solid {T.BORDER}; }}")
@@ -312,6 +333,9 @@ class PaperList(QFrame):
         self.find.setClearButtonEnabled(True)
         self.find.textChanged.connect(self.fill)
         lay.addWidget(row(self.find, margins=(10, 0, 10, 6)))
+        self.b_wanted = link("", self.put_in)
+        self.wanted_row = row(self.b_wanted, None, margins=(6, 0, 10, 6))
+        lay.addWidget(self.wanted_row)
         self.list = OfferList(self)
         self.studies = Studies(self)
         area = QScrollArea()
@@ -362,6 +386,9 @@ class PaperList(QFrame):
         self.offers = BR.offers(net) if net is not None else []
         self.by_pair = {(norm(o.a), norm(o.b)): o for o in self.offers}
         self.choose(None)
+        self.wanted, self.lost = CH.chosen(net, self.offers, []) if net is not None else [], []
+        self._seen = None
+        self.decisions()
         self.refresh()
 
     def refresh(self):
@@ -392,10 +419,60 @@ class PaperList(QFrame):
         self.list.over = -1
         self.changed()
 
+    # ------------------------------------------------------------ what was decided in the workbook beside the list
+    def event(self, ev):
+        if ev.type() in (QEvent.Type.WindowActivate, QEvent.Type.Show):     # somebody comes back, maybe from that workbook
+            QTimer.singleShot(0, self.look_again)
+        return super().event(ev)
+
+    def look_again(self):
+        if self.decisions():
+            self.changed()
+
+    def decisions(self) -> bool:
+        """Read the workbook when it was saved since the last time. -> whether it was"""
+        path = CH.workbook(self.net, self.path) if self.net is not None else ""
+        now = (path, stamp(path)) if path else None
+        if now == self._seen:
+            return False
+        try:
+            names = CH.marked(path, CH.names(self.net, self.offers)) if path else []
+        except Exception:       # noqa: BLE001 - it is being saved at this moment, or it is no workbook: what was known stays
+            return False
+        self._seen = now
+        self.wanted, self.lost = CH.chosen(self.net, self.offers, names), CH.missing(self.net, self.offers, names)
+        return True
+
+    def waiting(self) -> list:
+        """What is to go in and is not on the page yet."""
+        return [o for o in self.wanted if not self.ticked(o)]
+
+    def put_in(self):
+        self.view.add_offers(self.waiting())
+
+    def _show_waiting(self):
+        some = list(CH.names(self.net, self.waiting()).values()) if self.net is not None else []        # as many as one marked there
+        names = [CH.listed_as(self.net, v[0]) + (f" ({len(v):,})" if len(v) > 1 else "") for v in some]
+        k = len(names)
+        self.b_wanted.setText(f"Put in the {k:,} you chose in Excel" if k != 1 else "Put in the one you chose in Excel")
+        self.b_wanted.setToolTip("\n".join(names[:15] + [f"and {k - 15:,} more"] * (k > 15) + [f"Not in this list: {', '.join(self.lost[:5])}"] * bool(self.lost)))
+        free = "false" if self.view.page.locked_all else "true"     # the next thing to do, unless the page is locked
+        b = self.b_wanted
+        if b.property("primary") != free:
+            b.setProperty("primary", free)
+            b.setProperty("flat-link", "true" if free == "false" else "false")
+            b.style().unpolish(b)
+            b.style().polish(b)
+            self.wanted_row.layout().setContentsMargins(*(10, 0, 10, 8) if free == "true" else (6, 0, 10, 6))
+        self.wanted_row.setVisible(bool(k))
+
     # ------------------------------------------------------------ what is on the page
     def changed(self):
-        """The page changed: look again which connections are on it."""
+        """The page changed: look again which connections are on it. Another ranking puts the papers in another order."""
         self._state = (None, {})
+        self._show_waiting()
+        if self.chosen is not None and self.studies.papers != self.in_order(self.chosen):
+            self.studies.fill(self.in_order(self.chosen))
         self.list.viewport().update()
         self.studies.update()
 
@@ -434,8 +511,7 @@ class PaperList(QFrame):
         self.chosen = o
         self.lower.setVisible(o is not None)
         if o is not None:
-            arc = self.net.arcs.get(o.where)
-            papers = RK.ranked(arc.sources, self.net) if arc is not None else []
+            papers = self.in_order(o)
             self.title.setText(f"{o.a} → {o.b}")
             self.about.setText(o.line)
             self.about.setVisible(bool(o.line))
@@ -459,21 +535,33 @@ class PaperList(QFrame):
                     self.list.scrollTo(self.list.model_.index(k))
                     break
 
+    def in_order(self, o) -> list:
+        """The papers on a connection as they stand here, which is the order they are taken in when the numbers come in."""
+        arc = self.net.arcs.get(o.where)
+        return BR.side_by_side(arc.sources, BR.whose_ranking(self.view.doc.net, self.net)) if arc is not None else []
+
     def used_paper(self, o=None):
-        """The paper that gives the number of a connection: the one that was picked, else the first with a usable number."""
+        """The paper that gives the number of a connection: the one that was picked since the numbers came in, else the one whose
+        number is on the arrow already (None when that is not from this file), else the one that would come in."""
         o = o or self.chosen
-        arc = self.net.arcs.get(o.where) if o is not None and self.net is not None else None
-        if arc is None:
+        papers = self.in_order(o) if o is not None and self.net is not None else []
+        if not papers:
             return None
-        key = self.view.picks().get((norm(o.a), norm(o.b)))
-        papers = RK.ranked(arc.sources, self.net)
+        view, pair = self.view, (norm(o.a), norm(o.b))
+        key = view.picks().get(pair)
         mine = next((s for s in papers if BR.paper_key(s) == key), None) if key else None
-        return mine or next((s for s in papers if s.used and BR.usable(s)), None) or next((s for s in papers if BR.usable(s)), None)
+        ln = self.link_of(o)
+        arc = view.arc(ln) if ln >= 0 and (mine is None or view.applied().get(pair) == key) else None
+        if arc is None or not arc.used or arc.basis == G.NOT_KNOWN:
+            return mine or BR.first(papers)
+        have = {BR.paper_key(s) for s in OP.selected(view.doc.net, ("arc", arc.parent, arc.child))}
+        return next((s for s in papers if BR.paper_key(s) in have), None)
 
     def use_paper(self, s):
         self.view.pick(self.chosen, BR.paper_key(s))
         self.studies.update()
 
     def open_paper(self, s):
-        self.view.open_paper(s, self.net, self.net.arcs.get(self.chosen.where) if self.chosen is not None else None,
-                             f"{self.chosen.a} → {self.chosen.b}" if self.chosen is not None else "")
+        o = self.chosen
+        use = "This is the number in use" if s is self.used_paper() else "Not the number in use" if BR.usable(s) else f"Cannot be used: {BR.why_not(s)}"
+        self.view.open_paper(s, self.net, self.net.arcs.get(o.where) if o is not None else None, f"{o.a} → {o.b}" if o is not None else "", use)

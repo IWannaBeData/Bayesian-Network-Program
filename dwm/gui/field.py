@@ -373,6 +373,8 @@ class Field(QWidget):
         self._text = {}
         self._drag = None
         self._loops = (None, None)
+        self._finals = None             # (the shape of the page, what everything leads to in it)
+        self._above = set()             # whose whole name stands above a box that is too small for it
         self._moved_on = False
         self._whole = (1.0, None)       # the view that showed everything: while it stays so, it does in a window of another size too
         self._glide = None              # (the scene from before, its view, when it began) while boxes go to new places
@@ -597,6 +599,23 @@ class Field(QWidget):
         ids = self.selected()
         if not len(ids) and self.sel_links:
             ids = np.unique([(page.a[ln], page.b[ln]) for ln in self.sel_links[:200]])
+        return self._where(ids)
+
+    def ends(self) -> list[QRectF]:
+        """Where in the window the nodes are that the others lead to and that lead no further."""
+        return self._where(self._last_ones())
+
+    def _last_ones(self) -> np.ndarray:
+        """The nodes that others lead to and that lead no further, while they are few: what the page is about."""
+        page = self.page
+        if self._finals is None or self._finals[0] != page.shape:
+            links = page.links()
+            ids = np.setdiff1d(page.b[links], page.a[links])
+            self._finals = page.shape, ids if len(ids) <= 12 else ids[:0]
+        return self._finals[1]
+
+    def _where(self, ids: np.ndarray) -> list[QRectF]:
+        s, z = self.scene(), self.z
         ids = ids[s.shown[ids] | s.hidden[ids]][:400]
         return [QRectF(self.screen(x, y - BOX_H / 2), QSizeF((x2 - x) * z, BOX_H * z))
                 for x, x2, y in zip(s.left[ids].tolist(), s.right[ids].tolist(), s.mid[ids].tolist())]
@@ -779,7 +798,7 @@ class Field(QWidget):
     def draw(self, p: QPainter, s: Scene, r: QRectF):
         """Everything that belongs to the page, in the present view."""
         self._dpr = p.device().devicePixelRatioF()
-        p.fillRect(r, T.qc(T.CANVAS) if not self.page.locked_all else T.mix(T.CANVAS, T.TEXT_3, 0.045))
+        p.fillRect(r, self._paper())
         out = None if self._drag is None else self._drag[0]
         x0, y0 = self.world(r.topLeft())
         x1, y1 = self.world(r.bottomRight())
@@ -792,10 +811,15 @@ class Field(QWidget):
         self._all_links(p, s, out)
         self._boxes(p, s, ids)
         self._folded(p, {g: f for g, f in frames.items() if self.page.groups[g]["folded"]})
+        self._above = self._room_above(s, ids) if NAMES <= self.z < WHOLE else set()
         self._names(p, s, ids)
         self._group_names(p, frames)
         if self._signs and self.z >= NAMES:
             self._trio_signs(p, s)
+
+    def _paper(self) -> QColor:
+        """What the page is drawn on: a little darker while it is locked."""
+        return T.mix(T.CANVAS, T.TEXT_3, 0.045) if self.page.locked_all else T.qc(T.CANVAS)
 
     def _trio_signs(self, p: QPainter, s: Scene):
         """While there are too many confounders to fill in every triangle: a small one behind each box whose arrow has some."""
@@ -1053,6 +1077,7 @@ class Field(QWidget):
             self._fm3 = QFontMetricsF(self._f3)
         fm = self._fm3
         text, state = self.values(i) if self.values is not None else ("", "")
+        text = text if state else text.rpartition(" ")[2]                   # the number without the word for what it is the chance of
         wide = fm.horizontalAdvance(text) + 2 if text else 9 if self.page.locked[i] and not self.page.locked_all else 0
         room = BOX_W * self.z - max(5.5, SIDE * self.z) - 3 - (wide + 3 if wide else 0)
         return fm.elidedText(self.page.names[i], Qt.TextElideMode.ElideRight, room), text, state, wide
@@ -1066,37 +1091,77 @@ class Field(QWidget):
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.setFont(self._f3)
-        for (name, text, state, wide), x, y in zip(shorts, ((s.x[ids] - self.ox) * z).tolist(), ((s.y[ids] - self.oy) * z + high / 2).tolist()):
+        gaps = []
+        for i, (name, text, state, wide), x, y in zip(ids.tolist(), shorts, ((s.x[ids] - self.ox) * z).tolist(), ((s.y[ids] - self.oy) * z + high / 2).tolist()):
             at = x + BOX_W * z - 3 - wide
-            if text:
+            if state == "missing":
+                gaps.append((QPointF(at, y + base), text))
+            elif text:
                 if state == "set":
                     p.fillRect(QRectF(at - 1, y - high / 2 + 2, wide + 2, high - 4), T.qc(T.EVIDENCE_SOFT))
-                p.setPen(T.qc(T.MISSING if state == "missing" else T.ACCENT_DARK))
+                p.setPen(T.qc(T.ACCENT_DARK))
                 p.drawText(QPointF(at, y + base), text)
             elif wide and lock is not None:
                 p.drawPixmap(QPointF(at, y - 4), lock)
             p.setPen(ink)
-            p.drawText(QPointF(x + max(5.5, SIDE * z), y + base), name)
+            if i in self._above:
+                p.fillRect(QRectF(x, y - high / 2 - 15, fm.horizontalAdvance(page.names[i]) + 2, 14), self._paper())
+                p.drawText(QPointF(x, y - high / 2 - 5), page.names[i])
+            else:
+                p.drawText(QPointF(x + max(5.5, SIDE * z), y + base), name)
+        self._gaps(p, self._f3, gaps)
         p.restore()
 
+    def _gaps(self, p: QPainter, font: QFont, gaps: list):
+        """The marks where a number is missing. In bold, because a line of one pixel does not show that it is red."""
+        if gaps:
+            font = QFont(font)
+            font.setBold(True)
+            p.setFont(font)
+            p.setPen(T.qc(T.MISSING))
+            for where, text in gaps:
+                p.drawText(where, text)
+
+    def _room_above(self, s: Scene, ids: np.ndarray) -> set:
+        """What everything leads to says its whole name above its box when the box is too small for it. Which nodes do: where
+        there is room."""
+        out = set()
+        for i in np.intersect1d(self._last_ones(), ids).tolist():
+            if not self._ends_early(i):
+                continue
+            x, y2 = float(s.x[i]), float(s.y[i]) - 1 / self.z
+            x2, y = x + (self._fm3.horizontalAdvance(self.page.names[i]) + 2) / self.z, y2 - 14 / self.z
+            in_the_way = lambda q: q[(q[:, 0] < x2) & (q[:, 2] > x) & (q[:, 1] < y2) & (q[:, 3] > y)]           # noqa: E731
+            if not len(in_the_way(s.solid())) and not len(in_the_way(s._open()[0])):
+                out.add(i)
+        return out
+
     def _cut(self, i: int) -> bool:
-        """Is a part of its name left out in its box?"""
-        return self.z < NAMES or (self._short(i)[0] if self.z < WHOLE else self._words(i)[-1]).endswith("…")
+        """Is a part of its name left out where it stands?"""
+        return i not in self._above and (self.z < NAMES or self._ends_early(i))
+
+    def _ends_early(self, i: int) -> bool:
+        """Does the box have no room for the whole name?"""
+        return (self._short(i)[0] if self.z < WHOLE else self._words(i)[-1]).endswith("…")
 
     def _numbers(self, p: QPainter, s: Scene, ids: np.ndarray):
         """The real numbers, on the right in each box, while the page is locked. (Called with the page's own measure set.)"""
         p.setFont(self._f1)
-        fm = self._fm[0]
+        fm, gaps = self._fm[0], []
         for i in ids.tolist():
             text, state = self.values(i)
             if not text:
                 continue
             w = fm.horizontalAdvance(text) + 8
             r = QRectF(float(s.x[i]) + BOX_W - w - 2, float(s.y[i]) + 3, w, BOX_H - 6)
+            if state == "missing":
+                gaps.append((QPointF(r.x() + 4, float(s.y[i]) + 18.6), text))
+                continue
             if state == "set":
                 p.fillRect(r, T.qc(T.EVIDENCE_SOFT))
-            p.setPen(T.qc(T.MISSING if state == "missing" else T.ACCENT_DARK))
+            p.setPen(T.qc(T.ACCENT_DARK))
             p.drawText(r, Qt.AlignmentFlag.AlignCenter, text)
+        self._gaps(p, self._f1, gaps)
 
     def _big_names(self, p: QPainter, s: Scene, ids: np.ndarray, limit: int = 30):
         """Like the towns on a map: from far out only the most connected nodes say their name, where there is room."""
@@ -1116,6 +1181,8 @@ class Field(QWidget):
                 break
             c = self.screen(float(s.x[i]) + BOX_W / 2, float(s.y[i]) + BOX_H / 2)
             text = fm.elidedText(page.names[i], Qt.TextElideMode.ElideRight, 190)
+            number, state = self.values(i) if self.values is not None else ("", "")
+            text += "  " + number if number and state != "missing" else ""
             w = fm.horizontalAdvance(text) + 8
             r = QRectF(c.x() - w / 2, c.y() - 8.5, w, 17)
             if r.right() < 0 or r.left() > self.width() or r.bottom() < 0 or r.top() > self.height() or any(r.intersects(q) for q in taken):
@@ -2064,7 +2131,10 @@ class Field(QWidget):
             def put():
                 with page.step("Add node"):
                     ids = page.add([neat(text)], x, y)
-                    page.file(ids)
+                    if page.by_type:
+                        page.file(ids)
+                    else:
+                        page._flag("tidied", False)         # a place somebody chose
                 return ids
             ids = self.do(put)
             if ids is not None:

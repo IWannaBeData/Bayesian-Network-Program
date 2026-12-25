@@ -20,6 +20,7 @@ from ..core import medical as MD
 from ..core import onepaper as OP
 from ..core import overlap as O
 from ..core import places
+from ..core.find import YES
 from ..core.logic import BOX_H, BOX_W, Logic, LogicError, norm, read_text
 from ..core.model import Network
 from . import theme as T
@@ -28,10 +29,11 @@ from .document import settings, start_folder
 from .field import NAMES, Field
 from .isolate import _number, outcome_state
 from .playcard import CARD, Choices, Details, NameField, plural, swatch
-from .playpapers import PaperList, stamp
+from .playpapers import PaperList, stamp, whom
 from .widgets import ask_text, button, confirm, info, no_flag, run_dialog, show_words
 
 WIDE, SLIM, LEAST = 240, 170, 60        # the field for names: beside commands with their words, beside their signs alone, in a very narrow window
+MANY = 38                               # more nodes than two columns hold: put on an empty page at once, they stand by type
 FILES = "Networks and workbooks (*.dwm *.xlsx *.xlsm *.csv);;All files (*)"
 ADD = "Add or find:  A, B > C"
 
@@ -306,11 +308,19 @@ class PlayView(QWidget):
             own.activateWindow()
             return
         w = self._own = self.new_page()
-        view = w.playground
-        view.page.extra.update(papers=self.doc.path or getattr(net, "came_from", ""), list=True)
-        view.papers.use(net, view.page.extra["papers"])
-        view.papers.show()
-        view.settle()
+        w.playground.pick_from(net, self.doc.path or getattr(net, "came_from", ""))
+
+    def pick_from(self, net: Network, path: str):
+        """The page of this window, with a list of papers beside it."""
+        if not self.main.playing():
+            self.main.play()
+        self.page.extra.update(papers=path, list=True)
+        self.papers.use(net, path)
+        self._ideas = {}
+        if path:
+            settings().setValue("play_papers", path)
+        self.papers.show()
+        self.settle()
 
     def leave(self):
         """Back to the network; the node or the arrow that was selected here is the selected one there."""
@@ -788,13 +798,16 @@ class PlayView(QWidget):
         return True
 
     def add_offers(self, offers: list):
-        """Put connections of the list on the page, in one step. What the list calls unclear comes as suspected."""
+        """Put connections of the list on the page, in one step. What the list calls unclear comes as suspected. Very many at
+        once are put in order by type, on a page where nobody has given anything its place by hand."""
         f, page = self.field, self.page
         if page.locked_all:
             self.say("The page is locked. Unlock it to change it.")
             return
         x, y = self.middle()
         empty = not len(page)
+        free = len(page) < 2 or page.tidied and not page.by_type and not page.groups_on()
+        first = page.n
 
         def make():
             with page.step(f"Add {plural(len(offers), 'connection')}"):
@@ -811,13 +824,19 @@ class PlayView(QWidget):
                     if new:
                         ids = page.add([kinds[k][0] for k in new], kinds=[kinds[k][1] for k in new])
                         page.place_near(ids, page.find(key), "left")
-                return page.connect([(page.find(o.a), page.find(o.b)) for o in offers], [o.kind.lower() != "unclear" for o in offers])
+                made = page.connect([(page.find(o.a), page.find(o.b)) for o in offers], [o.kind.lower() != "unclear" for o in offers])
+                if free and np.count_nonzero(page.kind[first:page.n] >= 0) > MANY and not page.by_type:
+                    page.group_by_type()
+                    page.tidy(f.aspect())
+                elif free:
+                    page._flag("tidied", True)
+                return made
         links = f.do(make)
         if links is None:
             return
         if len(links) == 1:
             f.select(links=links.tolist())
-        if empty:
+        if empty or free and page.by_type:
             self.fit()
         else:
             f.show_nodes(np.unique(np.concatenate((page.a[links], page.b[links]))))
@@ -851,16 +870,20 @@ class PlayView(QWidget):
             used = OP.selected(self.doc.net, ("arc", arc.parent, arc.child))
             self.open_paper((used or arc.sources)[0], self.doc.net, arc, self.doc.net.where_label(("arc", arc.parent, arc.child)))
 
-    def open_paper(self, source, net, arc, place: str):
+    def open_paper(self, source, net, arc, place: str, use: str = ""):
         """Everything about one paper: the quote, the figures, how the study was done, its PDF."""
         from .studyview import StudyView
         doc = self.doc if net is self.doc.net else SimpleNamespace(net=net, path=self.papers.path, message=SimpleNamespace(emit=self.say),
                                                                    commit=lambda *_a, **_k: None)
-        run_dialog(StudyView(doc, arc, source, place, None, self))
+        run_dialog(StudyView(doc, arc, source, place, None, self, use))
 
     def picks(self) -> dict:
         """The papers the person picked: {(from, to): which}"""
         return {(norm(a), norm(b)): key for a, b, key in self.page.extra.get("picks", [])}
+
+    def applied(self) -> dict:
+        """Those of them that the numbers came in with."""
+        return {(norm(a), norm(b)): key for a, b, key in self.page.extra.get("applied", [])}
 
     def pick(self, o, key: str):
         """This paper gives the number of the connection. While the real numbers show, they follow at once."""
@@ -955,7 +978,9 @@ class PlayView(QWidget):
         m = doc.marginal(nid)
         if m is None or len(m) != n.n or m[0] != m[0] or n.n != 2:
             return "", ""
-        return pct(float(m[outcome_state(doc.net, n)]), short=True), ""
+        k = outcome_state(doc.net, n)
+        word, text = n.states[k].label or n.states[k].name, pct(float(m[k]), short=True)
+        return text if word.lower() in YES or len(word) > 8 else f"{word} {text}", ""          # "male 48.3%"
 
     def _said(self, arc) -> tuple[str, str]:
         """(the number of an arrow, word for word as its paper gives it; what the calculation uses when that differs)"""
@@ -1033,9 +1058,11 @@ class PlayView(QWidget):
             if arc is None or not arc.used:
                 return ("It does not count: nobody has shown it yet." if arc is not None else ""), "", False
             text, differs = self._said(arc)
-            used = [s.label() for s in OP.selected(self.doc.net, ("arc", arc.parent, arc.child)) if s.used][:1]
-            return ("\n".join([text or "No number yet"] + used + ([f"Counts as {differs} here"] if differs else [])),
-                    ("Turned into a number that makes the same change, to fit the others that lead there.\n" if differs else "")
+            used = [t for s in OP.selected(self.doc.net, ("arc", arc.parent, arc.child))[:1] if s.used
+                    for t in (s.label(), BR.compared(s), whom(s)) if t]
+            why = "" if text else self.why_none(ln)
+            return ("\n".join([text or "No number yet" + (f": {why}" if why else "")] + used + ([f"Counts as {differs} here"] if differs else [])),
+                    ("Turned into one that makes the same change when no other cause is there, to fit the others.\n" if differs else "")
                     + ("Click to see its papers" if o or arc.sources else ""), not text)
         return (plural(o.papers, "paper"), "Click to see them side by side", False) if o is not None else ("", "", False)
 
@@ -1058,7 +1085,7 @@ class PlayView(QWidget):
         if base is None and other is None and not self._ask_where():
             return
         other = self.papers.net if self.papers.net is not doc.net else None
-        picks, was = self.picks(), {(norm(a), norm(b)): key for a, b, key in page.extra.get("applied", [])}
+        picks, was = self.picks(), self.applied()
         QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             net, rep = BR.fill(page, base, other, picks, {k: v for k, v in picks.items() if was.get(k) != v})
@@ -1082,6 +1109,7 @@ class PlayView(QWidget):
             doc.play_changed(True)
             self.show_numbers()
             if not stay:
+                self.card.listed = False
                 self.field.select()
             self.settle()
             return
@@ -1107,11 +1135,19 @@ class PlayView(QWidget):
         path = self.ask_file("Open the file with the real numbers")
         return bool(path) and self.load_papers(path)
 
+    def _reasons(self) -> dict:
+        """{(from, to): why bringing in found no number for it}"""
+        return {(norm(a), norm(b)): why for a, b, why in (self.page.extra.get("report") or {}).get("none", [])}
+
+    def why_none(self, ln: int) -> str:
+        page = self.page
+        return self._reasons().get((norm(page.names[int(page.a[ln])]), norm(page.names[int(page.b[ln])])), "")
+
     def report_lines(self):
         """What bringing in the numbers came to, for the card while nothing is selected. A number that was typed in the
         network since counts too."""
         page, net, told = self.page, self.doc.net, self.page.extra.get("report") or {}
-        why, rows, sure = {(norm(a), norm(b)): w for a, b, w in told.get("none", [])}, [], 0
+        why, rows, sure = self._reasons(), [], 0
         for ln in page.links().tolist():
             if page.sure[ln]:
                 sure += 1

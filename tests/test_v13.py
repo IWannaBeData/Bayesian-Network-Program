@@ -1,6 +1,7 @@
 """Version 1.3: every fault found in the review of 1.2, each with the smallest network that shows it."""
 import copy
 import itertools
+import zipfile
 
 import numpy as np
 import pytest
@@ -551,6 +552,25 @@ def test_a_non_randomized_trial_is_not_a_randomized_one():
     assert type_place("non-randomized trial", DEFAULT_TYPES) is None
     assert DEFAULT_TYPES[type_place("RCT", DEFAULT_TYPES)] == "Randomized trial"
     assert DEFAULT_TYPES[type_place("systematic review with meta-analysis", DEFAULT_TYPES)] == "Systematic review and meta-analysis"
+
+
+def test_article_types_on_one_line_count_the_same(tmp_path):
+    from dwm.core import ranking as R
+    from dwm.core.model import Source
+    from dwm.io import excel as EX
+    types = ["Meta-analysis", " Cohort ;Follow-up  study; ", "Survey"]
+    assert [R.type_place(t, types) for t in ("Follow-up study", "a cohort", "Survey", "Meta-analysis", "Letter", "non-cohort")] == [1, 1, 2, 0, None, None]
+    net = Network("t")
+    net.add_node("a", "A")
+    net.nodes["a"].sources += [Source(citation=c, study_type=t, impact_factor=i) for c, t, i in (
+        ("s", "Survey", "50"), ("f", "Follow-up study", "3"), ("c", "Cohort", "9"), ("m", "Meta-analysis", "1"), ("g", "Follow-up study", "12"))]
+    R.set_settings(net, ["article_type", "impact_factor"], types)
+    assert [s.citation for s in R.ranked(net.nodes["a"].sources, net)] == ["m", "g", "c", "f", "s"]
+    assert R.type_names(net) == ["Meta-analysis", "Cohort", "Follow-up study", "Survey"]
+    assert Network.from_dict(net.to_dict()).settings["ranking"]["types"] == ["Meta-analysis", "Cohort ;Follow-up  study;", "Survey"]
+    EX.save(net, str(tmp_path / "t.xlsx"))
+    with zipfile.ZipFile(tmp_path / "t.xlsx") as z:         # in the workbook each one stands by itself in the list to pick from
+        assert any("Meta-analysis,Cohort,Follow-up study,Survey" in z.read(n).decode() for n in z.namelist() if n.startswith("xl/worksheets/"))
 
 
 # ------------------------------------------------------------------ using a study's number

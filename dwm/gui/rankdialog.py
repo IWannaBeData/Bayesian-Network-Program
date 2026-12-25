@@ -37,6 +37,8 @@ class RankDialog(QDialog):
         self.types_fold = Fold("Article types, best first", False, summary=lambda: ", ".join(self.type_names()[:3]) + "…")
         self.types = self._list(190)
         self.types.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked)
+        self.types.setWordWrap(True)
+        self.types.setToolTip("Drag a line up or down, or use the arrows. Double-click to write in it: types with ; between them count the same")
         for t in st["types"]:
             self._add_type(t)
         self.types_fold.add(row(self.types, self._arrows(self.types), spacing=2))

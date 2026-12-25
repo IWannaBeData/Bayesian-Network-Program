@@ -64,8 +64,13 @@ def _words(text) -> list[str]:
     return [w for w in re.sub(r"[^\w]+", " ", t).split() if w not in ("and", "with", "of", "the", "a", "study", "studies")]
 
 
+def together(line) -> list[str]:
+    """The article types on one line of the list: "Trial; Cohort" puts both on the same step."""
+    return [t for t in (" ".join(p.split()) for p in str(line or "").split(";")) if t]
+
+
 def type_place(text, types) -> int | None:
-    """Where a study's article type stands in the list: the first entry whose words all occur in it."""
+    """Where a study's article type stands in the list: the first line with a type whose words all occur in it."""
     return _type_place(str(text or ""), tuple(types))
 
 
@@ -74,19 +79,20 @@ def _type_place(text: str, types: tuple) -> int | None:
     have = _words(text)
     if not have:
         return None
-    for i, t in enumerate(types):               # the very same words settle it
-        if _words(t) == have:
+    lines = [[_words(t) for t in together(line)] for line in types]
+    for i, line in enumerate(lines):            # the very same words settle it
+        if have in line:
             return i
-    for i, t in enumerate(types):
-        want = _words(t)
-        if want and all(w in have for w in want) and not (
-                want[0] in have and have.index(want[0]) > 0 and have[have.index(want[0]) - 1] in ("non", "not", "un")):
-            return i
+    for i, line in enumerate(lines):
+        for want in line:
+            if want and all(w in have for w in want) and not (
+                    want[0] in have and have.index(want[0]) > 0 and have[have.index(want[0]) - 1] in ("non", "not", "un")):
+                return i
     return None
 
 
 def settings(net) -> dict:
-    """{"order": [criteria in use], "off": [criteria not in use], "types": [article types, best first]}"""
+    """{"order": [criteria in use], "off": [criteria not in use], "types": [article types, best first, one or more on a line]}"""
     d = net.settings.get("ranking") if net is not None else None
     d = d if isinstance(d, dict) else {}
     order = [k for k in dict.fromkeys(d.get("order") or []) if k in CRITERIA] if "order" in d else \
@@ -94,6 +100,11 @@ def settings(net) -> dict:
     off = [k for k in CRITERIA if k not in order]
     types = [str(t).strip() for t in d.get("types") or [] if str(t).strip()] if "types" in d else list(DEFAULT_TYPES)
     return {"order": order, "off": off, "types": list(dict.fromkeys(types))}
+
+
+def type_names(net) -> list[str]:
+    """Every article type of the list by its own name, to pick from."""
+    return list(dict.fromkeys(t for line in settings(net)["types"] for t in together(line)))
 
 
 def set_settings(net, order=None, types=None):

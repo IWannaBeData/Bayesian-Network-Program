@@ -56,7 +56,8 @@ class Picture(QLabel):
 
 
 class StudyView(QDialog):
-    def __init__(self, doc, holder, src: Source, place: str = "", edit=None, parent=None):
+    def __init__(self, doc, holder, src: Source, place: str = "", edit=None, parent=None, use: str = ""):
+        """`use`: what its number is used for, where that is not what the network of the study says."""
         super().__init__(parent)
         from .infotabs import attachment_bytes, show_attachment, source_files
         self.setWindowTitle(src.label())
@@ -85,7 +86,7 @@ class StudyView(QDialog):
             lay.addWidget(heading("What it reports"))
             lay.addWidget(_text(src.short() + (f"   p = {src.p_value}" if src.p_value[:1].isdigit() or src.p_value[:1] == "."
                                                else f"   p {src.p_value}" if src.p_value else ""), "font-size: 11pt;"))
-            lay.addWidget(hint("Used in the model" if src.used else "Kept for reference, not used in the model"))
+            lay.addWidget(hint(use or ("Used in the model" if src.used else "Kept for reference, not used in the model")))
         if src.quote or src.location:
             lay.addWidget(heading("Quote"))
             if src.quote:

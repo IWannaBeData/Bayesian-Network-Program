@@ -3,6 +3,7 @@ isolating, the list of papers, the lock and the real numbers, saving and closing
 import json
 import os
 import random
+import shutil
 import sys
 import time
 import traceback
@@ -14,18 +15,20 @@ from dwm import io as IO
 from dwm.core import bring as BR
 from dwm.core import gaps as G
 from dwm.core import onepaper as OP
-from dwm.core.logic import BOX_H, BOX_W, Logic, norm
+from dwm.core.logic import BOX_H, BOX_W, ROW, Logic, norm
 from dwm.core.model import Network
+from dwm.io import choices as CH
 from tests.standins import strict
 from tests.test_bring import alike, arrow, by_name, chance, list_of, logic_of, made_up_list, numbers_of, paper, runs, same_as_page
+from tests.test_choices import workbook
 from tests.test_logic import nothing_covered, state
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt                                                          # noqa: E402
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSizeF, Qt                                                          # noqa: E402
 from PySide6.QtGui import QGuiApplication, QKeyEvent, QMouseEvent                                               # noqa: E402
 from PySide6.QtTest import QTest                                                                                # noqa: E402
-from PySide6.QtWidgets import (QAbstractButton, QApplication, QDialog, QFileDialog, QLineEdit, QMessageBox,     # noqa: E402
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QDialog, QFileDialog, QLabel, QLineEdit, QMessageBox,     # noqa: E402
                                QPlainTextEdit)
 
 L, R, NB = Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton, Qt.MouseButton.NoButton
@@ -671,6 +674,38 @@ def test_names_can_be_read_in_small_boxes(hand, monkeypatch):
     text, _state, wide = h.f._short(i)[1:]
     assert text and wide > 0 and h.f._fm3.horizontalAdvance(h.f._short(i)[0]) + wide <= BOX_W * h.f.z - 8
     h.f.grab()
+
+
+def test_what_it_is_all_about_says_its_whole_name_in_small_boxes(hand):
+    h = hand(size=(1366, 768))
+    end = "The outcome that all of these lead to"
+    h.v.put_list("\n".join(f"Cause {k}\t{end}" for k in range(1, 121)))
+    h.f.select()
+    h.v.a_tidy.trigger()
+    h.wait()
+    f, page, i = h.f, h.page, h.i(end)
+
+    def ink(r):
+        """How many places in a part of the window are dark."""
+        im = f.grab().toImage()
+        return sum(im.pixelColor(x, y).lightness() < 110 for x in range(int(r.x()), int(r.right())) for y in range(int(r.y()), int(r.bottom())))
+    assert 0.38 <= f.z < 0.8 and f._short(i)[0].endswith("…") and f._above == {i} and not f._cut(i) and f._last_ones().tolist() == [i]
+    c = f.screen(float(page.x[i]), float(page.y[i]))
+    inside = QRectF(c.x() + 12 * f.z + 2, c.y() + 2, BOX_W * f.z - 12 * f.z - 6, BOX_H * f.z - 4)
+    assert ink(QRectF(c.x(), c.y() - 15, 120, 14)) > 40 and ink(inside) == 0        # above its box, and not in it as well
+    h.click(end)
+    assert f._above == {i} and ink(QRectF(c.x(), c.y() - 15, 120, 14)) > 40 and ink(inside) == 0
+    # with a box right above there is no room for it, so it stands in the box as far as it fits
+    f.do(page.add, ["Right above"], float(page.x[i]), float(page.y[i]) - ROW)
+    h.f.select()
+    h.wait()
+    f.grab()
+    if f.z < 0.8:
+        assert f._above == set() and f._cut(i) and ink(QRectF(f.screen(float(page.x[i]), float(page.y[i])) + QPointF(12 * f.z + 2, 2), inside.size())) > 20
+    # and with room for whole names nothing stands above
+    f.zoom_by(1.0 / f.z)
+    f.grab()
+    assert f._above == set()
 
 
 def test_a_page_with_very_many_nodes(hand):
@@ -1414,6 +1449,36 @@ def test_a_list_that_is_opened_as_a_file_gets_an_empty_page_beside_it(hand, tmp_
     assert len(WINDOWS) == before + 2 and len(h.arrows()) == 1 and same(net) == was
 
 
+def test_a_list_made_to_pick_from_opens_on_an_empty_page(hand, tmp_path):
+    """It says where one decides, so there is nothing to look at on the canvas. The file itself is never written to."""
+    from dwm.gui.mainwindow import WINDOWS
+    net = list_of(LIST, SHARES)
+    net.settings[CH.SETTING] = "Decide - v*.xlsx"
+    for name in ("papers.dwm", "papers.xlsx"):
+        IO.save(net, str(tmp_path / name), companion=False)
+    path = str(tmp_path / "papers.dwm")
+    was = open(path, "rb").read()
+    h = hand()
+    h.v.leave()
+    h.wait()
+    before = len(WINDOWS)
+    assert not h.w.playing() and h.w.open_path(path) is h.w     # in the empty window
+    h.wait()
+    assert h.w.playing() and not len(h.page) and h.papers.isVisible() and len(h.papers.offers) == len(LIST) and h.w.doc.path is None
+    assert h.w.open_path(path) is h.w and len(WINDOWS) == before
+    h.wait()
+    h.tick("Obesity → Type 2 diabetes")
+    w = h.w.open_path(str(tmp_path / "papers.xlsx"))            # there is something on the page now: another window
+    h.wait()
+    assert w is not h.w and len(WINDOWS) == before + 1 and w.playing() and not len(w.playground.page) and len(w.playground.papers.offers) == len(LIST)
+    assert len(h.arrows()) == 1 and open(path, "rb").read() == was
+    del net.settings[CH.SETTING]
+    IO.save(net, str(tmp_path / "plain.dwm"), companion=False)
+    w = h.w.open_path(str(tmp_path / "plain.dwm"))
+    h.wait()
+    assert not w.playing() and len(w.doc.net.nodes) == len(net.nodes)       # any other network opens as it is
+
+
 # ------------------------------------------------------------------ the lock
 
 def test_nothing_changes_on_a_locked_page(hand, tmp_path):
@@ -1550,6 +1615,55 @@ def test_the_real_numbers_come_in(hand, tmp_path):
     assert not h.net.evidence and h.v._value(h.i("Type 2 diabetes"))[0] == before
 
 
+def test_many_missing_numbers_are_listed_when_one_asks(hand, tmp_path, monkeypatch):
+    """With very many the card is short, so that it does not lie over the answer, and names them when one clicks."""
+    net = list_of([(f"Thing {k}", "Late delivery", [paper(f"T{k}", value=2.0)] if k < 3 else []) for k in range(12)], {"Late delivery": 0.1})
+    IO.save(net, str(tmp_path / "papers.dwm"), companion=False)
+    h = hand()
+    h.v.load_papers(str(tmp_path / "papers.dwm"))
+    h.v.add_offers(h.papers.offers)
+    h.wait()
+    bring(h)
+    c, line = h.card, h.card.told_line
+    assert c.what == "told" and not c.missing.isVisible() and "3 of 12 arrows" in line.text() and ">the other 9</a>" in line.text()
+    short = c.height()
+    line.linkActivated.emit("them")
+    h.wait()
+    assert c.missing.isVisible() and len(h.rows(c.missing)) == 9 and c.height() > short + 100
+    # from far out, where only the most connected ones say their name, the answer has its number there too
+    tags, f = [], h.f
+    monkeypatch.setattr(type(f), "_tag", lambda self, p, r, text, color=None: tags.append(text))
+    f.zoom_by(0.2)
+    f.grab()
+    assert tags == ["Late delivery  10.0%"]
+    h.v.fit()
+    h.row(c.missing, "Thing 7 → Late delivery")
+    assert c.what == "link"
+    h.f.select()
+    h.wait()
+    assert c.missing.isVisible()                                # as one left it
+    line.linkActivated.emit("them")
+    h.wait()
+    assert not c.missing.isVisible() and c.height() == short
+    # wherever the answer stands, the card does not lie over it
+    f, i = h.f, h.i("Late delivery")
+    for right in (True, False):
+        f.ox = float(h.page.x[i]) - (f.width() - 180 if right else 20) / f.z
+        f.oy = float(h.page.y[i]) - 60 / f.z
+        h.v.settle()
+        h.wait()
+        box, card = QRectF(f.screen(float(h.page.x[i]), float(h.page.y[i])), QSizeF(BOX_W * f.z, BOX_H * f.z)), QRectF(c.geometry()).translated(-f.x(), -f.y())
+        assert not card.intersects(box) and (card.x() < 100) == right
+
+
+def test_what_bringing_in_came_to_is_said_in_a_natural_way():
+    said = [BR.how_many(n, k) for n, k in ((0, 0), (0, 1), (1, 1), (0, 2), (1, 2), (2, 2), (3, 12), (0, 1200), (1200, 1200))]
+    assert said == ["There are no arrows yet, so there are no numbers to bring in.", "The arrow has no number, so it is marked as not known.", "The arrow has a number.",
+                    "Neither of the 2 arrows has a number, so they are marked as not known.", "1 of 2 arrows have a number; the other one is marked as not known.",
+                    "Both arrows have a number.", "3 of 12 arrows have a number; the other 9 are marked as not known.",
+                    "None of the 1,200 arrows has a number, so they are marked as not known.", "All 1,200 arrows have a number."]
+
+
 def test_the_card_says_what_a_chance_leaves_out(hand, tmp_path):
     """A confounder between two predictors, without a number on the arrow between them: the outcome keeps its chance, and says so."""
     h = first_layer(hand, tmp_path)
@@ -1578,6 +1692,28 @@ def test_the_card_says_what_a_chance_leaves_out(hand, tmp_path):
     assert h.v._value(h.i("Smoking"))[0].endswith("%")
     h.click("Type 2 diabetes")
     assert "Leaves out" not in c.chance.text()
+
+
+def test_a_share_says_what_it_is_the_share_of(hand, tmp_path):
+    """"Traffic 30%" says nothing. In a small box there is room for the number only."""
+    net = list_of([(x, "Late delivery", [paper(x, value=2.0)]) for x in ("Traffic", "Rain", "Driver")], {"Traffic": 0.3, "Rain": 0.2, "Driver": 0.4, "Late delivery": 0.1})
+    ids = {n.name: n.id for n in net.nodes.values()}
+    net.set_states(ids["Traffic"], ["heavy", "light"])
+    net.set_states(ids["Driver"], ["new to the route", "not new"])
+    IO.save(net, str(tmp_path / "papers.dwm"), companion=False)
+    h = hand()
+    h.v.load_papers(str(tmp_path / "papers.dwm"))
+    h.v.add_offers(h.papers.offers)
+    h.wait()
+    bring(h)
+    assert {x: h.v._value(h.i(x)) for x in h.names()} == {"Traffic": ("heavy 30.0%", ""), "Rain": ("20.0%", ""), "Driver": ("40.0%", ""), "Late delivery": ("10.0%", "")}
+    h.f.grab()
+    h.f.zoom_by(0.55)
+    h.f.grab()
+    assert h.f._short(h.i("Traffic"))[1:3] == ("30.0%", "")
+    h.click("Traffic")
+    h.row(h.card.states, h.rows(h.card.states)[1])              # what was set stands there whole
+    assert h.f._short(h.i("Traffic"))[1:3] == ("light", "set") == h.v._value(h.i("Traffic"))
 
 
 def test_another_paper_can_give_the_number(hand, tmp_path):
@@ -1629,7 +1765,7 @@ def test_a_paper_that_does_not_fit_stays_in_the_list_and_gives_no_number(hand, t
     h.click(h.on("Obesity", "Type 2 diabetes"))
     st = h.papers.studies
     k = next(k for k, s in enumerate(st.papers) if s.value == "9.0")
-    assert len(st.papers) == 3 and k == 0 and h.v._mark(ln) == "OR 3.0"             # first in the ranking, and yet not taken
+    assert len(st.papers) == 3 and k == 2 and h.v._mark(ln) == "OR 3.0"             # first in the ranking, and yet last here and not taken
     under = QPointF(200, k * st.TALL + 30)
     QApplication.sendEvent(st, QMouseEvent(QEvent.Type.MouseMove, under, QPointF(st.mapToGlobal(under)), NB, NB, NM))
     tip = st.toolTip()
@@ -1641,6 +1777,118 @@ def test_a_paper_that_does_not_fit_stays_in_the_list_and_gives_no_number(hand, t
     h.click(QPointF(15, k * st.TALL + 15), on=st)           # where the mark of another paper is: here it opens the paper
     h.answers()
     assert opened == [st.papers[k]] and h.v._mark(ln) == "OR 3.0" and h.papers.used_paper().value == "3.0"
+
+
+def test_a_paper_says_what_it_compared_and_waits_when_it_is_about_some_people(hand, tmp_path, monkeypatch):
+    """What was compared stands in its row and on the arrow. A paper about some people only is marked, comes after those about
+    everybody, gives no number by itself, and gives it when it is picked."""
+    from dwm.gui import playpapers as PP
+    sides = "A body mass index of 30 or more, measured at home by a nurse, against one between 18.5 and 25"
+    few = paper("O9", "OR", 9.0, 8.0, 10.0, impact_factor="99", custom={BR.ONLY: "people over 80", BR.COMPARED: "Heavy against light"}, comparator="Light")
+    odd = paper("O8", "beta", 1.2, impact_factor="98", custom={BR.COMPARED: "Each kilogram more"})
+    lone = paper("S9", "OR", 5.0, 4.0, 6.0, custom={BR.ONLY: "people over 80"})
+    rows = [("Obesity", "Type 2 diabetes", [few, odd, paper("O1", "OR", 3.0, 2.5, 3.6, custom={BR.COMPARED: sides}), paper("O2", "RR", 2.0, 1.8, 2.2)], "Direct"),
+            ("Smoking", "Type 2 diabetes", [lone], "Direct")]
+    h = hand()
+    h.v.load_papers(list_file(tmp_path, rows))
+    h.add("Obesity, Smoking > Type 2 diabetes")
+    h.click(h.on("Obesity", "Type 2 diabetes"))
+    c, st, ln = h.card, h.papers.studies, h.ln("Obesity", "Type 2 diabetes")
+    assert [s.value for s in st.papers] == ["3.0", "2.0", "9.0", "1.2"] and h.papers.used_paper().value == "3.0"
+    assert st.tops == [0, 77, 137, 231, 308] and st.height() == 308
+    st.grab()
+
+    def tip(k, x=200):
+        under = QPointF(x, st.tops[k + 1] - 6)                              # low in its row: a line more moves everything below it
+        for at in (QPointF(x, -5), under):
+            QApplication.sendEvent(st, QMouseEvent(QEvent.Type.MouseMove, at, QPointF(st.mapToGlobal(at)), NB, NB, NM))
+        return st.toolTip()
+
+    assert sides in tip(0) and "Compared with" not in tip(2) and "Heavy against light<br>Only about people over 80<br>" in tip(2)
+    assert "Only about" not in tip(0) and tip(2, 15) == "Use the number of this paper" and "Each kilogram more" in tip(3, 15)
+    assert PP.whom(few) == "Only about people over 80" and PP.whom(rows[0][2][2]) == ""
+    bring(h)
+    # the arrow without a paper about everybody has no number, and says what to do
+    assert h.v._mark(ln) == "OR 3.0" and h.v._mark(h.ln("Smoking", "Type 2 diabetes")) == "!"
+    assert h.rows(c.missing) == ["Smoking → Type 2 diabetes"]
+    h.click(h.on("Smoking", "Type 2 diabetes"))
+    said = " ".join(c.paper.text().split())
+    assert said == "No number yet: its paper is only about people over 80. Pick it if that fits" and h.papers.used_paper() is None
+    h.click(QPointF(15, 15), on=st)
+    h.answers()
+    assert h.v._mark(h.ln("Smoking", "Type 2 diabetes")) == "OR 5.0" and h.papers.used_paper() is st.papers[0]
+    assert c.paper.text().split("\n")[2:] == ["Only about people over 80"] and not c.b_give.isVisible()
+    # what was compared is on the card in full, in lines that fit
+    h.click(h.on("Obesity", "Type 2 diabetes"))
+    lines = c.paper.text().split("\n")
+    assert lines[0].startswith("OR 3.0") and " ".join(lines[2:]) == sides and len(lines) > 3
+    assert all(c.paper.fontMetrics().horizontalAdvance(t) <= c.paper.width() for t in lines) and c.rect().contains(c.paper.geometry())
+    h.click(QPointF(15, st.tops[2] + 15), on=st)
+    h.answers()
+    assert h.v._mark(ln) == "OR 9.0" and c.paper.text().split("\n")[2:] == ["Heavy against light", "Only about people over 80"]
+    # the window with everything about a paper says so as well
+    from dwm.gui import playground
+    said = []
+    monkeypatch.setattr(playground, "run_dialog", lambda d: said.append([x.text() for x in d.findChildren(QLabel) if "number in use" in x.text() or "Cannot" in x.text()]))
+    for k in (2, 0, 3):
+        h.click(QPointF(200, st.tops[k] + 15), on=st)
+    assert said == [["This is the number in use"], ["Not the number in use"], ["Cannot be used: no single odds, risk or hazard ratio"]]
+
+
+def test_the_mark_stays_on_the_paper_whose_number_is_there(hand, tmp_path):
+    """Numbers that are on an arrow stay when the file is changed or another file is opened. The list beside it says whose number
+    it is: not the one that would come first now, and none when it is from none of these papers."""
+    h = first_layer(hand, tmp_path)
+    bring(h)
+    h.click(h.on("Obesity", "Type 2 diabetes"))
+    ln, used = h.ln("Obesity", "Type 2 diabetes"), lambda: getattr(h.papers.used_paper(), "value", None)
+    assert used() == "3.0"
+    better = paper("O0", "OR", 7.0, 6.0, 8.0, impact_factor="99")
+    rows = [(a, b, [better, *(paper(s.citation.split()[2], s.measure, s.value, s.ci_low, s.ci_high) for s in studies)] if a == "Obesity" else studies, kind)
+            for a, b, studies, kind in LIST]
+    h.v.load_papers(list_file(tmp_path, rows, name="newer.dwm"))
+    h.click(h.on("Smoking", "Type 2 diabetes")).click(h.on("Obesity", "Type 2 diabetes"))
+    st = h.papers.studies
+    assert [s.value for s in st.papers] == ["7.0", "3.0", "2.0"] and used() == "3.0" == h.v._said(h.v.arc(ln))[0].split()[1]
+    h.click(QPointF(15, st.tops[0] + 15), on=st)
+    h.answers()
+    assert used() == "7.0" and h.v._mark(ln) == "OR 7.0"
+    # picked while the page is open: marked at once, and in the network when the numbers come in again
+    h.v.a_lock.trigger()
+    h.wait()
+    h.click(QPointF(15, st.tops[2] + 15), on=st)
+    assert used() == "2.0" and h.v._said(h.v.arc(ln))[0].startswith("OR 7.0")
+    h.v.a_lock.trigger()
+    h.wait()
+    h.v.b_bring.click()
+    h.answers()
+    assert used() == "2.0" and h.v._mark(ln) == "RR 2.0"
+    # a file that has papers on the same connection, but not this one
+    h.v.load_papers(list_file(tmp_path, [("Obesity", "Type 2 diabetes", [paper("X1", "OR", 4.0), paper("X2", "OR", 5.0)])], name="other.dwm"))
+    h.click(h.on("Smoking", "Type 2 diabetes")).click(h.on("Obesity", "Type 2 diabetes"))
+    assert [s.value for s in st.papers] == ["4.0", "5.0"] and h.papers.used_paper() is None and h.v._mark(ln) == "RR 2.0"
+
+
+def test_another_ranking_puts_the_papers_in_another_order(hand, tmp_path):
+    """The file says how its papers rank. The network takes that over, and from then on what is set there counts, in the list too."""
+    old, new = paper("O1", "OR", 2.0, year="1999", impact_factor="80"), paper("O2", "OR", 3.0, year="2024", impact_factor="4")
+    lst = list_of([("Obesity", "Type 2 diabetes", [old, new]), ("Smoking", "Type 2 diabetes", [paper("S1", "OR", 1.5), paper("S2", "OR", 1.6, year="2000")])], SHARES)
+    lst.settings["ranking"] = {"order": ["year"], "types": []}
+    path = str(tmp_path / "list.dwm")
+    IO.save(lst, path, companion=False)
+    h = hand()
+    h.v.load_papers(path)
+    h.add("Obesity > Type 2 diabetes")
+    h.click(h.on("Obesity", "Type 2 diabetes"))
+    st = h.papers.studies
+    assert [s.value for s in st.papers] == ["3.0", "2.0"] and h.papers.used_paper().value == "3.0"
+    bring(h)
+    assert h.net.settings["ranking"] == {"order": ["year"], "types": []} and h.v._mark(h.ln("Obesity", "Type 2 diabetes")) == "OR 3.0"
+    from dwm.core import ranking as RK
+    RK.set_settings(h.net, ["impact_factor"])
+    h.w.doc.commit("Rank studies", "info")
+    h.v.settle()
+    assert [s.value for s in st.papers] == ["2.0", "3.0"] and h.papers.used_paper().value == "3.0"      # in another place, and still the one in use
 
 
 def test_unlock_change_and_bring_in_again(hand, tmp_path):
@@ -1762,6 +2010,111 @@ def test_what_was_typed_in_the_network_stays(hand, tmp_path):
     assert arrow(h.net, "Age", "Obesity").used and not h.v.arc(h.ln("Obesity", "Type 2 diabetes")).basis == G.NOT_KNOWN
 
 
+def test_what_was_decided_in_excel_goes_on_the_page_with_one_click(hand, tmp_path):
+    """The list names the workbook one decides in. Whoever comes back from Excel finds what was marked there, and one click puts it on the page."""
+    net, book = list_of(LIST, SHARES), tmp_path / "Decide - v01.xlsx"
+    net.settings[CH.SETTING] = "Decide - v*.xlsx"
+    IO.save(net, str(tmp_path / "papers.dwm"), companion=False)
+    workbook(book, {name: "" for name in ("Obesity", "Smoking", "Short sleep")})
+    h = hand()
+    h.v.load_papers(str(tmp_path / "papers.dwm"))
+    h.wait()
+    line = h.papers.b_wanted
+    assert not line.isVisible()                                 # nothing is decided yet
+
+    def decide(late, **marks):
+        workbook(book, {k.replace("_", " "): v for k, v in marks.items()})
+        os.utime(book, (time.time() + late, time.time() + late))
+        QApplication.sendEvent(h.w, QEvent(QEvent.Type.WindowActivate))         # back from Excel
+        h.wait()
+    decide(5, Obesity="Put it in", Smoking="Put it in", Short_sleep="Leave it out", Family_history="Not sure yet", Wind="Put it in")
+    assert line.isVisible() and line.text() == "Put in the 2 you chose in Excel" and line.toolTip() == "Smoking\nObesity\nNot in this list: Wind"
+    assert not len(h.page)                                      # nothing goes there by itself
+    h.click(QPointF(line.width() / 2, line.height() / 2), on=line)
+    assert set(h.arrows()) == {("Obesity", "Type 2 diabetes"), ("Smoking", "Type 2 diabetes")} and not line.isVisible()
+    h.tick("Smoking → Type 2 diabetes")                         # taken off again by hand
+    assert line.text() == "Put in the one you chose in Excel" and line.isVisible()
+    line.click()
+    h.wait()
+    assert len(h.arrows()) == 2 and not line.isVisible()
+    h.key(Key.Key_Z, CTRL)
+    assert len(h.arrows()) == 1 and line.isVisible()
+    # another decision; a workbook that cannot be read at this moment leaves things as they were
+    decide(10, Obesity="Put it in", Smoking="Leave it out", Short_sleep="Put it in")
+    assert line.toolTip() == "Short sleep" and len(h.arrows()) == 1
+    book.write_bytes(b"half of it")
+    os.utime(book, (time.time() + 15, time.time() + 15))
+    QApplication.sendEvent(h.w, QEvent(QEvent.Type.WindowActivate))
+    h.wait()
+    assert line.toolTip() == "Short sleep"
+    decide(20, Obesity="Put it in")
+    assert not line.isVisible() and h.names() == {"Obesity", "Type 2 diabetes"}     # what was put in stays, whatever Excel says later
+    # a locked page stays as it is
+    decide(25, Short_sleep="Put it in")
+    h.v.a_lock.trigger()
+    h.wait()
+    line.click()
+    h.wait()
+    assert len(h.arrows()) == 1 and "locked" in h.said[-1]
+
+
+def test_many_go_on_the_page_at_once_in_order(hand, tmp_path):
+    """From the top down in the order of their list; and when they are more than two columns hold, in frames by type."""
+    names = [f"{w} {k:02}" for k in range(24) for w in ("Storm", "Road")]
+    net = list_of([(x, "Late delivery", [paper(x, value=1.5)]) for x in names] + [("Late start", "Late delivery", [])])
+    for n in net.nodes.values():
+        n.evidence_type = n.name.split()[0]
+    for n in net.nodes.values():                                # in the workbook the roads stand in one line
+        if n.evidence_type == "Road":
+            net.arcs[(n.id, by_name(net)["Late delivery"].id)].custom[CH.UNDER] = "Roads"
+    net.settings[CH.SETTING] = "Decide.xlsx"
+    IO.save(net, str(tmp_path / "papers.dwm"), companion=False)
+    workbook(tmp_path / "Decide.xlsx", {"Roads": "Put it in", "Storm 03": "Put it in", "Storm 01": "Put it in", "Storm 02": "Put it in"})
+    h = hand()
+    h.v.load_papers(str(tmp_path / "papers.dwm"))
+    h.wait()
+    line, page = h.papers.b_wanted, h.page
+    assert line.text() == "Put in the 4 you chose in Excel" and "Roads (24)" in line.toolTip().split("\n")
+    line.click()
+    h.wait()
+    order = [o.a for o in h.papers.offers if page.find(o.a) >= 0]
+    assert len(order) == 27 and not page.by_type
+    at = {x: (-page.x[h.i(x)], page.y[h.i(x)]) for x in order}
+    assert sorted(order, key=at.get) == order                   # the nearest column first, each from the top down
+    nothing_covered(page)
+    h.key(Key.Key_Z, CTRL)
+    assert not len(page)
+    h.add("Late delivery")
+    h.v.add_offers(h.papers.offers)
+    h.wait()
+    assert len(page) == 50 and page.by_type and {page.groups[g]["name"] for g in page.groups_on()} == {"Storm", "Road"}
+    nothing_covered(page)
+    assert h.f.all_in_view()
+    h.key(Key.Key_Z, CTRL)
+    assert h.names() == {"Late delivery"} and not page.by_type and not page.groups_on()
+    # the same with a few there already, unless somebody gave one of them its place by hand
+    for by_hand in (False, True, "double-click"):
+        while page.can_undo():
+            h.key(Key.Key_Z, CTRL)
+        h.v.add_offers(h.papers.offers[:3])
+        h.v.add_offers(h.papers.offers[3:5])
+        h.wait()
+        assert len(page) == 6 and page.tidied and not page.by_type
+        if by_hand is True:
+            h.f.do(page.move, [h.i(h.papers.offers[0].a)], -300, 40)
+        elif by_hand:
+            h.f.do(page.add, ["Somewhere else"], -900, 300)
+            h.f.new_node(-900, 400)
+            h.write("Here")
+        at = {i: (float(page.x[i]), float(page.y[i])) for i in page.live().tolist()}
+        h.v.add_offers([o for o in h.papers.offers if page.find(o.a) < 0])
+        h.wait()
+        assert page.by_type == (not by_hand) and len(page) == 50 + 2 * (by_hand == "double-click")
+        assert not by_hand or all((float(page.x[i]), float(page.y[i])) == was for i, was in at.items())
+        nothing_covered(page)
+        assert by_hand or h.f.all_in_view()
+
+
 def test_the_file_of_papers_was_changed_meanwhile(hand, tmp_path):
     h = first_layer(hand, tmp_path)
     bring(h)
@@ -1823,7 +2176,7 @@ def test_without_a_file_every_arrow_waits_for_a_number(hand, tmp_path, monkeypat
     h.v.b_bring.click()
     h.answers()
     assert len(h.net.nodes) == 3 and h.v.numbers
-    assert h.card.what == "told" and h.card.told_line.text() == "0 of 2 arrows have a number; the other 2 are marked as not known."
+    assert h.card.what == "told" and h.card.told_line.text() == "Neither of the 2 arrows has a number, so they are marked as not known."
     assert all(a.basis == G.NOT_KNOWN for a in h.net.arcs.values()) and {h.v._value(i)[0] for i in h.page.live().tolist()} == {"!"}
     # one asks for the file after all
     h2 = hand()
@@ -2397,7 +2750,24 @@ def test_a_layer_is_built_in_any_order_and_the_numbers_are_right(hand, app, tmp_
     h = Restless(app).ready(rng, monkeypatch, tmp_path)
     lst = list_of(LIST, SHARES) if rng.random() < 0.6 else list_of(*made_up_list(rng))
     path = str(tmp_path / "list.dwm")
+    monkeypatch.setattr("dwm.gui.playground.MANY", rng.choice([3, 38]))
+    lst.settings[CH.SETTING] = "Decide.xlsx"
+    for a in lst.arcs.values():
+        if rng.random() < 0.3:
+            a.custom[CH.UNDER] = "Several things"
+    listed = {CH.listed_as(lst, o) for o in BR.offers(lst)} | {"Not in the list"}
     IO.save(lst, path, companion=False)
+    late = [0]
+
+    def decide():
+        """Somebody goes to Excel, decides, saves and comes back."""
+        late[0] += 5
+        workbook(tmp_path / "Decide.xlsx", {x: rng.choice(("Put it in", "Leave it out", "Not sure yet", "")) for x in sorted(listed)})
+        os.utime(tmp_path / "Decide.xlsx", (time.time() + late[0],) * 2)
+        QApplication.sendEvent(h.w, QEvent(QEvent.Type.WindowActivate))
+        h.wait()
+    if rng.random() < 0.5:
+        decide()
     h.words = [n.name for n in lst.nodes.values()][:7] + ["Rain", "Noise"]
     h.v.load_papers(path)
     times, called, known = 0, {}, {norm(n.name) for n in lst.nodes.values()}
@@ -2406,7 +2776,7 @@ def test_a_layer_is_built_in_any_order_and_the_numbers_are_right(hand, app, tmp_
         if k < 0.10 and papers.isVisible():
             h.tick(rng.choice(papers.list.model_.rows)[1])
         elif k < 0.16 and papers.isVisible() and papers.lower.isVisible() and papers.studies.papers:
-            h.click(QPointF(15, rng.randrange(len(papers.studies.papers)) * papers.studies.TALL + 15), on=papers.studies)
+            h.click(QPointF(15, rng.choice(papers.studies.tops[:-1]) + 15), on=papers.studies)
         elif k < 0.24 and page.locked_all and len(page):
             if h.v.b_bring.isVisible():
                 h.v.b_bring.click()
@@ -2416,6 +2786,12 @@ def test_a_layer_is_built_in_any_order_and_the_numbers_are_right(hand, app, tmp_
             h.wait()
         elif k < 0.32 and h.net.nodes:
             h.there_and_back()
+        elif k < 0.34:
+            decide()
+        elif k < 0.38 and papers.b_wanted.isVisible():
+            line, free = papers.b_wanted, not page.locked_all and not page.locked[page.live()].any()
+            h.click(QPointF(line.width() / 2, line.height() / 2), on=line)
+            assert not free or not papers.waiting() and all(papers.ticked(o) for o in papers.wanted), step
         else:
             h.act()
         h.fits(step)
@@ -2436,12 +2812,13 @@ def test_a_layer_is_built_in_any_order_and_the_numbers_are_right(hand, app, tmp_
                     assert h.v._mark(ln) == papers.used_paper(o).short().split(" (")[0] or len(papers.used_paper(o).short()) > 18, step
     if times:
         runs(h.net)
-        p2 = str(tmp_path / "again.dwm")
-        h.w.doc.path = p2
+        h.w.doc.path = str(tmp_path / "again.dwm")
         assert h.w.save()
-        w = MainWindow(IO.load(p2), p2)
+        w = MainWindow()
         w.show()
+        w.open_path(shutil.copy(h.w.doc.path, str(tmp_path / "a copy.dwm")))
         h.wait(6)
+        assert WINDOWS[-1] is w and not w.doc.dirty
         there, here = same(w.doc.net), same(h.net)
         there.pop("name"), here.pop("name")                 # one without a name is called like its file
         assert w.playing() and snapshot(w.playground.page) == snapshot(h.page) and there == here and w.playground.numbers == h.v.numbers

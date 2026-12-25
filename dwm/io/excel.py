@@ -784,7 +784,7 @@ def save(net: Network, path: str, title: str | None = None) -> list[str]:
                 "confounding": [w for w in CONFOUNDING_WORDS.values() if w],
                 "style": ["dash", "dot"]}),
         _sheet("Sources", SOURCE_ABOUT + SOURCE_FIELDS, src_rows, src_custom, ("citation", "quote", "long_quote", "src_notes"),
-               {"src_used": ["yes", "no"], "study_type": R.settings(net)["types"], "corrections": [c for c in R.CORRECTIONS if c]}),
+               {"src_used": ["yes", "no"], "study_type": R.type_names(net), "corrections": [c for c in R.CORRECTIONS if c]}),
         _sheet("Probabilities", PROB_COLS, prob_rows),
         _sheet("Model numbers", MODEL_COLS, model_rows, (),
                (), {"what": ["baseline chance", "background chance", "odds ratio", "relative risk", "chance alone"]}),

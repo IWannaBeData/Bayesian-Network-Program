@@ -24,6 +24,7 @@ from ..core import medical as MD
 from ..core import places
 from ..core import ranking as RK
 from ..core.model import CHANCE, DECISION, UTILITY, ModelError, Network, TextBox
+from ..io import choices as CH
 from ..io import code as CODE
 from ..io import misc as MISC
 from ..io import excel as XL
@@ -1419,9 +1420,9 @@ class MainWindow(QMainWindow):
             return
         good = [s for s in RK.ranked(a.sources, net) if usable(s, ("arc",) + key) and K.kind_of(s.measure) in ("odds", "risk")
                 and not RK.is_retracted(s) and not BR.no_fit(s)]
-        marked = [s for s in good if s.used]
-        only = (marked or good)[0] if len(marked) == 1 or len(good) == 1 else None
-        if only is None and len(good) > 1:
+        marked, plain = [s for s in good if s.used], [s for s in good if not BR.only_about(s)]
+        only = (marked or plain)[0] if len(marked or plain) == 1 else None
+        if only is None and good:
             self.go_to_arc(key)
             self.inspector.show_tab("Sources")
             self.say("Pick a study: “Use this number”.")
@@ -2903,8 +2904,11 @@ class MainWindow(QMainWindow):
         if not native:
             net.came_from = path
             group_when_new(net)
-        w = self.open_network(net, path if native else None)
-        if native:
+        pick = CH.is_list(net)                      # an empty page opens, with the list beside it
+        w = self.open_network(net, path if native else None) if not pick else self if self._reuse() else self.new_window()
+        if pick:
+            w.playground.pick_from(net, path)
+        if native or pick:
             w._add_recent(path)
             newer = getattr(net, "newer", "")
             if newer:

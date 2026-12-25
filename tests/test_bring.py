@@ -393,6 +393,62 @@ def test_a_paper_that_compares_something_else_gives_no_number(tmp_path):
     assert arrow(net, "Obesity", "Type 2 diabetes").basis == G.NOT_KNOWN
 
 
+def test_a_paper_about_some_people_waits_until_somebody_picks_it(tmp_path):
+    """Its number is right for them, not for everybody. So it never comes in by itself, wherever it stands in the ranking, and is
+    there to be picked."""
+    few = paper("O", "OR", 9, impact_factor="100", custom={BR.ONLY: "people over 80", BR.COMPARED: "BMI 30 or more against under 25"})
+    rest = [paper("P", "OR", 2, impact_factor="3", custom={BR.ONLY: "everybody"}), paper("Q", "OR", 3, impact_factor="2", custom={BR.ONLY: "no"})]
+    page, pair = drawn("Obesity > Type 2 diabetes"), ("obesity", "type 2 diabetes")
+    papers = list_of([("Obesity", "Type 2 diabetes", [few, *rest])], SHARES)
+    for ending in ("dwm", "xlsx"):
+        path = str(tmp_path / f"papers.{ending}")
+        IO.save(papers, path, companion=False)
+        back = IO.load(path)
+        arc = arrow(back, "Obesity", "Type 2 diabetes")
+        assert [(o.papers, o.numbers) for o in BR.offers(back)] == [(3, 3)], ending
+        assert [s.value for s in BR.side_by_side(arc.sources, back)] == ["2", "3", "9"], ending
+        assert [(BR.compared(s), BR.only_about(s)) for s in arc.sources] == [("BMI 30 or more against under 25", "people over 80"), ("", ""), ("", "")]
+        net, rep = BR.fill(page, None, back)
+        assert [(s.value, picked) for _a, _b, s, picked in rep.papers] == [("2", False)], ending
+        net, rep = BR.fill(page, None, back, picks={pair: BR.paper_key(few)})
+        assert [(s.value, picked) for _a, _b, s, picked in rep.papers] == [("9", True)] and arrow(net, "Obesity", "Type 2 diabetes").used, ending
+    # nothing else is there
+    young = paper("R", "OR", 4, custom={BR.ONLY: "people under 20"})
+    for studies, why in (([few], "its paper is only about people over 80. Pick it if that fits"),
+                         ([few, paper("S", "RR", 5, custom={BR.ONLY: "People over 80"}), paper("T", "beta", 1)],
+                          "its papers are only about people over 80. Pick one if that fits"),
+                         ([few, young], "each of its papers is only about some people. Pick one that fits"),
+                         ([paper("U", "OR", 4, custom={BR.ONLY: "yes"})], "its paper is only about some people. Pick it if that fits")):
+        net, rep = BR.fill(page, None, list_of([("Obesity", "Type 2 diabetes", studies)], SHARES))
+        assert [w for _a, _b, w in rep.none] == [why]
+        assert arrow(net, "Obesity", "Type 2 diabetes").basis == G.NOT_KNOWN and not any(s.used for s in arrow(net, "Obesity", "Type 2 diabetes").sources)
+        runs(net)
+    # the file itself says that this is the one
+    few.used = True
+    net, rep = BR.fill(page, None, papers)
+    assert [(s.value, picked) for _a, _b, s, picked in rep.papers] == [("9", False)]
+
+
+def test_papers_come_in_the_order_of_the_file_they_are_in():
+    """A file can say how its papers rank. The network that is made with it goes on with that order, one that has its own keeps it,
+    and the first in the order is the one whose number comes in."""
+    old, new = paper("O", "OR", 2, year="1999", impact_factor="80", study_type="Cohort"), paper("P", "OR", 3, year="2024", impact_factor="4", study_type="Survey")
+    papers = list_of([("Obesity", "Type 2 diabetes", [old, new]), ("Smoking", "Obesity", [paper("Q")])], SHARES)
+    page = drawn("Obesity > Type 2 diabetes")
+    first = lambda net, rep: ([s.value for _a, _b, s, _p in rep.papers], net.settings.get("ranking"))          # noqa: E731
+    assert first(*BR.fill(page, None, papers)) == (["2"], None)
+    newest = papers.settings["ranking"] = {"order": ["year"], "types": ["Survey", "Cohort"]}
+    net, rep = BR.fill(page, None, papers)
+    assert first(net, rep) == (["3"], newest) and net.settings["ranking"] is not newest
+    assert BR.whose_ranking(Network("New"), papers) is papers and BR.whose_ranking(net, papers) is net and BR.whose_ranking(net, None) is net
+    base = Network("Mine")
+    base.add_node(None, "Type 2 diabetes")
+    common(by_name(base)["Type 2 diabetes"], 0.11)
+    assert first(*BR.fill(page, base, papers)) == (["3"], newest) and "ranking" not in base.settings
+    base.settings["ranking"] = {"order": ["impact_factor"], "types": []}
+    assert first(*BR.fill(page, base, papers)) == (["2"], {"order": ["impact_factor"], "types": []})
+
+
 def test_why_a_paper_cannot_be_used():
     for s, few, sentence in ((paper("A", "OR", 2), "", ""), (paper("B", "OR", 2, corrections="Retracted"), "retracted", "was retracted"),
                              (paper("C", "Prevalence", "19%"), "no single odds, risk or hazard ratio", "gives “Prevalence”, which an arrow cannot take as it is"),
@@ -495,7 +551,7 @@ def test_a_node_with_a_new_name_is_what_its_name_says():
     net, rep = BR.fill(page, net, papers)
     BR.linked(page, net, rep.ids)
     same_as_page(net, page)
-    assert OP.selected(net, ("arc", "obesity", "type_2_diabetes"))[0].value == "2.5" and rep.line() == "All 2 arrows have a number." and not rep.changed
+    assert OP.selected(net, ("arc", "obesity", "type_2_diabetes"))[0].value == "2.5" and rep.line() == "Both arrows have a number." and not rep.changed
     page.rename(page.find("Body size"), "Age")                  # by way of its own word: the papers were on obesity
     net, rep = BR.fill(page, net, papers)
     BR.linked(page, net, rep.ids)
@@ -728,7 +784,9 @@ def made_up_list(rng, share_all=False, gaps=0.25):
                     measure = rng.choice(["mean difference", "beta", "sensitivity", ""]) if odd else rng.choice(["OR", "RR", "HR", "aOR", "odds ratio"])
                     papers.append(paper(f"{a}-{b}-{j}", measure, v if rng.random() > 0.05 or not gaps else "not given", round(v * 0.8, 3) or None, round(v * 1.3, 3),
                                         study_type=rng.choice(["cohort", "meta-analysis", "case-control", ""]), year=str(rng.randint(1990, 2026)),
-                                        corrections="Retracted" if rng.random() < 0.05 * (gaps > 0) else ""))
+                                        corrections="Retracted" if rng.random() < 0.05 * (gaps > 0) else "",
+                                        custom={k: t for k, t, often in ((BR.ONLY, "people over 80", 0.2 * (gaps > 0)), (BR.COMPARED, "much against little", 0.4),
+                                                                         (BR.NO_FIT, "per 5 more", 0.1 * (gaps > 0))) if rng.random() < often}))
                 rows.append((a, b, papers))
     shares = {n: round(rng.uniform(0.02, 0.6), 3) for n in names + [outcome] if share_all or rng.random() < 0.7}
     shares = {n: s if n != outcome else min(s, 0.3) for n, s in shares.items()}
@@ -751,6 +809,8 @@ def test_any_list_of_papers(seed):
     if rng.random() < 0.5:
         page.confound(page.ensure(["Hidden thing"])[0][0], int(page.a[ln]), int(page.b[ln]), rng.random() < 0.5)
     papers = list_of(rows, shares)
+    if rng.random() < 0.5:
+        papers.settings["ranking"] = {"order": rng.sample(["year", "article_type", "corrections"], rng.randint(0, 3)), "types": ["case-control", "cohort"]}
     was = json.dumps(papers.to_dict(), sort_keys=True, default=str)
     net, rep = BR.fill(page, None, papers)
     assert json.dumps(papers.to_dict(), sort_keys=True, default=str) == was, "the file of papers was changed"
@@ -764,7 +824,7 @@ def test_any_list_of_papers(seed):
             continue
         a, b = page.names[page.a[k]], page.names[page.b[k]]
         arc = arrow(net, a, b)
-        good = [s for s in ranked(given.get((a, b), []), papers) if BR.usable(s)]
+        good = [s for s in ranked(given.get((a, b), []), papers) if BR.usable(s) and not s.custom.get(BR.ONLY)]
         if (a, b) in numbered:
             assert good and numbered[(a, b)].citation == good[0].citation, "not the first of the usable papers"
             assert [s.citation for s in arc.sources if s.used] == [good[0].citation] and arc.basis == G.REPORTED

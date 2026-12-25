@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.11.2 (25 December 2026)
+
+- **What you decide in Excel goes into the Playground with one click.** A list of papers can belong to a workbook in the same folder (its setting
+  `choices` names it). Whatever says *Put it in* there, in a column whose heading ends in *decision*, goes in with one button above the list: "Put in the
+  12 you chose in Excel". The column can also stand in the list itself. Such a list opens straight in the Playground, on an empty page.
+- **Papers stand in the order of their list**, and the number that comes in is the first one of that order. The list sets how papers rank; article types
+  that count the same can stand on one line, with ; between them.
+- Each paper says what its number compares (a column *What was compared*). One that is only about some people (*Only about*) waits until it is picked.
+- Several connections that are put on the page together stand in their order from the top down, and more than two columns hold in frames by type.
+- A share says what it is the share of where that is not a plain yes ("male 48.3%"), and the window of a paper says whether its number is the one in use.
+- What everything leads to stays in sight when the numbers come in: the card beside it is short and names many missing numbers when one asks for them,
+  in a small box its whole name stands above it, and from far out its number stands beside its name. The mark of a missing number is easier to see.
+- Fixed: the mark in front of a paper could stand on another one than the paper whose number was on the arrow.
+- Fixed: the boxes of a network made from a page could stand further apart after it was closed and opened again.
+
 ## 1.11.1 (25 December 2026)
 
 - **What has no number is left out, and the answer says so.** An arrow nobody has a number for changes nothing until it has one; until now

@@ -520,7 +520,7 @@ class SourceDialog(QDialog):
         k += 1
         gw = grid()
         e = field(gw, "study_type", "Article type", 0, 0, 2, "systematic review, meta-analysis, cohort, survey…")
-        names = QCompleter(RK.settings(net)["types"], e)
+        names = QCompleter(RK.type_names(net), e)
         names.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         names.setFilterMode(Qt.MatchFlag.MatchContains)
         e.setCompleter(names)

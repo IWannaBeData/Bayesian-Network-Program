@@ -1102,8 +1102,8 @@ class Logic:
         return self.free_spot(x, y)
 
     def place_near(self, new, i: int, side: str):
-        """Stand new nodes beside node i: to its left when they lead to it, to its right when it leads to them. With
-        "by type" on, those whose type has a frame go in there instead."""
+        """Stand new nodes beside node i: to its left when they lead to it, to its right when it leads to them. Several stand in
+        the order they come in, from the top down. With "by type" on, those whose type has a frame go in there instead."""
         new = np.atleast_1d(np.asarray(new, dtype=np.int64))
         rest = []
         with self.step("Place"):
@@ -1126,6 +1126,11 @@ class Logic:
                 px, py = self._spot_beside(x + way * (BOX_W + LANE), y, way)
                 self._put("x", [j], px)
                 self._put("y", [j], py)
+            if len(rest) > 1:                       # the places are taken from the middle outwards
+                px, py = self.x[rest], self.y[rest]
+                order = np.lexsort((py, way * px))
+                self._put("x", rest, px[order])
+                self._put("y", rest, py[order])
 
     def file(self, ids):
         """While the page is kept by type: into the frame of their type. Where there is none they stand free, beside the rest."""
